@@ -75,27 +75,13 @@ public struct FacilityStore: Sendable {
         do {
             // The membership-side row remains for an authorized empty catalog;
             // zero rows mean denied access rather than a successful empty list.
-            let rows = try await query("""
-                SELECT p.id, p.name
-                FROM public.facility_memberships AS m
-                LEFT JOIN public.products AS p ON p.facility_id = m.facility_id
-                WHERE m.facility_id = \(facilityID) AND m.user_id = \(subject.userID)
-                  AND m.status = 'active' AND m.role IN ('owner', 'manager', 'staff')
-                  AND (\(sessionHash == nil) OR EXISTS (
-                    SELECT 1 FROM public.auth_sessions AS s
-                    JOIN public.passkey_credentials AS c ON c.id=s.credential_id AND c.user_id=s.user_id
-                    WHERE s.token_hash=\(sessionHash) AND s.origin=\(sessionOrigin)
-                      AND s.user_id=\(subject.userID) AND s.revoked_at IS NULL
-                      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp()
-                      AND c.revoked_at IS NULL
-                  ))
-                ORDER BY p.id LIMIT \(limit)
-                """)
+            let rows = try await query(FacilityQueries.listProducts(facilityID: facilityID, subjectID: subject.userID, unbound: sessionHash == nil, sessionHash: sessionHash, sessionOrigin: sessionOrigin, limit: limit))
             var authorized = false
             var products: [FacilityProduct] = []
-            for try await (id, name) in rows.decode((UUID?, String?).self) {
+            for try await row in rows {
+                let value = try FacilityQueries.ListProductsRow(row: row)
                 authorized = true
-                if let id, let name { products.append(try productResponse(id: id, name: name)) }
+                if let id = value.id, let name = value.name { products.append(try productResponse(id: id, name: name)) }
             }
             guard authorized else { throw FacilityStoreError.notAvailable }
             return products
@@ -104,25 +90,10 @@ public struct FacilityStore: Sendable {
 
     public func product(id: UUID) async throws -> FacilityProduct {
         do {
-            let rows = try await query("""
-                SELECT p.id, p.name FROM public.products AS p
-                WHERE p.facility_id = \(facilityID) AND p.id = \(id)
-                  AND EXISTS (
-                    SELECT 1 FROM public.facility_memberships AS m
-                    WHERE m.facility_id = p.facility_id AND m.user_id = \(subject.userID)
-                      AND m.status = 'active' AND m.role IN ('owner', 'manager', 'staff')
-                  )
-                  AND (\(sessionHash == nil) OR EXISTS (
-                    SELECT 1 FROM public.auth_sessions AS s
-                    JOIN public.passkey_credentials AS c ON c.id=s.credential_id AND c.user_id=s.user_id
-                    WHERE s.token_hash=\(sessionHash) AND s.origin=\(sessionOrigin)
-                      AND s.user_id=\(subject.userID) AND s.revoked_at IS NULL
-                      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp()
-                      AND c.revoked_at IS NULL
-                  ))
-                """)
-            for try await (id, name) in rows.decode((UUID, String).self) {
-                return try productResponse(id: id, name: name)
+            let rows = try await query(FacilityQueries.product(facilityID: facilityID, id: id, subjectID: subject.userID, unbound: sessionHash == nil, sessionHash: sessionHash, sessionOrigin: sessionOrigin))
+            for try await row in rows {
+                let value = try FacilityQueries.ProductRow(row: row)
+                return try productResponse(id: value.id, name: value.name)
             }
             throw FacilityStoreError.notAvailable
         } catch { throw mapped(error) }
@@ -135,26 +106,10 @@ public struct FacilityStore: Sendable {
             throw FacilityStoreError.invalidInput
         }
         do {
-            let rows = try await query("""
-                UPDATE public.products AS p SET name = \(name)
-                WHERE p.facility_id = \(facilityID) AND p.id = \(id)
-                  AND EXISTS (
-                    SELECT 1 FROM public.facility_memberships AS m
-                    WHERE m.facility_id = p.facility_id AND m.user_id = \(subject.userID)
-                      AND m.status = 'active' AND m.role IN ('owner', 'manager')
-                  )
-                  AND (\(sessionHash == nil) OR EXISTS (
-                    SELECT 1 FROM public.auth_sessions AS s
-                    JOIN public.passkey_credentials AS c ON c.id=s.credential_id AND c.user_id=s.user_id
-                    WHERE s.token_hash=\(sessionHash) AND s.origin=\(sessionOrigin)
-                      AND s.user_id=\(subject.userID) AND s.revoked_at IS NULL
-                      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp()
-                      AND c.revoked_at IS NULL
-                  ))
-                RETURNING p.id, p.name
-                """)
-            for try await (id, name) in rows.decode((UUID, String).self) {
-                return try productResponse(id: id, name: name)
+            let rows = try await query(FacilityQueries.renameProduct(name: name, facilityID: facilityID, id: id, subjectID: subject.userID, unbound: sessionHash == nil, sessionHash: sessionHash, sessionOrigin: sessionOrigin))
+            for try await row in rows {
+                let value = try FacilityQueries.RenameProductRow(row: row)
+                return try productResponse(id: value.id, name: value.name)
             }
             throw FacilityStoreError.notAvailable
         } catch { throw mapped(error) }

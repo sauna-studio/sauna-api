@@ -59,16 +59,16 @@ func authenticationTransaction<Value: Sendable>(
   operation: @escaping @concurrent @Sendable (PostgresConnection) async throws -> Value
 ) async throws -> Value {
   try await authenticationConnection(client) { connection in
-    _ = try await authQuery("BEGIN", on: connection).collect()
+    _ = try await authQuery(AuthQueries.beginTransaction(), on: connection).collect()
     do {
       let result = try await operation(connection)
       try Task.checkCancellation()
-      _ = try await authQuery("COMMIT", on: connection).collect()
+      _ = try await authQuery(AuthQueries.commitTransaction(), on: connection).collect()
       return result
     } catch {
       if Task.isCancelled || error is CancellationError { throw CancellationError() }
       guard !connection.isClosed else { throw AuthenticationError.unavailable }
-      do { _ = try await authQuery("ROLLBACK", on: connection).collect() } catch {
+      do { _ = try await authQuery(AuthQueries.rollbackTransaction(), on: connection).collect() } catch {
         // Discard a connection whose transaction state is no longer known.
         _ = try? await connection.close()
         throw AuthenticationError.unavailable

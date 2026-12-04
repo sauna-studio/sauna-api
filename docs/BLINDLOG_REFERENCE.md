@@ -20,7 +20,7 @@ MemberImportVisibilityで見つかった欠落は定義moduleの直接importで�
 
 ## Current sqlc adoption
 
-2026-12-04のユーザー選択で、認証5クエリはsqlcとローカルSwift生成器へ移行する。SQL macro/renderer packageを削除し、既存PostgresNIOの実行・transaction境界を保持する。現在の手順は[LOCAL_SQLC.md](LOCAL_SQLC.md)、graphは[DEPENDENCIES.md](DEPENDENCIES.md#current-sqlc-query-generation)を参照する。以下のSQL package採用とcatalogueは過去の履歴である。
+2026-12-04のユーザー選択で、移行可能なproduction52文はsqlcとローカルSwift生成器へ移行する。system catalog/xmin非対応の3文はIssue102に記録する。SQL macro/renderer packageを削除し、既存PostgresNIOの実行・transaction境界を保持する。現在の手順は[LOCAL_SQLC.md](LOCAL_SQLC.md)、graphは[DEPENDENCIES.md](DEPENDENCIES.md#current-sqlc-query-generation)を参照する。以下のSQL package採用とcatalogueは過去の履歴である。
 
 ## Historical SQL adoption before sqlc
 

@@ -126,6 +126,7 @@ public enum LocalDatabase {
 
     public static func verify(configuration: LocalDatabaseConfiguration) async throws {
         try await withClient(configuration: configuration) { client in
+            // sqlc1.31.1 has no pg_roles catalog; model the real server, not a fake schema (Issue102).
             let rows = try await client.query("SELECT current_setting('server_version_num')::int, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin FROM pg_roles WHERE rolname=current_user")
             var count = 0
             for try await (version, superuser, createDB, createRole, replication, bypassRLS, canLogin) in rows.decode((Int, Bool, Bool, Bool, Bool, Bool, Bool).self) {

@@ -62,7 +62,7 @@ public struct PasskeyAuthService: Sendable {
         let userID = UUID()
         let handle = authRandomBytes()
         _ = try await authQuery(
-          "INSERT INTO public.passkey_registration_intents(challenge_id,user_id,user_handle) VALUES (\(challenge.id),\(userID),\(handle))",
+          AuthQueries.createRegistrationIntent(id: challenge.id, userID: userID, handle: handle),
           on: connection
         ).collect()
         let options = try verifier.registrationOptions(
@@ -93,25 +93,23 @@ public struct PasskeyAuthService: Sendable {
       }
       try await authenticationTransaction(client) { connection in
         let intents = try await authQuery(
-          "SELECT user_id,user_handle FROM public.passkey_registration_intents WHERE challenge_id=\(challengeID) FOR UPDATE",
+          AuthQueries.lockRegistrationIntent(challengeID: challengeID),
           on: connection)
-        var intent: (UUID, Data)?
-        for try await value in intents.decode((UUID, Data).self) { intent = value }
-        guard let (userID, handle) = intent else { throw AuthenticationError.rejected }
-        _ = try await authQuery("INSERT INTO public.users(id) VALUES (\(userID))", on: connection)
+        var intent: AuthQueries.LockRegistrationIntentRow?
+        for try await row in intents { intent = try .init(row: row) }
+        guard let intent else { throw AuthenticationError.rejected }
+        let userID = intent.userID, handle = intent.userHandle
+        _ = try await authQuery(AuthQueries.createUser(userID: userID), on: connection)
           .collect()
         _ = try await authQuery(
-          "INSERT INTO public.passkey_accounts(user_id,user_handle) VALUES (\(userID),\(handle))",
+          AuthQueries.createPasskeyAccount(userID: userID, handle: handle),
           on: connection
         ).collect()
         _ = try await authQuery(
-          """
-          INSERT INTO public.passkey_credentials(id,user_id,user_handle,public_key_cose,sign_count,backup_eligible,is_backed_up)
-          VALUES (\(proof.credentialID),\(userID),\(handle),\(proof.publicKeyCOSE),\(Int64(proof.signCount)),\(proof.backupEligible),\(proof.isBackedUp))
-          """, on: connection
+          AuthQueries.registerCredential(credentialID: proof.credentialID, userID: userID, handle: handle, publicKeyCOSE: proof.publicKeyCOSE, signCount: Int64(proof.signCount), backupEligible: proof.backupEligible, isBackedUp: proof.isBackedUp), on: connection
         ).collect()
         _ = try await authQuery(
-          "DELETE FROM public.passkey_registration_intents WHERE challenge_id=\(challengeID)",
+          AuthQueries.deleteRegistrationIntent(challengeID: challengeID),
           on: connection
         ).collect()
       }
@@ -147,9 +145,9 @@ public struct PasskeyAuthService: Sendable {
       } catch { throw AuthenticationError.invalidInput }
       let credentialID = try authDecode(reference.id)
       return try await authenticationTransaction(client) { connection in
-        let owners = try await authQuery("SELECT user_id FROM public.passkey_credentials WHERE id=\(credentialID)", on: connection)
+        let owners = try await authQuery(AuthQueries.credentialOwner(credentialID: credentialID), on: connection)
         var lockedUserID: UUID?
-        for try await owner in owners.decode(UUID.self) { lockedUserID = owner }
+        for try await row in owners { lockedUserID = try AuthQueries.CredentialOwnerRow(row: row).userID }
         guard let lockedUserID else { throw AuthenticationError.rejected }
         // Credential management and session issuance share one account lock;
         // otherwise a concurrent login could escape a management revoke-all.
@@ -170,7 +168,7 @@ public struct PasskeyAuthService: Sendable {
           throw AuthenticationError.rejected
         }
         _ = try await authQuery(
-          "UPDATE public.passkey_credentials SET sign_count=\(Int64(proof.newSignCount)),is_backed_up=\(proof.isBackedUp),last_used_at=clock_timestamp() WHERE id=\(credentialID)",
+          AuthQueries.updateLoginCredential(newSignCount: Int64(proof.newSignCount), isBackedUp: proof.isBackedUp, credentialID: credentialID),
           on: connection
         ).collect()
         return try await SessionStore.issue(

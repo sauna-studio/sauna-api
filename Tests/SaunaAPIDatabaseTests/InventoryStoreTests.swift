@@ -157,9 +157,13 @@ struct InventoryStoreTests {
             await inventoryReject(.conflict) { try await f.allocate(0,seats: .wholeResource) }
             _ = try await f.service().release(facilityID: f.facilities[0],id: second.id,csrfToken: f.csrf)
             let whole = try await f.allocate(0,seats: .wholeResource)
+            #expect(whole.seats == .wholeResource)
+            let lookedUpWhole = try await f.service().claim(facilityID: f.facilities[0],id: whole.id)
+            #expect(lookedUpWhole.seats == .wholeResource)
             _ = try await f.service().setResourceEnabled(facilityID: f.facilities[0],id: f.resources[0],enabled: false,csrfToken: f.csrf)
             await inventoryReject(.notAvailable) { try await f.allocate(1,seats: .sharedSeat(0),offset: 7200) }
             let released = try await f.service().release(facilityID: f.facilities[0],id: whole.id,csrfToken: f.csrf)
+            #expect(released.seats == .wholeResource)
             #expect(released.releasedAt != nil)
             await inventoryReject(.notAvailable) { try await f.service().release(facilityID: f.facilities[0],id: whole.id,csrfToken: f.csrf) }
         }
