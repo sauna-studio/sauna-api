@@ -28,7 +28,6 @@ let package = Package(
   dependencies: [
     .package(url: "https://github.com/apple/swift-openapi-generator.git", from: "1.14.4"),
     .package(url: "https://github.com/apple/swift-openapi-runtime.git", from: "1.13.4"),
-    .package(url: "https://github.com/swift-compositions/swift-sql.git", branch: "main"),
     .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.29.0"),
     .package(
       url: "https://github.com/hummingbird-project/swift-openapi-hummingbird",
@@ -41,10 +40,6 @@ let package = Package(
     ),
     .package(url: "https://github.com/brokenhandsio/swift-webauthn.git", from: "1.0.0-beta.4"),
     .package(
-      url: "https://github.com/swift-compositions/swift-postgresql.git",
-      revision: "837a5c0d43b495372c17de08d5f187f6819601b0"
-    ),
-    .package(
       url: "https://github.com/sauna-studio/postgres-nio.git",
       revision: "5fd1e07d95529f39a785634600259f4013ee8dd2"
     ),
@@ -53,10 +48,7 @@ let package = Package(
     .target(
       name: "SaunaAPIIdentity",
       dependencies: [
-        .product(name: "PostgreSQL SQL", package: "swift-postgresql"),
         .product(name: "PostgresNIO", package: "postgres-nio"),
-        .product(name: "SQL Macros", package: "swift-sql"),
-        .product(name: "SQL Foundation Integration", package: "swift-sql"),
         .product(name: "WebAuthn", package: "swift-webauthn"),
       ],
       swiftSettings: swiftSettings

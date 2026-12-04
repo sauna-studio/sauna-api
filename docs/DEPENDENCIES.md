@@ -2,7 +2,15 @@
 
 2026-11-17の最新ユーザー指示により、Saunaのtargetが直接使うproductとbuild pluginに必要なpackage宣言だけを残す。将来用catalogueの宣言維持方針は更新された。保持するtarget/product参照は明示し、推移依存で到達するmoduleのpackage宣言やtarget edgeは重複して追加しない。実際のgraphはPackage.swift / Package.resolvedを正本とする。
 
-## 2026-12-04 dependency update
+## Current sqlc query generation
+
+2026-12-04のユーザー選択により、認証5クエリをsqlc1.31.1の組込みJSON解析とリポジトリ内Python生成器へ移行する。swift-sql、swift-postgresqlとその推移依存を削除し、graphは37pinとなる。旧136pinから残すpackageのrevision/versionは変更しない。取得不能なswift-compositions、swift-atoms、swift-molecules、swift-isoへの参照やbranch pinは残さない。
+
+生成するのはPostgresQueryの型付き引数・bindと結果行デコーダーであり、接続・transaction・timeoutは既存PostgresNIOのままとする。sqlcの公式Swift generatorや外部template pluginには依存しない。公式MIT releaseの実行ファイルはgeneration時にSHA256検証して一時保存し、Swift runtime依存へ追加しない。[生成手順と保証範囲](LOCAL_SQLC.md)と[ADR0026](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0026-sqlc-postgresnio-queries.md)を参照する。
+
+以下のSQL関連記述と136pinの検証は、この移行前の履歴である。最新graphはPackage.swift/Package.resolvedを正本とする。
+
+## Historical 2026-12-04 dependency update before sqlc
 
 [Issue97](https://github.com/sauna-studio/sauna-api/issues/97) tracks the current update and inaccessible upstream repositories. The lock has136 pins. It changes19 existing pin states and adds one package. A swift-system URL normalization preserves its version and revision.
 
@@ -18,7 +26,7 @@ The21 Python validation packages match the latest PyPI versions checked on2026-1
 
 Ordinary `swift package update` fails because swift-compositions/swift-sql returns404. The official swift-postgresql endpoint and many swift-atoms, swift-molecules, and swift-iso transitive repositories also return404. Available cached repository remotes were refreshed before a local `swift package --skip-update update`. Inaccessible repositories retain cached revisions. This local resolution cannot establish that their branches are current or that a clean CI checkout can fetch them. No mirror, replacement fork, authentication change, or vendored source is introduced. See LOCAL_VALIDATION.md for executed checks.
 
-## Current SQL and error-response boundaries
+## Historical SQL and retained error-response boundaries
 
 Package/target間の推移依存の重複を避け、残す参照は`.target(name:)` / `.product(name:package:)`を明示する。SQL Macros/Foundation Integration、Contract runtime、HummingbirdTesting、OpenAPI pluginとPostgresNIO修正forkは必要なproduct/宣言として維持する。
 
@@ -70,7 +78,7 @@ swift-postgresqlはユーザー指定`fix-postgresql-closure-lifetime`とPostgre
 
 ## 検証
 
-Use `swift package resolve` and `swift test --force-resolved-versions` when changing actual dependencies. The current graph has 136 resolved pins. Historical test counts below apply to their recorded revisions. Validate current changes against the latest head.
+Use `swift package resolve` and `swift test --force-resolved-versions` when changing actual dependencies. The current graph has 37 resolved pins. Historical test counts below apply to their recorded revisions. Validate current changes against the latest head.
 
 For documentation-only corrections, validate locked-source/license evidence, links, repository policy and diff. Dependency changes also require the current graph's application build/tests. Database integration tests require the approved private password file; an unconfigured skip is not a successful database check.
 

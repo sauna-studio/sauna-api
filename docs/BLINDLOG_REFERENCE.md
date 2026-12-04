@@ -18,15 +18,19 @@ ExistentialAny、InternalImportsByDefault、MemberImportVisibility、InferIsolat
 
 MemberImportVisibilityで見つかった欠落は定義moduleの直接importで直す。起動処理は固定Hummingbird版のrunService既定値（SIGTERM/SIGINT）を使い、transitive importのUnixSignal静的memberへ依存しない。strictMemorySafetyはコンパイラの検査であり、第三者libraryも含む完全なmemory safetyの証明とは記録しない。
 
-## Current SQL adoption
+## Current sqlc adoption
 
-公式swift-compositions/swift-postgresqlの固定revision `837a5c0d43b495372c17de08d5f187f6819601b0`へ移行し、`PostgreSQL SQL`だけを使う。engine-privateになったPostgresQuery変換は、Saunaの既存async接続にblob/text/uuidをbindする小さい境界へ置き換えた。同期engine/新poolを導入しない。出典・license・保証範囲は[DEPENDENCIES.md](DEPENDENCIES.md#current-sql-and-error-response-boundaries)を参照する。以下の旧fork/互換lock記録は履歴である。
+2026-12-04のユーザー選択で、認証5クエリはsqlcとローカルSwift生成器へ移行する。SQL macro/renderer packageを削除し、既存PostgresNIOの実行・transaction境界を保持する。現在の手順は[LOCAL_SQLC.md](LOCAL_SQLC.md)、graphは[DEPENDENCIES.md](DEPENDENCIES.md#current-sqlc-query-generation)を参照する。以下のSQL package採用とcatalogueは過去の履歴である。
+
+## Historical SQL adoption before sqlc
+
+公式swift-compositions/swift-postgresqlの固定revision `837a5c0d43b495372c17de08d5f187f6819601b0`へ移行し、`PostgreSQL SQL`だけを使う。engine-privateになったPostgresQuery変換は、Saunaの既存async接続にblob/text/uuidをbindする小さい境界へ置き換えた。同期engine/新poolを導入しない。出典・license・保証範囲は[DEPENDENCIES.md](DEPENDENCIES.md#historical-sql-and-retained-error-response-boundaries)を参照する。以下の旧fork/互換lock記録は履歴である。
 
 ## 2026-11-17 manifest cleanup
 
 最新ユーザー指示により、将来用の未使用9 package宣言に加え、package/target間の推移依存の重複を削除した。残すtarget/product参照は明示し、必要なSQL macro・OpenAPI生成・test productとPostgresNIO修正forkの指定を保持する。以下のcatalogue対応表は削除前の履歴として保持する。現在の宣言はPackage.swiftを参照する。
 
-PostgreSQL adapterとISO9075のprotocol不整合により、SQL `76b61c7adfa3159dba5353a8f8b05110112d0050` / ISO9075 `a8e0f3223cd0046adbd8545e7a290f61c12f6048` の互換組合せを前回検証した。現在のユーザー更新lockはこの2pinが更新されており、今回のWebAuthn固定では維持している。branch指定とのSwiftPM制約・更新/解消条件は[DEPENDENCIES.md](DEPENDENCIES.md#2026-11-17-manifest削減と互換lock)と[Issue86](https://github.com/sauna-studio/sauna-api/issues/86)に記録する。固定blindlog参照や既存PostgresNIO修正forkを置き換える変更ではない。
+PostgreSQL adapterとISO9075のprotocol不整合により、SQL `76b61c7adfa3159dba5353a8f8b05110112d0050` / ISO9075 `a8e0f3223cd0046adbd8545e7a290f61c12f6048` の互換組合せを前回検証した。現在のユーザー更新lockはこの2pinが更新されており、今回のWebAuthn固定では維持している。branch指定とのSwiftPM制約・更新/解消条件は[DEPENDENCIES.md](DEPENDENCIES.md#historical-2026-11-17-manifest-cleanup-and-compatible-locks)と[Issue86](https://github.com/sauna-studio/sauna-api/issues/86)に記録する。固定blindlog参照や既存PostgresNIO修正forkを置き換える変更ではない。
 
 ## Historical catalogue adoption decisions
 
@@ -34,7 +38,7 @@ The fixed blindlog commit remains the historical architecture reference. Later e
 
 [DEPENDENCIES.md](DEPENDENCIES.md#historical-locked-direct-dependency-evidence) records all 25 direct declarations at their actual locked revisions, including license/NOTICE files read from cached Git objects. The catalogue PR #43 preserves the existing runtime; stacked [authentication PR #44](https://github.com/sauna-studio/sauna-api/pull/44) selects additional products. An unused declaration does not enable its clients, exporters, login methods or external calls.
 
-| Package or group | Current decision |
+| Package or group | Historical catalogue decision |
 | --- | --- |
 | Hummingbird / OpenAPI Generator, Runtime and adapter / PostgresNIO / Crypto / Logging | Already selected by baseline API targets. Generator is a build plugin. |
 | NIO / HTTPTypes / ServiceLifecycle | Already transitively used by the existing server/database; PR #44 also selects products explicitly. |
@@ -58,6 +62,10 @@ These describe blindlog at the supplied commit, not current Sauna adoption: WebA
 
 [WEBAUTHN_EVALUATION.md](WEBAUTHN_EVALUATION.md) is an earlier isolated evaluation. Current evidence is the locked source/license table and the specific fork, catalogue and authentication PR checks; an earlier probe does not verify a different revision.
 
-## 2026-12-04 dependency refresh
+## Historical 2026-12-04 dependency refresh before sqlc
 
-The dependency update in API Issue97 keeps the reference's compiler policy and existing targets. It updates release minima and the lock, including WebAuthn beta.4 and CBOR1.0.0-rc.1. PostgresNIO stays on the reviewed fork because upstream PR698 remains unmerged. Official SQL repository endpoints currently return404, so their cached revisions remain unchanged. See [dependency update evidence](DEPENDENCIES.md#2026-12-04-dependency-update) for release, license, and reproducibility limits. No reference OTP, Cloudflare, or Valkey behavior is adopted.
+The dependency update in API Issue97 keeps the reference's compiler policy and existing targets. It updates release minima and the lock, including WebAuthn beta.4 and CBOR1.0.0-rc.1. PostgresNIO stays on the reviewed fork because upstream PR698 remains unmerged. At this intermediate stage, official SQL repository endpoints returned404 and their cached revisions were retained. The subsequent sqlc selection removes these packages. See [dependency update evidence](DEPENDENCIES.md#historical-2026-12-04-dependency-update-before-sqlc) for release, license, and reproducibility limits. No reference OTP, Cloudflare, or Valkey behavior is adopted.
+
+## 2026-12-04 sqlc selection
+
+The user's sqlc selection replaces the reference-derived SQL macro/renderer layer for five authentication queries. The reference's compiler policy, existing PostgresNIO execution lease, locks, cancellation and fixed errors remain. swift-sql, swift-postgresql and their transitive packages are removed because their official sources became unavailable. sqlc's built-in JSON analysis feeds a local Swift emitter with no external template plugin. See [SQL generation](LOCAL_SQLC.md) and ADR0026 for the deliberate reference deviation.

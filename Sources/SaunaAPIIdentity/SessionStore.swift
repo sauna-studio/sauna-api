@@ -145,10 +145,11 @@ public struct SessionStore: Sendable {
   }
   private func resolve(token: AuthSessionToken, on connection: PostgresConnection) async throws -> AuthenticatedSession {
     let rows = try await authQuery(
-      AuthTypedQueries.sessionLookup(tokenHash: token.digest, origin: relyingParty.origin),
+      AuthQueries.sessionLookup(tokenHash: token.digest, origin: relyingParty.origin),
       on: connection)
-    for try await (userID, expiresAt) in rows.decode((UUID, Date).self) {
-      return .init(subject: VerifiedSubject(userID: userID), expiresAt: expiresAt, csrfToken: token.csrfToken)
+    for try await row in rows {
+      let session = try AuthQueries.SessionLookupRow(row: row)
+      return .init(subject: VerifiedSubject(userID: session.userID), expiresAt: session.expiresAt, csrfToken: token.csrfToken)
     }
     throw AuthenticationError.rejected
   }
@@ -174,7 +175,7 @@ public struct SessionStore: Sendable {
     do {
       _ = try await authenticationConnection(client) { connection in
         try await authQuery(
-          AuthTypedQueries.revokeSession(tokenHash: token.digest, origin: relyingParty.origin),
+          AuthQueries.revokeSession(tokenHash: token.digest, origin: relyingParty.origin),
           on: connection
         ).collect()
       }
@@ -188,7 +189,7 @@ public struct SessionStore: Sendable {
         try await lockAccountSessions(session.userID, on: connection)
         _ = try await managementSession(token: token, party: relyingParty, on: connection)
         return try await authQuery(
-          AuthTypedQueries.revokeAllSessions(userID: session.userID), on: connection
+          AuthQueries.revokeAllSessions(userID: session.userID), on: connection
         ).collect()
       }
     } catch { throw authError(error) }

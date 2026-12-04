@@ -104,7 +104,7 @@ API Key・秘密鍵・DB password等が必要になった時点で作業を停�
 
 診断用LocalDatabase.withClientが所有するpoolのlifetime/操作/timeoutは同じ構造化TaskGroupで管理する。HTTP認証のrequest timeoutでは共有poolを停止せず、authenticationConnectionが所有するleaseだけをcloseし、close完了を待って返す。late cancelと返却はMutexで直列化し、Taskのcancelを伴わないCancellationErrorやrollback失敗でも接続を破棄する。client close完了をserverのrollback応答と同一視しない。行sequenceを実消費する回帰でdeadlineと再接続を検証する。コンテナ/volume操作は所有labelを確認し、他project・既存dataを削除しない。私有directoryをbuild contextに含めない。
 
-公式libraryを優先し、forkが必要なら再現/回帰・最小差分・固定revision・上流PR方針を記録する。Hummingbird/SwiftOpenAPIは公式stable、WebAuthnはPR128を含むbrokenhandsio/swift-webauthnの`from: "1.0.0-beta.3"`（解決済みrevisionはlockfileで固定）、PostgresNIOはclosed-channel query promise修正を含むsauna-studio/postgres-nioの固定revisionを使用し、CBORはbrokenhandsio/swift-cbor 0.3.0を使う。実際の依存revisionはPackage.swift/Package.resolved、採用理由・出典・解消条件はdocs/DEPENDENCIES.mdを正本とする。Web共通stackはSvelteKit/Svelte5Runes/TypeScript/Bun/Vite/Tailwind4/shadcn-svelte/Lucide/Superforms+Zod/openapi-fetch/Vitest/Playwright/ESLint+Prettier。
+公式libraryを優先し、forkが必要なら再現/回帰・最小差分・固定revision・上流PR方針を記録する。Hummingbird/SwiftOpenAPIは公式stable、WebAuthnはPR128を含むbrokenhandsio/swift-webauthnの`from: "1.0.0-beta.4"`（解決済みrevisionはlockfileで固定）、PostgresNIOはclosed-channel query promise修正を含むsauna-studio/postgres-nioの固定revisionを使用し、CBORはbrokenhandsio/swift-cbor 1.0.0-rc.1を使う。実際の依存revisionはPackage.swift/Package.resolved、採用理由・出典・解消条件はdocs/DEPENDENCIES.mdを正本とする。Web共通stackはSvelteKit/Svelte5Runes/TypeScript/Bun/Vite/Tailwind4/shadcn-svelte/Lucide/Superforms+Zod/openapi-fetch/Vitest/Playwright/ESLint+Prettier。
 
 PostgresNIOのconnection async queryと直接PostgresClient query/executeを別経路として検証する。HandlerTaskのwrite受理promiseを操作結果promiseに流用せず、書き込み失敗の伝播とpreparedの早期return・COPY継続・listener固有の完了規約を検証する。lease回復は次の実queryまで確認し、COMMIT応答喪失を未commitの証明にせず自動retryしない。採用revisionと撤去条件はIssue48とdocs/DEPENDENCIES.mdを参照する。
 
@@ -147,3 +147,7 @@ credential追加・失効は既存keyのfresh署名/UVとsession/CSRFを要求�
 btree_gist1.8の保護schema前提は閉じたmanifestと固定bootstrap SQLで検証し、候補ファイルから任意superuser SQLを生成しない。manifest/schema検証を承認済みpassword読取より前に行う。Atlas CEの拡張lifecycle管理を主張せず、Issue64を参照する。既存DBへの拡張導入はこの使い捨て検証に含まれない。詳細はdocs/LOCAL_INVENTORY.md。
 
 本番デプロイ方針の適用元: `sauna-studio/.github@26dc72fb5a9e3f61fe8316447e2542d48bd4661e`。
+
+## sqlc認証クエリ生成
+
+2026-12-04のユーザー選択により、認証5クエリはdb/queries/auth.sqlとdb/schema.sqlをsqlc1.31.1で解析し、scripts/generate_auth_queries.pyでSwiftを生成する。swift-sql/swift-postgresqlは使用しない。SQL用生成Swiftはコミットし、手編集せず`python3 scripts/generate_auth_queries.py --check`でCI再生成一致を検証する。OpenAPI生成Swiftをコミットしない規則は維持する。未知型を推測変換せず、bind順とNULL可否をmetadataから生成する。接続・lease・transaction・timeoutと認証predicateは既存経路を維持し、sqlc成功を実PG18の意味検証・施設認可の証明と扱わない。詳細はdocs/LOCAL_SQLC.mdとsauna-docs ADR0026。
