@@ -7,4 +7,28 @@ sql:
       database: false
     gen:
       json:
-        out: metadata
+        out: metadata/auth
+  - engine: postgresql
+    schema: db/schema.sql
+    queries: db/queries/facility.sql
+    analyzer:
+      database: false
+    gen:
+      json:
+        out: metadata/facility
+  - engine: postgresql
+    schema: db/schema.sql
+    queries: db/queries/catalog.sql
+    analyzer:
+      database: false
+    gen:
+      json:
+        out: metadata/catalog
+  - engine: postgresql
+    schema: db/schema.sql
+    queries: db/queries/inventory.sql
+    analyzer:
+      database: false
+    gen:
+      json:
+        out: metadata/inventory

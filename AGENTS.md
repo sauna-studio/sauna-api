@@ -148,6 +148,6 @@ btree_gist1.8の保護schema前提は閉じたmanifestと固定bootstrap SQLで�
 
 本番デプロイ方針の適用元: `sauna-studio/.github@26dc72fb5a9e3f61fe8316447e2542d48bd4661e`。
 
-## sqlc認証クエリ生成
+## sqlcクエリ生成
 
-2026-12-04のユーザー選択により、認証5クエリはdb/queries/auth.sqlとdb/schema.sqlをsqlc1.31.1で解析し、scripts/generate_auth_queries.pyでSwiftを生成する。swift-sql/swift-postgresqlは使用しない。SQL用生成Swiftはコミットし、手編集せず`python3 scripts/generate_auth_queries.py --check`でCI再生成一致を検証する。OpenAPI生成Swiftをコミットしない規則は維持する。未知型を推測変換せず、bind順とNULL可否をmetadataから生成する。接続・lease・transaction・timeoutと認証predicateは既存経路を維持し、sqlc成功を実PG18の意味検証・施設認可の証明と扱わない。詳細はdocs/LOCAL_SQLC.mdとsauna-docs ADR0026。
+2026-12-04のユーザー選択により、移行可能なproduction SQLはdb/queries/*.sqlとdb/schema.sqlをsqlc1.31.1で解析し、scripts/generate_queries.pyでモジュール別Swiftを生成する。現在52文、手書きはpg_roles診断1文とxmin使用2文（Issue102）のみ。SQL用生成Swiftはコミットし、手編集せず`python3 scripts/generate_queries.py --check`でCI再生成一致を検証する。OpenAPI生成Swiftをコミットしない規則は維持する。未知型を推測変換せず、bind順とNULL可否をmetadataから生成する。Issue101の出力nullable注釈は型をOptionalへ緩和するだけとし、未使用/不要化を検査する。新たな手書きSQLはcoverage guardで拒否する。接続・lease・transaction・timeoutと認証predicateを維持し、sqlc成功を実PG18の意味検証・施設認可の証明と扱わない。DDL/migration/bootstrap/独立したtest fixture SQLは生成対象に混在させない。詳細はdocs/LOCAL_SQLC.mdとsauna-docs ADR0026。

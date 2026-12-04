@@ -160,6 +160,13 @@ struct ProductCatalogHTTPTests {
                         #expect(values.count == expected)
                     }
                 }
+                for target in ["/staff/facilities/\(fixture.emptyFacility)/offerings", list + "?kind=overnight_tent&publication=draft"] {
+                    try await client.execute(uri: target, method: .get, headers: headers) { response in
+                        #expect(response.status == .ok)
+                        let values = try #require(try object(Data(response.body.readableBytesView))["products"] as? [[String: Any]])
+                        #expect(values.isEmpty)
+                    }
+                }
                 try await client.execute(uri: fixture.pathA + "/\(configured.draft)/offering", method: .get, headers: fixture.headers(fixture.staff)) { response in #expect(response.status == .ok) }
                 for target in ["/staff/facilities/\(fixture.facilityB)/offerings",fixture.pathB + "/\(fixture.product)/offering"] {
                     try await client.execute(uri: target, method: .get, headers: headers) { response in #expect(response.status == .notFound) }

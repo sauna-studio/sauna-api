@@ -1,40 +1,58 @@
 # sqlc query generation
 
+## Coverage
+
+Production SQL is inventoried in Sources. There are52 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
+
+| Namespace | Target | Statements | Source |
+| --- | --- | ---: | --- |
+| AuthQueries | SaunaAPIIdentity | 36 | db/queries/auth.sql |
+| FacilityQueries | SaunaAPIDatabase | 3 | db/queries/facility.sql |
+| CatalogQueries | SaunaAPIDatabase | 5 | db/queries/catalog.sql |
+| InventoryQueries | SaunaAPIDatabase | 8 | db/queries/inventory.sql |
+
+AuthQueries includes BEGIN, COMMIT and ROLLBACK. The existing connection layer still owns their ordering, cancellation and cleanup. Generating these fixed statements does not generate a new transaction manager.
+
+The three handwritten statements remain unchanged in SQL and bind semantics: LocalDatabase.verify reads pg_roles; WorkspaceEmploymentStore.claimNextDue and finish use xmin. Actual sqlc1.31.1 offline probes fail with `relation "pg_roles" does not exist` and `column "xmin" does not exist`. No fake catalog or xmin column is added to db/schema.sql. [Issue102](https://github.com/sauna-studio/sauna-api/issues/102) tracks migration once supported. The coverage test pins these three exceptions and rejects new handwritten production statements.
+
+Schema, forward-only migrations, bootstrap/admin scripts and independent test-fixture SQL stay outside the application-query generator. They define or verify the database rather than implement production store queries.
+
 ## Inputs and output
 
-`db/schema.sql` remains the schema source for Atlas. The five authentication queries live in `db/queries/auth.sql`. `sqlc.yaml` selects PostgreSQL and disables database-backed analysis. `scripts/generate_auth_queries.py` runs pinned sqlc1.31.1 with its built-in JSON generator, then emits `Sources/SaunaAPIIdentity/Generated/AuthQueries.swift`.
+`db/schema.sql` remains the schema source for Atlas. `sqlc.yaml` selects the four query files and disables database-backed analysis. `scripts/generate_queries.py` runs pinned sqlc1.31.1 with its built-in JSON generator, then emits committed Swift into each target's Generated directory. Normal Swift builds need neither sqlc nor network access for generation. CI regenerates and checks all outputs. OpenAPI Swift output remains uncommitted.
 
-The Swift output is committed. Normal Swift builds need neither sqlc nor a network request for generation. CI regenerates and checks the committed output. This differs from OpenAPI generation, whose Swift output remains uncommitted.
-
-The generation command downloads the official sqlc archive into a temporary directory and verifies the platform-specific SHA256 recorded in the script. It stages only the public config, schema, and query files. No database connection, credential, external plugin, Go toolchain, or intermediate JSON file is needed in the repository. Generation requires access to GitHub's release download service.
+The command downloads the official sqlc archive into a temporary directory and verifies its platform-specific SHA256. It stages only the public config, schema and query files. No credentials, external plugin, Go toolchain or committed intermediate JSON are required. Generation needs GitHub release download access.
 
 ## Regeneration
 
-Use Python3.11 or newer to regenerate after changing SQL, schema, or the emitter:
+Use Python3.11 or newer after changing SQL, schema or the emitter:
 
 ```sh
-python3 scripts/generate_auth_queries.py
-python3 scripts/generate_auth_queries.py --check
-python3 -m unittest discover -s scripts -p 'test_generate_auth_queries.py' -v
+python3 scripts/generate_queries.py
+python3 scripts/generate_queries.py --check
+python3 -m unittest discover -s scripts -p 'test_generate_queries.py' -v
+python3 -m unittest discover -s scripts -p 'test_sql_query_coverage.py' -v
 swift build --force-resolved-versions
 ```
 
-Run the full Swift integration suite against a fresh owned PostgreSQL18 VM using `python scripts/local_integration_db.py`. The helper reuses only the approved local app password file, preserves existing DBs, and publishes loopback55433. Run its separate `--restrict-employment-audit` check as documented in LOCAL_VALIDATION.md.
+Run the full Swift suite against a fresh owned PostgreSQL18 VM with `python scripts/local_integration_db.py`. The helper reuses only the approved local app password file, preserves existing DBs, and publishes loopback55433. Its separate `--restrict-employment-audit` run verifies restricted-worker privileges. An unconfigured integration-test skip is not DB success.
 
-Generated files are not edited by hand. The check fails for missing or stale output. The header binds the output to the config, schema, and query bytes. Unknown types, arrays, embedded rows, unsupported query commands, duplicate generated field names, and noncontiguous parameter positions stop generation.
+Generated files are not edited by hand. Missing or stale outputs fail the check. Their headers bind the output to config, schema and query bytes. Unsupported types, arrays, embedded rows, ambiguous field names and parameter-position gaps stop generation.
 
-## Execution boundary
+## Types and execution
 
-The emitter maps bytea to Data, text to String, uuid to UUID, bigint/int8 to Int64, bool to Bool, and timestamptz to Date. Nullable fields become optionals. SQL names and caller values remain separate: PostgresBindings owns the values in sqlc's parameter order. Result types and their positional decoders come from the same sqlc metadata. They validate the row's column count and redact both descriptions.
+The emitter maps bytea to Data, text to String, uuid to UUID, bigint/int8 to Int64, integer/int4 to native Int, float8 to Double, bool to Bool and timestamptz to Date. PostgreSQL integer values fit the supported64-bit Swift targets. Nullable parameters and columns remain optionals. Values go into PostgresBindings in sqlc's actual parameter-number order, including repeated named parameters. No caller value is inserted into SQL text.
 
-Generated code does not own connections or transactions. The existing authQuery, account locks, authenticationConnection, transaction lease, cancellation, rollback and error mapping remain the execution path. The five SQL statements retain the previous lock, origin, session-expiry and credential-revocation predicates. No migration or authorization factory is generated.
+Result fields and decoders share sqlc metadata. Identical ordered field names and types, including Optional, share a generated row type through aliases. Catalog/inventory helpers receive each query's concrete generated Row.Type. Changing one projection's names, order or types therefore requires fixing its helper call rather than silently using a stale tuple decoder. Rows check column count and redact descriptions.
 
-## Limits
+The existing authQuery, account locks, lease, rollback and timeout paths execute the queries. Lock-then-clock CTEs, independently committed nonce consumption, session/member predicates, catalog filter placement and inventory post-lock reauthorization remain intact. No migration, verified-subject factory or authorization policy is generated.
 
-The generator supports only the commands and types used by these authentication queries. Add mappings and behavioral tests when a new query needs another type. Do not map unknown types to String.
+## Nullable inference limits
 
-sqlc's built-in analysis is not PostgreSQL's complete semantic checker. The evaluation rejected an unknown SELECT column but accepted an unknown column inside COUNT. CI regeneration and Swift compilation do not replace execution on PostgreSQL18, concurrency tests, or security review. Query cardinality and authentication policy remain application responsibilities.
+sqlc1.31.1 incorrectly marks nested LEFT JOIN catalog sentinel columns and unbounded int4range lower/upper results as NOT NULL. These queries contain `sqlc-swift-nullable:` projection annotations. The emitter only relaxes named output columns to Optional. It rejects unknown or duplicate fields and fails if sqlc already reports the field nullable, forcing an obsolete annotation to be removed. Parameter types and SQL execution are not weakened.
 
-The selected tool is upstream [sqlc1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1), licensed under [MIT](https://github.com/sqlc-dev/sqlc/blob/v1.31.1/LICENSE). Its executable is downloaded for generation and is not redistributed in this repository. No source from the article's SQLite template or sqlc-gen-from-template is copied or required.
+[Issue101](https://github.com/sauna-studio/sauna-api/issues/101) tracks this workaround, its upstream recheck trigger and removal conditions. Regressions cover actual empty staff catalogs, whole-resource allocation/read/release, shared seats and emitter mutation cases. Do not replace NULL with a default or rewrite authorization semantics to accommodate inference.
 
-Decision: [ADR0026](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0026-sqlc-postgresnio-queries.md). Implementation: [Issue97](https://github.com/sauna-studio/sauna-api/issues/97).
+sqlc's built-in analysis is not PostgreSQL's complete semantic checker. Evaluation rejected an unknown SELECT column but accepted an unknown column inside COUNT. Regeneration does not replace real PG18, concurrency or security tests.
+
+Tool: [sqlc1.31.1](https://github.com/sqlc-dev/sqlc/releases/tag/v1.31.1), [MIT](https://github.com/sqlc-dev/sqlc/blob/v1.31.1/LICENSE). The downloaded executable is not redistributed. Decision: [ADR0026](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0026-sqlc-postgresnio-queries.md). Initial adoption: [Issue97](https://github.com/sauna-studio/sauna-api/issues/97). This expansion: [Issue100](https://github.com/sauna-studio/sauna-api/issues/100).

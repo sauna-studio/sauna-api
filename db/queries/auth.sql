@@ -33,3 +33,140 @@ WHERE token_hash = sqlc.arg(token_hash)
 -- name: RevokeAllSessions :exec
 UPDATE public.auth_sessions SET revoked_at = clock_timestamp()
 WHERE user_id = sqlc.arg(user_id) AND revoked_at IS NULL;
+
+-- name: CreateRegistrationIntent :exec
+INSERT INTO public.passkey_registration_intents(challenge_id,user_id,user_handle) VALUES (sqlc.arg(id),sqlc.arg(user_id),sqlc.arg(handle));
+
+-- name: LockRegistrationIntent :many
+SELECT user_id,user_handle FROM public.passkey_registration_intents WHERE challenge_id=sqlc.arg(challenge_id) FOR UPDATE;
+
+-- name: CreateUser :exec
+INSERT INTO public.users(id) VALUES (sqlc.arg(user_id));
+
+-- name: CreatePasskeyAccount :exec
+INSERT INTO public.passkey_accounts(user_id,user_handle) VALUES (sqlc.arg(user_id),sqlc.arg(handle));
+
+-- name: RegisterCredential :exec
+INSERT INTO public.passkey_credentials(id,user_id,user_handle,public_key_cose,sign_count,backup_eligible,is_backed_up)
+VALUES (sqlc.arg(credential_id),sqlc.arg(user_id),sqlc.arg(handle),sqlc.arg(public_key_cose),sqlc.arg(sign_count),sqlc.arg(backup_eligible),sqlc.arg(is_backed_up));
+
+-- name: DeleteRegistrationIntent :exec
+DELETE FROM public.passkey_registration_intents WHERE challenge_id=sqlc.arg(challenge_id);
+
+-- name: CredentialOwner :many
+SELECT user_id FROM public.passkey_credentials WHERE id=sqlc.arg(credential_id);
+
+-- name: UpdateLoginCredential :exec
+UPDATE public.passkey_credentials SET sign_count=sqlc.arg(new_sign_count),is_backed_up=sqlc.arg(is_backed_up),last_used_at=clock_timestamp() WHERE id=sqlc.arg(credential_id);
+
+-- name: IssueChallenge :many
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+INSERT INTO public.webauthn_challenges(id,challenge,binding_hash,rp_id,origin,purpose,created_at,expires_at)
+SELECT sqlc.arg(id),sqlc.arg(nonce),sqlc.arg(binding_hash),sqlc.arg(rp_id),sqlc.arg(origin),sqlc.arg(purpose),instant.now,
+       instant.now + sqlc.arg(ttl_milliseconds)::double precision * interval '1 millisecond'
+FROM instant RETURNING id,challenge,expires_at;
+
+-- name: ConsumeChallenge :many
+WITH locked AS MATERIALIZED (
+    SELECT challenge.id FROM public.webauthn_challenges AS challenge
+    WHERE challenge.id=sqlc.arg(id) AND binding_hash=sqlc.arg(binding_hash)
+    FOR UPDATE
+), instant AS MATERIALIZED (
+    SELECT locked.id, clock_timestamp() AS now FROM locked
+)
+UPDATE public.webauthn_challenges AS c SET consumed_at=instant.now
+FROM instant
+WHERE c.id=instant.id AND c.binding_hash=sqlc.arg(binding_hash)
+  AND c.rp_id=sqlc.arg(rp_id) AND c.origin=sqlc.arg(origin)
+  AND c.purpose=sqlc.arg(purpose) AND c.consumed_at IS NULL
+  AND c.created_at <= instant.now AND c.expires_at > instant.now
+RETURNING c.id,c.challenge,c.expires_at;
+
+-- name: IssueSession :many
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+INSERT INTO public.auth_sessions(token_hash,user_id,credential_id,origin,created_at,expires_at)
+SELECT sqlc.arg(token_hash),sqlc.arg(user_id),sqlc.arg(credential_id),sqlc.arg(origin),instant.now,instant.now+sqlc.arg(ttl_seconds)::double precision*interval '1 second'
+FROM instant RETURNING expires_at;
+
+-- name: LockAuthenticationAccount :many
+SELECT user_handle FROM public.passkey_accounts WHERE user_id=sqlc.arg(user_id) FOR UPDATE;
+
+-- name: ManagementIdentity :many
+SELECT user_id FROM public.auth_sessions WHERE token_hash=sqlc.arg(token_hash) AND origin=sqlc.arg(origin);
+
+-- name: LockManagementSession :many
+WITH locked AS MATERIALIZED (
+  SELECT credential_id,created_at,expires_at,revoked_at FROM public.auth_sessions
+  WHERE token_hash=sqlc.arg(token_hash) AND user_id=sqlc.arg(user_id) AND origin=sqlc.arg(origin) FOR UPDATE
+)
+SELECT s.credential_id FROM locked AS s JOIN public.passkey_credentials AS c
+  ON c.user_id=sqlc.arg(user_id) AND c.id=s.credential_id
+WHERE s.revoked_at IS NULL AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp()
+  AND c.revoked_at IS NULL;
+
+-- name: LockAccountSessions :many
+SELECT token_hash FROM public.auth_sessions WHERE user_id=sqlc.arg(user_id) ORDER BY token_hash FOR UPDATE;
+
+-- name: ListManagedCredentials :many
+SELECT id,created_at,last_used_at FROM public.passkey_credentials WHERE user_id=sqlc.arg(user_id) AND revoked_at IS NULL ORDER BY created_at,id;
+
+-- name: CreateManagementIntent :exec
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+INSERT INTO public.passkey_management_intents(id,user_id,session_hash,rp_id,origin,action,target_credential_id,challenge,created_at,expires_at)
+SELECT sqlc.arg(id),sqlc.arg(user_id),sqlc.arg(token_hash),sqlc.arg(rp_id),sqlc.arg(origin),sqlc.arg(action),sqlc.narg(target),sqlc.arg(nonce),instant.now,instant.now+interval '5 minutes' FROM instant;
+
+-- name: AuthorizeAddition :many
+UPDATE public.passkey_management_intents SET authorization_credential_id=sqlc.arg(credential_id),authorized_at=clock_timestamp(),registration_challenge=sqlc.arg(nonce)
+WHERE id=sqlc.arg(challenge_id) AND user_id=sqlc.arg(user_id) AND session_hash=sqlc.arg(token_hash) AND authorized_at IS NULL AND expires_at>clock_timestamp()
+RETURNING id;
+
+-- name: RegisterAdditionalCredential :exec
+INSERT INTO public.passkey_credentials(id,user_id,user_handle,public_key_cose,sign_count,backup_eligible,is_backed_up)
+VALUES (sqlc.arg(credential_id),sqlc.arg(user_id),sqlc.arg(handle),sqlc.arg(public_key_cose),sqlc.arg(sign_count),sqlc.arg(backup_eligible),sqlc.arg(is_backed_up));
+
+-- name: LockRevocationTarget :many
+SELECT id FROM public.passkey_credentials WHERE user_id=sqlc.arg(user_id) AND id=sqlc.arg(target) AND revoked_at IS NULL FOR UPDATE;
+
+-- name: RevokeCredential :exec
+UPDATE public.passkey_credentials SET revoked_at=clock_timestamp() WHERE user_id=sqlc.arg(user_id) AND id=sqlc.arg(target) AND revoked_at IS NULL;
+
+-- name: RecordRevocationAuthorizer :exec
+UPDATE public.passkey_management_intents SET authorization_credential_id=sqlc.arg(credential_id),authorized_at=clock_timestamp() WHERE id=sqlc.arg(challenge_id);
+
+-- name: SpendRegistrationIntent :many
+WITH locked AS MATERIALIZED (SELECT intent.id FROM public.passkey_management_intents AS intent WHERE intent.id=sqlc.arg(id) AND intent.user_id=sqlc.arg(user_id) AND intent.session_hash=sqlc.arg(token_hash) AND intent.action=sqlc.arg(action) AND intent.rp_id=sqlc.arg(rp_id) AND intent.origin=sqlc.arg(origin) FOR UPDATE),
+instant AS MATERIALIZED (SELECT locked.id,clock_timestamp() AS now FROM locked)
+UPDATE public.passkey_management_intents AS i SET registration_consumed_at=instant.now FROM instant
+WHERE i.id=instant.id AND i.authorized_at IS NOT NULL AND i.registration_challenge IS NOT NULL AND i.registration_consumed_at IS NULL AND i.created_at<=instant.now AND i.expires_at>instant.now
+  AND EXISTS(SELECT 1 FROM public.passkey_credentials AS c WHERE c.user_id=i.user_id AND c.id=i.authorization_credential_id AND c.revoked_at IS NULL)
+RETURNING i.user_id,i.registration_challenge,i.target_credential_id,i.authorization_credential_id;
+
+-- name: SpendAssertionIntent :many
+WITH locked AS MATERIALIZED (SELECT intent.id FROM public.passkey_management_intents AS intent WHERE intent.id=sqlc.arg(id) AND intent.user_id=sqlc.arg(user_id) AND intent.session_hash=sqlc.arg(token_hash) AND intent.action=sqlc.arg(action) AND intent.rp_id=sqlc.arg(rp_id) AND intent.origin=sqlc.arg(origin) FOR UPDATE),
+instant AS MATERIALIZED (SELECT locked.id,clock_timestamp() AS now FROM locked)
+UPDATE public.passkey_management_intents AS i SET consumed_at=instant.now FROM instant
+WHERE i.id=instant.id AND i.consumed_at IS NULL AND i.created_at<=instant.now AND i.expires_at>instant.now
+RETURNING i.user_id,i.challenge,i.target_credential_id,i.authorization_credential_id;
+
+-- name: AssertionCredential :many
+SELECT user_handle,public_key_cose,sign_count,backup_eligible FROM public.passkey_credentials
+WHERE user_id=sqlc.arg(user_id) AND id=sqlc.arg(id) AND revoked_at IS NULL FOR UPDATE;
+
+-- name: UpdateAssertionCredential :exec
+UPDATE public.passkey_credentials SET sign_count=sqlc.arg(new_sign_count),is_backed_up=sqlc.arg(is_backed_up),last_used_at=clock_timestamp() WHERE id=sqlc.arg(id) AND user_id=sqlc.arg(user_id);
+
+-- name: ActiveCredentials :many
+SELECT id FROM public.passkey_credentials WHERE user_id=sqlc.arg(user_id) AND revoked_at IS NULL ORDER BY id;
+
+-- name: ValidateSpentIntent :many
+WITH locked AS MATERIALIZED (SELECT id,expires_at FROM public.passkey_management_intents WHERE id=sqlc.arg(id) AND session_hash=sqlc.arg(token_hash) AND rp_id=sqlc.arg(rp_id) AND origin=sqlc.arg(origin) FOR UPDATE)
+SELECT id FROM locked WHERE expires_at>clock_timestamp();
+
+-- name: BeginTransaction :exec
+BEGIN;
+
+-- name: CommitTransaction :exec
+COMMIT;
+
+-- name: RollbackTransaction :exec
+ROLLBACK;

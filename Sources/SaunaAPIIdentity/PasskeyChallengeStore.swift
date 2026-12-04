@@ -103,15 +103,10 @@ public struct PasskeyChallengeStore: Sendable {
     do {
       return try await execute { connection in
         let rows = try await connection.query(
-          """
-          WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
-          INSERT INTO public.webauthn_challenges(id,challenge,binding_hash,rp_id,origin,purpose,created_at,expires_at)
-          SELECT \(id),\(nonce),\(binding.digest),\(relyingParty.id),\(relyingParty.origin),\(purpose.rawValue),instant.now,
-                 instant.now + \(Double(ttlMilliseconds)) * interval '1 millisecond'
-          FROM instant RETURNING id,challenge,expires_at
-          """, logger: authLogger)
-        for try await (id, challenge, expiresAt) in rows.decode((UUID, Data, Date).self) {
-          return .init(id: id, challenge: challenge, expiresAt: expiresAt)
+          AuthQueries.issueChallenge(id: id, nonce: nonce, bindingHash: binding.digest, rpID: relyingParty.id, origin: relyingParty.origin, purpose: purpose.rawValue, ttlMilliseconds: Double(ttlMilliseconds)), logger: authLogger)
+        for try await row in rows {
+          let value = try AuthQueries.IssueChallengeRow(row: row)
+          return .init(id: value.id, challenge: value.challenge, expiresAt: value.expiresAt)
         }
         throw PasskeyChallengeError.unavailable
       }
@@ -126,24 +121,10 @@ public struct PasskeyChallengeStore: Sendable {
     do {
       return try await execute { connection in
         let rows = try await connection.query(
-          """
-          WITH locked AS MATERIALIZED (
-              SELECT id FROM public.webauthn_challenges
-              WHERE id=\(id) AND binding_hash=\(binding.digest)
-              FOR UPDATE
-          ), instant AS MATERIALIZED (
-              SELECT locked.id, clock_timestamp() AS now FROM locked
-          )
-          UPDATE public.webauthn_challenges AS c SET consumed_at=instant.now
-          FROM instant
-          WHERE c.id=instant.id AND c.binding_hash=\(binding.digest)
-            AND c.rp_id=\(relyingParty.id) AND c.origin=\(relyingParty.origin)
-            AND c.purpose=\(purpose.rawValue) AND c.consumed_at IS NULL
-            AND c.created_at <= instant.now AND c.expires_at > instant.now
-          RETURNING c.id,c.challenge,c.expires_at
-          """, logger: authLogger)
-        for try await (id, challenge, expiresAt) in rows.decode((UUID, Data, Date).self) {
-          return .init(id: id, challenge: challenge, expiresAt: expiresAt)
+          AuthQueries.consumeChallenge(bindingHash: binding.digest, rpID: relyingParty.id, origin: relyingParty.origin, purpose: purpose.rawValue, id: id), logger: authLogger)
+        for try await row in rows {
+          let value = try AuthQueries.ConsumeChallengeRow(row: row)
+          return .init(id: value.id, challenge: value.challenge, expiresAt: value.expiresAt)
         }
         throw PasskeyChallengeError.notAvailable
       }

@@ -202,13 +202,9 @@ public struct SessionStore: Sendable {
     guard (1...86_400).contains(ttlSeconds) else { throw AuthenticationError.invalidInput }
     let token = AuthSessionToken()
     let rows = try await authQuery(
-      """
-      WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
-      INSERT INTO public.auth_sessions(token_hash,user_id,credential_id,origin,created_at,expires_at)
-      SELECT \(token.digest),\(userID),\(credentialID),\(relyingParty.origin),instant.now,instant.now+\(Double(ttlSeconds))*interval '1 second'
-      FROM instant RETURNING expires_at
-      """, on: connection)
-    for try await expiresAt in rows.decode(Date.self) {
+      AuthQueries.issueSession(tokenHash: token.digest, userID: userID, credentialID: credentialID, origin: relyingParty.origin, ttlSeconds: Double(ttlSeconds)), on: connection)
+    for try await row in rows {
+      let expiresAt = try AuthQueries.IssueSessionRow(row: row).expiresAt
       return .init(
         token: token,
         session: .init(

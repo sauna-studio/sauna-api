@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import generate_auth_queries as generator
+import generate_queries as generator
 
 
 def column(name, kind='text', nullable=False):
@@ -86,7 +86,7 @@ class AuthQueryGenerationTests(unittest.TestCase):
     def test_check_rejects_stale_or_missing_generated_artifact(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary) / 'AuthQueries.swift'
-            with patch.object(generator, 'OUTPUT', target), patch.object(generator, 'generate', return_value='fresh'), patch('sys.argv', ['generate_auth_queries.py', '--check']):
+            with patch.object(generator, 'generate', return_value={target: 'fresh'}), patch('sys.argv', ['generate_queries.py', '--check']):
                 with self.assertRaises(SystemExit):
                     generator.main()
                 target.write_text('stale')
@@ -102,6 +102,45 @@ class AuthQueryGenerationTests(unittest.TestCase):
         self.assertIn('let `nil`: String', output)
         self.assertIn('let `true`: String', output)
         self.assertIn('let `false`: String', output)
+
+    def test_nullable_annotation_handles_sqlc_comment_whitespace_and_only_outputs(self):
+        value = request()
+        value['queries'][0]['comments'] = [' sqlc-swift-nullable: user_id']
+        output = generator.render(value, 'fixture')
+        self.assertIn('let userID: UUID?', output)
+        self.assertIn('tokenHash: Data, origin: String', output)
+        self.assertIn('decode(UUID?.self)', output)
+
+    def test_nullable_annotation_rejects_unknown_duplicate_and_obsolete_fields(self):
+        for names in ['missing', 'user_id,user_id', 'expires_at']:
+            value = request()
+            value['queries'][0]['comments'] = [' sqlc-swift-nullable: ' + names]
+            value['queries'][0]['columns'][1]['not_null'] = False
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                generator.render(value, 'fixture')
+
+    def test_identical_shapes_share_type_but_nullability_and_order_do_not(self):
+        value = request()
+        import copy
+        first = value['queries'][0]
+        second = copy.deepcopy(first);second['name'] = 'SameShape'
+        third = copy.deepcopy(first);third['name'] = 'NullableShape';third['columns'][0]['not_null'] = False
+        fourth = copy.deepcopy(first);fourth['name'] = 'ReorderedShape';fourth['columns'].reverse()
+        value['queries'] += [second, third, fourth]
+        output = generator.render(value, 'fixture')
+        self.assertIn('typealias SameShapeRow = ReadSessionRow', output)
+        self.assertIn('struct NullableShapeRow:', output)
+        self.assertIn('struct ReorderedShapeRow:', output)
+
+    def test_zero_binding_transaction_and_pg_catalog_types(self):
+        value = request();q = value['queries'][0]
+        q.update(name='BeginTransaction', text='BEGIN', cmd=':exec', params=[], columns=[])
+        output = generator.render(value, 'fixture')
+        self.assertIn('let bindings = PostgresBindings(capacity: 0)', output)
+        self.assertNotIn('Row:', output)
+        self.assertEqual(generator.swift_type(column('n', 'pg_catalog.int8')), 'Int64')
+        self.assertEqual(generator.swift_type(column('n', 'int4')), 'Int')
+        self.assertEqual(generator.swift_type(column('n', 'float8')), 'Double')
 
     def test_version_and_empty_metadata_are_rejected(self):
         value = request()

@@ -40,6 +40,7 @@ package enum WorkspaceEmploymentStoreError: Error {
     case unavailable
 }
 
+// sqlc1.31.1 cannot resolve xmin; keep these atomic lock/version checks intact (Issue102).
 package struct WorkspaceEmploymentStore: Sendable {
     private let client: PostgresClient
 

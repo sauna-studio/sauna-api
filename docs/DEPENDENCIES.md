@@ -4,7 +4,7 @@
 
 ## Current sqlc query generation
 
-2026-12-04のユーザー選択により、認証5クエリをsqlc1.31.1の組込みJSON解析とリポジトリ内Python生成器へ移行する。swift-sql、swift-postgresqlとその推移依存を削除し、graphは37pinとなる。旧136pinから残すpackageのrevision/versionは変更しない。取得不能なswift-compositions、swift-atoms、swift-molecules、swift-isoへの参照やbranch pinは残さない。
+2026-12-04のユーザー選択により、最初の認証5クエリに続き、移行可能なproduction52文をsqlc1.31.1の組込みJSON解析とリポジトリ内Python生成器へ移行する。system catalog/xmin非対応3文はIssue102で追跡し、nullable推論の明示指定はworkaround Issue101で追跡する。swift-sql、swift-postgresqlとその推移依存を削除し、graphは37pinとなる。旧136pinから残すpackageのrevision/versionは変更しない。取得不能なswift-compositions、swift-atoms、swift-molecules、swift-isoへの参照やbranch pinは残さない。
 
 生成するのはPostgresQueryの型付き引数・bindと結果行デコーダーであり、接続・transaction・timeoutは既存PostgresNIOのままとする。sqlcの公式Swift generatorや外部template pluginには依存しない。公式MIT releaseの実行ファイルはgeneration時にSHA256検証して一時保存し、Swift runtime依存へ追加しない。[生成手順と保証範囲](LOCAL_SQLC.md)と[ADR0026](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0026-sqlc-postgresnio-queries.md)を参照する。
 
