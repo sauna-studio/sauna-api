@@ -2,6 +2,22 @@
 
 2026-11-17の最新ユーザー指示により、Saunaのtargetが直接使うproductとbuild pluginに必要なpackage宣言だけを残す。将来用catalogueの宣言維持方針は更新された。保持するtarget/product参照は明示し、推移依存で到達するmoduleのpackage宣言やtarget edgeは重複して追加しない。実際のgraphはPackage.swift / Package.resolvedを正本とする。
 
+## 2026-12-04 dependency update
+
+[Issue97](https://github.com/sauna-studio/sauna-api/issues/97) tracks the current update and inaccessible upstream repositories. The lock has136 pins. It changes19 existing pin states and adds one package. A swift-system URL normalization preserves its version and revision.
+
+The direct release requirements are OpenAPI Generator1.14.4, Runtime1.13.4, Hummingbird2.29.0, SwiftOTel1.6.1, and WebAuthn1.0.0-beta.4. The OpenAPI Hummingbird adapter remains2.1.0. WebAuthn beta.4 includes [GHSA-6hhq-f689-wcc5](https://github.com/brokenhandsio/swift-webauthn/security/advisories/GHSA-6hhq-f689-wcc5) and requires CBOR1.0.0-rc.1. Sauna retains bounded CBOR decoding, duplicate-key rejection, and its ES256 validation before upstream verification.
+
+PostgresNIO uses fork revision `5fd1e07d95529f39a785634600259f4013ee8dd2`. Its difference from the previous `1b9c2a8` revision changes only AGENTS.md. [Upstream PR698](https://github.com/vapor/postgres-nio/pull/698) remains unmerged, so the fork's query, COPY, and listener fixes remain necessary. Issue48 continues to track removal.
+
+SwiftOTel1.6.1 adds `swift-otel-semantic-conventions` at revision `b364ec4f8fc03dc45c09d32015d8ffd9776c6ea4`. Its [LICENSE.txt](https://github.com/swift-otel/swift-otel-semantic-conventions/blob/b364ec4f8fc03dc45c09d32015d8ffd9776c6ea4/LICENSE.txt) is Apache-2.0. Its [NOTICE.txt](https://github.com/swift-otel/swift-otel-semantic-conventions/blob/b364ec4f8fc03dc45c09d32015d8ffd9776c6ea4/NOTICE.txt) records source attributions. Span defaults now include the source filename, function, line, and instrumentation module. Resource defaults include the SDK name, language, and version. These are static code metadata. The collector remains explicitly enabled by local configuration. Logs, metrics, and request propagation remain disabled by Sauna's existing setup.
+
+OpenAPIKit stays on the latest compatible6.x release because OpenAPI Generator1.14.4 requires6.x. Adopting7.x requires an upstream generator update. This is an upstream compatibility constraint.
+
+The21 Python validation packages match the latest PyPI versions checked on2026-12-04. Changed packages are PyYAML6.0.4, pydantic2.14.4, pydantic_core2.50.5, pydantic-settings2.16.4, and pglast8.9. The migration workflow's separate pglast pin also uses8.9.
+
+Ordinary `swift package update` fails because swift-compositions/swift-sql returns404. The official swift-postgresql endpoint and many swift-atoms, swift-molecules, and swift-iso transitive repositories also return404. Available cached repository remotes were refreshed before a local `swift package --skip-update update`. Inaccessible repositories retain cached revisions. This local resolution cannot establish that their branches are current or that a clean CI checkout can fetch them. No mirror, replacement fork, authentication change, or vendored source is introduced. See LOCAL_VALIDATION.md for executed checks.
+
 ## Current SQL and error-response boundaries
 
 Package/target間の推移依存の重複を避け、残す参照は`.target(name:)` / `.product(name:package:)`を明示する。SQL Macros/Foundation Integration、Contract runtime、HummingbirdTesting、OpenAPI pluginとPostgresNIO修正forkは必要なproduct/宣言として維持する。
@@ -14,7 +30,7 @@ OpenAPI Runtime1.13.4の406 ProblemDetailsが入力を反映するため、Publi
 
 追加のlock再生成でswift-sqlを`18b0dcc3bff13d25bbe0e6d36defe59192d341c3`へ更新した。上流のSQL Test Supportが新しいtest library群へ移行したため23pin増え、graphは135pinとなる。追加packageは各固定revisionのApache-2.0ライセンスを確認済み。Saunaが選ぶSQL / SQL Macros / SQL Foundation Integrationのproduction targetへ依存edgeは追加されず、認証SQLのbind・transaction境界も変更しない。他の既存pinは維持する。
 
-WebAuthnは上流[Issue135](https://github.com/brokenhandsio/swift-webauthn/issues/135)で競合する`1.0.0-beta-2`タグが削除されたため、`from: "1.0.0-beta.3"`へ戻す。lockはPR128を含む`38b75016ed3550c7b08b70af05538a807f507285`を維持する。PostgresNIO修正forkも維持する。SQL旧版lock/Runtime旧版への一時復元は以下の履歴であり、現在のgraphはPackage.swift/Package.resolvedを参照する。[Issue86](https://github.com/sauna-studio/sauna-api/issues/86)で移行と検証結果を追跡する。
+WebAuthnは`from: "1.0.0-beta.4"`とし、lockはPR128とGHSA-6hhq-f689-wcc5修正を含む`cc30f39fa2c5e9dafcabc957c5a5ed6dcecf40bd`を使う。PostgresNIO修正forkも維持する。SQL旧版lock/Runtime旧版への一時復元は以下の履歴であり、現在のgraphはPackage.swift/Package.resolvedを参照する。[Issue86](https://github.com/sauna-studio/sauna-api/issues/86)で移行と検証結果を追跡する。
 
 ## Historical 2026-11-17 manifest cleanup and compatible locks
 
@@ -54,7 +70,7 @@ swift-postgresqlはユーザー指定`fix-postgresql-closure-lifetime`とPostgre
 
 ## 検証
 
-Use `swift package resolve` and `swift test --force-resolved-versions` when changing actual dependencies. The current graph has 135 resolved pins. Historical test counts below apply to their recorded revisions. Validate current changes against the latest head.
+Use `swift package resolve` and `swift test --force-resolved-versions` when changing actual dependencies. The current graph has 136 resolved pins. Historical test counts below apply to their recorded revisions. Validate current changes against the latest head.
 
 For documentation-only corrections, validate locked-source/license evidence, links, repository policy and diff. Dependency changes also require the current graph's application build/tests. Database integration tests require the approved private password file; an unconfigured skip is not a successful database check.
 

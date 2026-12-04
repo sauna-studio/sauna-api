@@ -57,3 +57,7 @@ Business records and challenges remain authoritative in PostgreSQL; Google Cloud
 These describe blindlog at the supplied commit, not current Sauna adoption: WebAuthn add-init `1781923545d83304905473944f95262bb5225c56`, swift-postgresql `e5dca9dca136f5dd646bc98e2f3cdf1090430e26`, swift-sql `a09763bdc3b81683e5bca5f913875c6304dc2f9b`, and UUIDV7 `f9340a6f666e794a035d15df5be36bc091b60028`. Old add-init compatibility PR #1 was closed without merging after the PR #128 instruction. Its public-initializer experiment is not the current authentication boundary.
 
 [WEBAUTHN_EVALUATION.md](WEBAUTHN_EVALUATION.md) is an earlier isolated evaluation. Current evidence is the locked source/license table and the specific fork, catalogue and authentication PR checks; an earlier probe does not verify a different revision.
+
+## 2026-12-04 dependency refresh
+
+The dependency update in API Issue97 keeps the reference's compiler policy and existing targets. It updates release minima and the lock, including WebAuthn beta.4 and CBOR1.0.0-rc.1. PostgresNIO stays on the reviewed fork because upstream PR698 remains unmerged. Official SQL repository endpoints currently return404, so their cached revisions remain unchanged. See [dependency update evidence](DEPENDENCIES.md#2026-12-04-dependency-update) for release, license, and reproducibility limits. No reference OTP, Cloudflare, or Valkey behavior is adopted.

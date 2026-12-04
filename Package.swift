@@ -26,27 +26,27 @@ let package = Package(
     .library(name: "SaunaAPIIdentity", targets: ["SaunaAPIIdentity"]),
   ],
   dependencies: [
-    .package(url: "https://github.com/apple/swift-openapi-generator.git", from: "1.14.3"),
-    .package(url: "https://github.com/apple/swift-openapi-runtime.git", from: "1.13.3"),
+    .package(url: "https://github.com/apple/swift-openapi-generator.git", from: "1.14.4"),
+    .package(url: "https://github.com/apple/swift-openapi-runtime.git", from: "1.13.4"),
     .package(url: "https://github.com/swift-compositions/swift-sql.git", branch: "main"),
-    .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.28.1"),
+    .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.29.0"),
     .package(
       url: "https://github.com/hummingbird-project/swift-openapi-hummingbird",
       from: "2.1.0"
     ),
     .package(
       url: "https://github.com/swift-otel/swift-otel.git",
-      from: "1.0.0",
+      from: "1.6.1",
       traits: ["OTLPHTTP"]
     ),
-    .package(url: "https://github.com/brokenhandsio/swift-webauthn.git", from: "1.0.0-beta.3"),
+    .package(url: "https://github.com/brokenhandsio/swift-webauthn.git", from: "1.0.0-beta.4"),
     .package(
       url: "https://github.com/swift-compositions/swift-postgresql.git",
       revision: "837a5c0d43b495372c17de08d5f187f6819601b0"
     ),
     .package(
       url: "https://github.com/sauna-studio/postgres-nio.git",
-      revision: "1b9c2a873ee6c5dfa33bdb0370f3537c361e801f"
+      revision: "5fd1e07d95529f39a785634600259f4013ee8dd2"
     ),
   ],
   targets: [

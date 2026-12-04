@@ -58,7 +58,7 @@ jobs:
       - name: Install pinned policy parser
         run: |
           python3 -m venv "$RUNNER_TEMP/migration-venv"
-          "$RUNNER_TEMP/migration-venv/bin/python" -m pip install pglast==8.7
+          "$RUNNER_TEMP/migration-venv/bin/python" -m pip install pglast==8.9
       - name: Verify immutable SQL and replay in a fresh peer-authenticated cluster
         env:
           EVENT_NAME: ${{ github.event_name }}
