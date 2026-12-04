@@ -148,8 +148,10 @@ public struct PasskeyManagementService: Sendable {
         let intent = try await spend(id: challengeID, action: .add, registration: true, token: token)
         let proof = try await verifier.verifyRegistration(credentialJSON: credentialJSON, challenge: intent.challenge) { id in
           try await authenticationConnection(client) { connection in
-            let rows = try await authQuery(AuthTypedQueries.credentialAvailability(id: id), on: connection)
-            for try await count in rows.decode(Int.self) { return count == 0 }
+            let rows = try await authQuery(AuthQueries.credentialAvailability(id: id), on: connection)
+            for try await row in rows {
+              return try AuthQueries.CredentialAvailabilityRow(row: row).credentialCount == 0
+            }
             return false
           }
         }
@@ -166,7 +168,7 @@ public struct PasskeyManagementService: Sendable {
           try await lockAccountSessions(session.userID, on: connection)
           try await validateSpentIntent(challengeID, token: token, on: connection)
           _ = try await managementSession(token: token, party: party, on: connection)
-          _ = try await authQuery(AuthTypedQueries.revokeAllSessions(userID: session.userID), on: connection).collect()
+          _ = try await authQuery(AuthQueries.revokeAllSessions(userID: session.userID), on: connection).collect()
         }
       } catch { throw authError(error) }
     }
@@ -192,7 +194,7 @@ public struct PasskeyManagementService: Sendable {
           _ = try await managementSession(token: token, party: party, on: connection)
           _ = try await authQuery("UPDATE public.passkey_credentials SET revoked_at=clock_timestamp() WHERE user_id=\(session.userID) AND id=\(target) AND revoked_at IS NULL", on: connection).collect()
           _ = try await authQuery("UPDATE public.passkey_management_intents SET authorization_credential_id=\(proof.credentialID),authorized_at=clock_timestamp() WHERE id=\(challengeID)", on: connection).collect()
-          _ = try await authQuery(AuthTypedQueries.revokeAllSessions(userID: session.userID), on: connection).collect()
+          _ = try await authQuery(AuthQueries.revokeAllSessions(userID: session.userID), on: connection).collect()
         }
       } catch { throw authError(error) }
     }

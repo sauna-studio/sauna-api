@@ -1,0 +1,10 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: db/schema.sql
+    queries: db/queries/auth.sql
+    analyzer:
+      database: false
+    gen:
+      json:
+        out: metadata

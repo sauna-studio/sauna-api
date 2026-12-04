@@ -18,11 +18,12 @@ Hummingbirdのhealth/versionに加え、ローカルPasskey登録・署名/UVロ
 
 Swift OpenAPI Generator 1.14.4がtypes/server interfaceをbuild時に生成し、Runtime 1.13.4とともにコンパイルします。生成物はコミットしません。`Package.resolved`で推移依存も固定します。DTOのCodable処理だけでJSON Schemaの全制約が実行時に検証されるとは限らないため、HTTP実装時も出力制約と情報非公開を検証してください。
 
-Swift 6.4.2 / Python 3.11以上で実行:
+Swift 6.4 / Python 3.11以上で実行:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -r scripts/requirements.txt
+.venv/bin/python scripts/generate_auth_queries.py --check
 .venv/bin/python scripts/validate_openapi.py
 .venv/bin/python -m unittest discover -s scripts -p 'test_*.py' -v
 swift build --force-resolved-versions
@@ -31,9 +32,11 @@ swift test --force-resolved-versions
 
 macOS標準の`python3`が古い場合は3.11以上のPythonを明示指定してください。CIはRepository policy、OpenAPI仕様と全成功・エラーexample、内部情報を拒否する契約テスト、Linux Swift生成・build・DTOテストを実行します。実PostgreSQL18のSwift統合テストは`python scripts/local_integration_db.py`で新しい使い捨てVM/loopback55433に対して実行します。既存55432/replay DBをresetせず、承認済みlocal app password fileだけを同じDB用途で再利用します。通常の`swift test`でPGPASSWORD_FILE未指定時のskipをDB検証成功とは扱いません。Atlas/schemaの手順と保証範囲は[ローカルmigration](docs/LOCAL_MIGRATIONS.md)を参照してください。
 
+認証用SQLは[sqlc生成手順](docs/LOCAL_SQLC.md)に従い、schemaとクエリから型付き引数・結果行を生成します。SQL用Swift生成物はコミットし、CIで再生成一致を検証します。
+
 ## Local HTTP server
 
-Hummingbird / OpenAPI Hummingbirdは`from:`で指定し、現在のlockfileは2.28.1 / 2.1.0です。`SaunaAPIServer`が生成APIProtocolを実装し、実行可能な`SaunaAPI`が設定の検証とサービスの起動・終了を担当します。
+Hummingbird / OpenAPI Hummingbirdは`from:`で指定し、現在のlockfileは2.29.0 / 2.1.0です。`SaunaAPIServer`が生成APIProtocolを実装し、実行可能な`SaunaAPI`が設定の検証とサービスの起動・終了を担当します。
 
 ```sh
 swift build --force-resolved-versions

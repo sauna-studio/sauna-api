@@ -84,8 +84,10 @@ public struct PasskeyAuthService: Sendable {
       ) { id in
         try await authenticationConnection(client) { connection in
           let rows = try await authQuery(
-            AuthTypedQueries.credentialAvailability(id: id), on: connection)
-          for try await count in rows.decode(Int.self) { return count == 0 }
+            AuthQueries.credentialAvailability(id: id), on: connection)
+          for try await row in rows {
+            return try AuthQueries.CredentialAvailabilityRow(row: row).credentialCount == 0
+          }
           return false
         }
       }
@@ -153,18 +155,18 @@ public struct PasskeyAuthService: Sendable {
         // otherwise a concurrent login could escape a management revoke-all.
         _ = try await lockAuthenticationAccount(lockedUserID, on: connection)
         let rows = try await authQuery(
-          AuthTypedQueries.credentialForAuthentication(id: credentialID), on: connection)
-        var record: (UUID, Data, Data, Int64, Bool)?
-        for try await value in rows.decode((UUID, Data, Data, Int64, Bool).self) { record = value }
-        guard let (userID, handle, key, counter, eligible) = record,
-          userID == lockedUserID, let oldCounter = UInt32(exactly: counter)
+          AuthQueries.credentialForAuthentication(id: credentialID), on: connection)
+        var record: AuthQueries.CredentialForAuthenticationRow?
+        for try await row in rows { record = try .init(row: row) }
+        guard let record,
+          record.userID == lockedUserID, let oldCounter = UInt32(exactly: record.signCount)
         else { throw AuthenticationError.rejected }
         let proof = try verifier.verifyAssertion(
           credentialJSON: credentialJSON, challenge: challenge.challenge,
           storedCredential: .init(
-            credentialID: credentialID, userHandle: handle, publicKeyCOSE: key,
-            signCount: oldCounter, backupEligible: eligible))
-        guard proof.credentialID == credentialID, proof.backupEligible == eligible else {
+            credentialID: credentialID, userHandle: record.userHandle, publicKeyCOSE: record.publicKeyCOSE,
+            signCount: oldCounter, backupEligible: record.backupEligible))
+        guard proof.credentialID == credentialID, proof.backupEligible == record.backupEligible else {
           throw AuthenticationError.rejected
         }
         _ = try await authQuery(
@@ -172,7 +174,7 @@ public struct PasskeyAuthService: Sendable {
           on: connection
         ).collect()
         return try await SessionStore.issue(
-          on: connection, userID: userID, credentialID: credentialID, relyingParty: relyingParty,
+          on: connection, userID: record.userID, credentialID: credentialID, relyingParty: relyingParty,
           ttlSeconds: sessionTTLSeconds)
       }
     } catch { throw authError(error) }
