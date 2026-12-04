@@ -56,7 +56,8 @@ struct AuthQueriesTests {
 }
 
 struct GeneratedAuthRowTests {
-    @Test func generatedRowsDecodeExactPostgreSQLTypesAndRejectWrongShapeOrNull() async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires local PostgreSQL password file"))
+    func generatedRowsDecodeExactPostgreSQLTypesAndRejectWrongShapeOrNull() async throws {
         try await withAuthDatabase { client, _ in
             try await authenticationConnection(client) { connection in
                 let userID = UUID()
