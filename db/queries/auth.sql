@@ -173,3 +173,33 @@ ROLLBACK;
 
 -- name: BeginSnapshotTransaction :exec
 BEGIN ISOLATION LEVEL REPEATABLE READ;
+
+-- name: BoundChallengeCleanupLockWait :exec
+SET LOCAL lock_timeout = '1s';
+
+-- name: LockRetiredChallenges :many
+WITH candidates AS MATERIALIZED (
+    SELECT c.id FROM public.webauthn_challenges AS c
+    WHERE c.expires_at <= transaction_timestamp() - interval '24 hours'
+    ORDER BY c.expires_at, c.id
+    LIMIT 32 FOR UPDATE OF c SKIP LOCKED
+), available_intents AS MATERIALIZED (
+    SELECT i.challenge_id FROM public.passkey_registration_intents AS i
+    JOIN candidates ON candidates.id = i.challenge_id
+    FOR UPDATE OF i SKIP LOCKED
+)
+SELECT candidates.id FROM candidates
+WHERE NOT EXISTS (SELECT 1 FROM public.passkey_registration_intents AS r WHERE r.challenge_id = candidates.id)
+   OR EXISTS (SELECT 1 FROM available_intents WHERE available_intents.challenge_id = candidates.id);
+
+-- name: DeleteRetiredChallenge :many
+DELETE FROM public.webauthn_challenges AS c
+WHERE c.id = sqlc.arg(challenge_id)
+  AND c.expires_at <= clock_timestamp() - interval '24 hours'
+RETURNING c.id;
+
+-- name: CheckChallengeCleanupDatabase :many
+SELECT 1::integer AS allowed
+WHERE current_setting('sauna.disposable_integration', true) = 'on'
+  AND current_database() = 'sauna_atlas_replay'
+  AND current_user = 'sauna_app';

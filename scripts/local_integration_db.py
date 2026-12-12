@@ -61,7 +61,7 @@ mkdir -m 700 "$socket"
 initdb --pgdata="$cluster" --auth-local=peer --auth-host=reject > "$run_dir/init.log" 2>&1
 printf 'sauna_ci postgres sauna_admin\n' > "$cluster/pg_ident.conf"
 printf 'local all postgres peer\nlocal all sauna_admin peer map=sauna_ci\nhost %s sauna_app %s scram-sha-256\nhost all all 0.0.0.0/0 reject\nhost all all ::0/0 reject\n' "$database" "$cidr" > "$cluster/pg_hba.conf"
-pg_ctl --pgdata="$cluster" --log="$run_dir/server.log" --options="-c listen_addresses='$listen' -c unix_socket_directories='$socket' -c unix_socket_permissions=0700 -c password_encryption=scram-sha-256 -c log_statement=none -c log_min_error_statement=panic -c log_error_verbosity=terse" --wait start > /dev/null
+pg_ctl --pgdata="$cluster" --log="$run_dir/server.log" --options="-c listen_addresses='$listen' -c unix_socket_directories='$socket' -c unix_socket_permissions=0700 -c password_encryption=scram-sha-256 -c log_statement=none -c log_min_error_statement=panic -c log_error_verbosity=terse -c sauna.disposable_integration=on" --wait start > /dev/null
 trap 'pg_ctl --pgdata="$cluster" --mode=immediate --wait stop > /dev/null 2>&1 || true' EXIT
 psql --no-password --no-psqlrc --host="$socket" --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 <<SQL > "$run_dir/setup.log" 2>&1
 CREATE ROLE sauna_admin LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
