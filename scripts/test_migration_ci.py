@@ -164,6 +164,38 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             ci.cleanup_apple(name, owner)
             self.assertEqual(command.call_count, 1)
 
+    def test_cleanup_accepts_auto_removal_only_after_confirming_absence(self):
+        name = 'sauna-migration-ci-owner'
+        owned = json.dumps([{'configuration': {'id': name, 'labels': {ci.LABEL: 'owner'}}}])
+        for operation, prefix in [('inspect', []), ('delete', [owned])]:
+            with self.subTest(operation=operation):
+                results = [name, *prefix, RuntimeError('command failed'), name + '-other\n']
+                with patch.object(ci, 'command', side_effect=results) as command:
+                    ci.cleanup_apple(name, 'owner')
+                self.assertEqual(command.call_args_list[-2].args[0][1], operation)
+                self.assertEqual(command.call_args.args[0], ['container', 'list', '--all', '--quiet'])
+                self.assertEqual(command.call_count, len(results))
+
+    def test_cleanup_propagates_failures_when_absence_is_not_confirmed(self):
+        name = 'sauna-migration-ci-owner'
+        owned = json.dumps([{'configuration': {'id': name, 'labels': {ci.LABEL: 'owner'}}}])
+        for operation, prefix in [('inspect', []), ('delete', [owned])]:
+            for listing, expected in [(name, operation), (RuntimeError('list'), 'list')]:
+                with self.subTest(operation=operation, expected=expected):
+                    results = [name, *prefix, RuntimeError(operation), listing]
+                    with patch.object(ci, 'command', side_effect=results) as command:
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            ci.cleanup_apple(name, 'owner')
+                    self.assertEqual(command.call_count, len(results))
+
+    def test_cleanup_does_not_treat_invalid_inspection_as_auto_removal(self):
+        name = 'sauna-migration-ci-owner'
+        for invalid, error in [('invalid JSON', ValueError), (subprocess.TimeoutExpired('inspect', 20), subprocess.TimeoutExpired)]:
+            with self.subTest(error=error), patch.object(ci, 'command', side_effect=[name, invalid, '']) as command:
+                with self.assertRaises(error):
+                    ci.cleanup_apple(name, 'owner')
+                self.assertEqual(command.call_count, 2)
+
     def test_cleanup_deletes_only_exact_owned_resource_after_readback(self):
         owner = 'owner'
         name = 'sauna-migration-ci-' + owner

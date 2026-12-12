@@ -171,13 +171,26 @@ def stage_inputs(directory, snapshot, atlas=None):
 
 
 def cleanup_apple(name, owner):
-    names = command(['container', 'list', '--all', '--quiet'], timeout=20).splitlines()
-    if name not in names:
+    def exists():
+        return name in command(['container', 'list', '--all', '--quiet'], timeout=20).splitlines()
+
+    if not exists():
         return
-    items = json.loads(command(['container', 'inspect', name], timeout=20))
+    # --rm can win either race. A failed command alone cannot prove removal.
+    try:
+        inspection = command(['container', 'inspect', name], timeout=20)
+    except RuntimeError:
+        if exists():
+            raise
+        return
+    items = json.loads(inspection)
     if len(items) != 1 or items[0]['configuration']['id'] != name or items[0]['configuration'].get('labels', {}).get(LABEL) != owner:
         raise RuntimeError('Refusing to remove a foreign migration container')
-    command(['container', 'delete', '--force', name], timeout=30)
+    try:
+        command(['container', 'delete', '--force', name], timeout=30)
+    except RuntimeError:
+        if exists():
+            raise
 
 
 def replay(runtime, inputs):
