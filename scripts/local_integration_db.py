@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Run Swift tests against a fresh local PostgreSQL VM, preserving existing DBs."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -159,11 +165,21 @@ def stage_password(source, destination):
 
 
 def ensure_port_free():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        try:
-            probe.bind(('127.0.0.1', PORT))
-        except OSError:
-            raise RuntimeError('Dedicated integration port 55433 is occupied; no listener was stopped') from None
+    # The next VM may start while the forwarding port is still being released
+    # (#111). Never force reuse of an occupied port.
+    deadline = time.monotonic() + 2
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(('127.0.0.1', PORT))
+                return
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError('Dedicated integration port 55433 is occupied; no listener was stopped')
+        time.sleep(min(0.1, remaining))
 
 
 def validate_schema(content):
@@ -184,57 +200,171 @@ def validate_schema(content):
 
 
 def cleanup(name, owner):
-    names = command(['container', 'list', '--all', '--quiet']).splitlines()
-    if name not in names:
+    def exists():
+        return name in command(['container', 'list', '--all', '--quiet']).splitlines()
+
+    if not exists():
         return
-    items = json.loads(command(['container', 'inspect', name]))
-    if len(items) != 1 or items[0]['configuration']['id'] != name or items[0]['configuration'].get('labels', {}).get(LABEL) != owner:
+    # --rm can finish between the list and either operation. Only a fresh
+    # inventory can distinguish that race from a real cleanup failure (#111).
+    try:
+        inspection = command(['container', 'inspect', name])
+    except RuntimeError:
+        if exists():
+            raise
+        return
+    items = json.loads(inspection)
+    if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+        raise RuntimeError('Unexpected integration container metadata')
+    config = items[0].get('configuration')
+    if (not isinstance(config, dict) or config.get('id') != name
+            or not isinstance(config.get('labels'), dict) or config['labels'].get(LABEL) != owner):
         raise RuntimeError('Refusing to remove a foreign integration container')
-    command(['container', 'delete', '--force', name])
+    try:
+        command(['container', 'delete', '--force', name])
+    except RuntimeError:
+        if exists():
+            raise
 
 
-def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False):
-    if platform.system() != 'Darwin':
-        raise RuntimeError('Local integration tests require Apple container on macOS')
-    ensure_port_free()
-    snapshot = migration_ci.validated_inputs()
-    validate_schema(snapshot['db/schema.sql'])
-    prerequisites.validate_manifest(snapshot.get('db/postgresql-prerequisites.json'))
-    password = approved_password()
+# Visibility of wait_event varies by role. A transaction-ID lock can have no
+# database OID, so scope waits by the connected backend before counting them.
+SAMPLE = r'''set -euo pipefail
+sockets=(/tmp/sauna-integration.*/socket)
+[[ ${#sockets[@]} == 1 && -S "${sockets[0]}/.s.PGSQL.5432" ]]
+exec env -i PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=2000' \
+    /usr/lib/postgresql/18/bin/psql -X -w -Atq -v ON_ERROR_STOP=1 -h "${sockets[0]}" -U sauna_admin -d "$1" <<'SQL'
+SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint,
+       count(DISTINCT a.pid), count(DISTINCT l.pid), current_setting('max_connections')
+FROM pg_stat_activity a LEFT JOIN pg_locks l ON l.pid = a.pid AND NOT l.granted
+WHERE a.datname = current_database() AND a.usename = 'sauna_app';
+SQL
+'''
+
+FAILURES = (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, KeyboardInterrupt)
+
+
+@contextmanager
+def phase(mode, stage):
+    try:
+        yield
+    except FAILURES:
+        print(f'Local integration failed ({mode}, {stage})', file=sys.stderr, flush=True)
+        raise
+
+
+def sample_database(name, database, stop):
+    observations = backwards = max_backwards_us = peak = waiting = 0
+    previous = None
+    try:
+        while True:
+            sample = command(['container', 'exec', '--user', 'postgres', name,
+                              '/bin/bash', '-c', SAMPLE, 'observe', database], timeout=6)
+            if not re.fullmatch(r'[0-9]{1,19}(?:\|[0-9]{1,6}){3}\n?', sample):
+                raise RuntimeError('Unexpected integration sample')
+            now, connections, blocked, limit = map(int, sample.split('|'))
+            if not 0 <= blocked <= connections < limit:
+                raise RuntimeError('Invalid integration counters')
+            last_limit = limit
+            observations += 1
+            if previous is not None and now < previous:
+                backwards += 1
+                max_backwards_us = max(max_backwards_us, previous - now)
+            previous = now
+            peak = max(peak, connections)
+            waiting = max(waiting, blocked)
+            if stop.wait(0.25):
+                break
+    finally:
+        if observations:
+            print(f'PostgreSQL samples={observations} backwards={backwards} '
+                  f'max_backwards_ms={(max_backwards_us + 999) // 1000} '
+                  f'peak_connections={peak} peak_lock_waiters={waiting} max_connections={last_limit}', flush=True)
+
+
+def run_swift(args, env, name, mode, observe):
+    def run():
+        with phase(mode, 'Swift tests'):
+            status = subprocess.run(args, cwd=ROOT, env=env, timeout=1200).returncode
+        if status:
+            print(f'Local integration failed ({mode}, Swift tests)', file=sys.stderr, flush=True)
+        return status
+
+    if not observe:
+        return run()
+
+    stop = threading.Event()
+
+    def observe_database():
+        try:
+            sample_database(name, env['PGDATABASE'], stop)
+        except FAILURES:
+            print(f'Local integration failed ({mode}, observation)', file=sys.stderr, flush=True)
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        try:
+            with phase(mode, 'observation'):
+                monitor = executor.submit(observe_database)
+            status = run()
+        finally:
+            stop.set()
+        observed = monitor.result()
+        return status or int(not observed)
+
+
+def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, observe=False):
+    mode = 'restricted' if restrict_employment_audit else 'fixture'
+    with phase(mode, 'platform'):
+        if platform.system() != 'Darwin':
+            raise RuntimeError('Local integration tests require Apple container on macOS')
+    with phase(mode, 'port check'):
+        ensure_port_free()
+    with phase(mode, 'input validation'):
+        snapshot = migration_ci.validated_inputs()
+        validate_schema(snapshot['db/schema.sql'])
+        prerequisites.validate_manifest(snapshot.get('db/postgresql-prerequisites.json'))
+    with phase(mode, 'credential check'):
+        password = approved_password()
     owner = str(uuid.uuid4())
     name = 'sauna-integration-db-' + owner
     with tempfile.TemporaryDirectory(prefix='sauna-integration-db-') as temporary:
-        directory = Path(temporary)
-        directory.chmod(0o700)
-        public = directory / 'public'
-        private = directory / 'credential'
-        public.mkdir(mode=0o700)
-        private.mkdir(mode=0o700)
-        (public / 'schema.sql').write_bytes(snapshot['db/schema.sql'])
-        (public / 'start.sh').write_text(START)
-        (public / 'prerequisites-bootstrap.sql').write_text(prerequisites.BOOTSTRAP_SQL)
-        (public / 'prerequisites-verify.sql').write_text(prerequisites.VERIFY_SQL)
-        stage_password(password, private / 'app-password')
+        with phase(mode, 'fixture staging'):
+            directory = Path(temporary)
+            directory.chmod(0o700)
+            public = directory / 'public'
+            private = directory / 'credential'
+            public.mkdir(mode=0o700)
+            private.mkdir(mode=0o700)
+            (public / 'schema.sql').write_bytes(snapshot['db/schema.sql'])
+            (public / 'start.sh').write_text(START)
+            (public / 'prerequisites-bootstrap.sql').write_text(prerequisites.BOOTSTRAP_SQL)
+            (public / 'prerequisites-verify.sql').write_text(prerequisites.VERIFY_SQL)
+            stage_password(password, private / 'app-password')
         try:
-            command(['container', 'run', '--detach', '--rm', '--name', name,
-                     '--label', LABEL + '=' + owner, '--read-only', '--tmpfs', '/tmp',
-                     '--cpus', '2', '--memory', '768M', '--no-dns',
-                     '--publish', f'127.0.0.1:{PORT}:5432', '--entrypoint', '/bin/sh',
-                     '--mount', f'type=bind,source={public},target=/input,readonly',
-                     '--mount', f'type=bind,source={private},target=/approved,readonly',
-                     migration_ci.IMAGE, '-c', BOOTSTRAP, 'integration-db', '0.0.0.0',
-                     'restricted' if restrict_employment_audit else 'fixture'], timeout=60)
-            deadline = time.monotonic() + 40
-            while True:
-                ready = subprocess.run(['container', 'exec', '--user', 'postgres', name,
-                                        '/usr/bin/test', '-f', '/tmp/sauna-integration-ready'],
-                                       capture_output=True, timeout=10)
-                if ready.returncode == 0:
-                    break
-                if time.monotonic() > deadline:
-                    raise RuntimeError('Fresh integration database did not become ready; logs remain private')
-                time.sleep(0.5)
-            (private / 'app-password').unlink()
+            with phase(mode, 'VM startup'):
+                command(['container', 'run', '--detach', '--rm', '--name', name,
+                         '--label', LABEL + '=' + owner, '--read-only', '--tmpfs', '/tmp',
+                         '--cpus', '2', '--memory', '768M', '--no-dns',
+                         '--publish', f'127.0.0.1:{PORT}:5432', '--entrypoint', '/bin/sh',
+                         '--mount', f'type=bind,source={public},target=/input,readonly',
+                         '--mount', f'type=bind,source={private},target=/approved,readonly',
+                         migration_ci.IMAGE, '-c', BOOTSTRAP, 'integration-db', '0.0.0.0',
+                         mode], timeout=60)
+            with phase(mode, 'database readiness'):
+                deadline = time.monotonic() + 40
+                while True:
+                    ready = subprocess.run(['container', 'exec', '--user', 'postgres', name,
+                                            '/usr/bin/test', '-f', '/tmp/sauna-integration-ready'],
+                                           capture_output=True, timeout=10)
+                    if ready.returncode == 0:
+                        break
+                    if time.monotonic() > deadline:
+                        raise RuntimeError('Fresh integration database did not become ready; logs remain private')
+                    time.sleep(0.5)
+            with phase(mode, 'staged file removal'):
+                (private / 'app-password').unlink()
             env = os.environ.copy()
             env.update(PGHOST='127.0.0.1', PGPORT=str(PORT), PGUSER='sauna_app',
                        PGDATABASE='sauna_employment_worker_test' if restrict_employment_audit else 'sauna_atlas_replay', PGPASSWORD_FILE=str(password))
@@ -244,15 +374,17 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False):
             if test_filter:
                 args += ['--filter', test_filter]
             print('Swift tests use a new owned PostgreSQL VM on loopback:55433; existing DBs are unchanged', flush=True)
-            return subprocess.run(args, cwd=ROOT, env=env, timeout=1200).returncode
+            return run_swift(args, env, name, mode, observe)
         finally:
-            cleanup(name, owner)
+            with phase(mode, 'VM cleanup'):
+                cleanup(name, owner)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--scratch-path')
     parser.add_argument('--filter')
+    parser.add_argument('--observe', action='store_true', help='Sample aggregate counts in the disposable database')
     parser.add_argument('--restrict-employment-audit', action='store_true',
                         help='Use INSERT-only audit privileges instead of Swift fixture privileges')
     args = parser.parse_args()
@@ -261,11 +393,11 @@ def main():
     def terminate(_signal, _frame):
         raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM, terminate)
-    return run_tests(args.scratch_path, args.filter, args.restrict_employment_audit)
+    return run_tests(args.scratch_path, args.filter, args.restrict_employment_audit, args.observe)
 
 
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
-    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
+    except FAILURES:
         raise SystemExit('Local integration test failed; credential-bearing diagnostics suppressed') from None

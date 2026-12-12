@@ -1,9 +1,13 @@
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+import errno
+from io import StringIO
 import json
 from pathlib import Path
 import socket
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import local_integration_db as integration
 
@@ -19,8 +23,9 @@ class IntegrationDatabaseSafetyTests(unittest.TestCase):
                  patch.object(integration.migration_ci, 'validated_inputs', return_value={'db/schema.sql': content}), \
                  patch.object(integration, 'approved_password') as credential, \
                  patch.object(integration, 'stage_password') as stage:
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(RuntimeError), redirect_stderr(StringIO()) as errors:
                     integration.run_tests()
+                self.assertEqual(errors.getvalue(), 'Local integration failed (fixture, input validation)\n')
                 credential.assert_not_called()
                 stage.assert_not_called()
 
@@ -30,14 +35,35 @@ class IntegrationDatabaseSafetyTests(unittest.TestCase):
     def test_occupied_port_never_reads_credentials_or_starts_a_vm(self):
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
+            listener.listen()
             with patch.object(integration, 'PORT', listener.getsockname()[1]), \
+                 patch.object(integration.time, 'monotonic', side_effect=[0, 1, 2]), \
+                 patch.object(integration.time, 'sleep') as sleep, \
                  patch.object(integration.platform, 'system', return_value='Darwin'), \
                  patch.object(integration, 'approved_password') as credential, \
                  patch.object(integration, 'command') as command:
-                with self.assertRaisesRegex(RuntimeError, 'occupied'):
+                with self.assertRaisesRegex(RuntimeError, 'occupied'), redirect_stderr(StringIO()) as errors:
                     integration.run_tests()
+                self.assertEqual(errors.getvalue(), 'Local integration failed (fixture, port check)\n')
+                sleep.assert_called_once_with(0.1)
                 credential.assert_not_called()
                 command.assert_not_called()
+
+    def test_port_released_after_teardown_can_be_used_without_forcing_reuse(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            with patch.object(integration, 'PORT', listener.getsockname()[1]), \
+                 patch.object(integration.time, 'sleep', side_effect=lambda _: listener.close()) as sleep:
+                integration.ensure_port_free()
+                sleep.assert_called_once_with(0.1)
+
+    def test_other_bind_failures_are_never_retried(self):
+        with patch.object(integration.socket, 'socket') as sock, patch.object(integration.time, 'sleep') as sleep:
+            sock.return_value.__enter__.return_value.bind.side_effect = PermissionError(errno.EACCES, 'denied')
+            with self.assertRaises(PermissionError):
+                integration.ensure_port_free()
+            sleep.assert_not_called()
 
     def test_approved_file_and_parent_permissions_are_required(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -100,3 +126,141 @@ class IntegrationDatabaseSafetyTests(unittest.TestCase):
         with patch.object(integration, 'command', return_value='another-vm\n') as command:
             integration.cleanup('sauna-integration-db-owned', 'owned')
             self.assertEqual(command.call_count, 1)
+
+    def test_failed_inspect_or_delete_requires_fresh_confirmation_of_absence(self):
+        name = 'sauna-integration-db-owned'
+        owned = json.dumps([{'configuration': {'id': name, 'labels': {integration.LABEL: 'owned'}}}])
+        for operation, prefix in [('inspect', []), ('delete', [owned])]:
+            for listing, failure in [(name + '-other\n', None), (name, operation), (RuntimeError('list'), 'list')]:
+                results = [name, *prefix, RuntimeError(operation), listing]
+                with self.subTest(operation=operation, failure=failure), \
+                     patch.object(integration, 'command', side_effect=results) as command:
+                    with self.assertRaisesRegex(RuntimeError, failure) if failure else nullcontext():
+                        integration.cleanup(name, 'owned')
+                    self.assertEqual(command.call_count, len(results))
+                    self.assertEqual(command.call_args_list[-2].args[0][1], operation)
+                    self.assertEqual(command.call_args.args[0], ['container', 'list', '--all', '--quiet'])
+
+    def test_invalid_inspection_or_timeout_cannot_be_treated_as_auto_removal(self):
+        for invalid, error in [('invalid JSON', ValueError),
+                               ('[{"configuration":{"id":"vm","labels":null}}]', RuntimeError),
+                               ('[{"configuration":{"id":"other","labels":{}}}]', RuntimeError),
+                               ('{"configuration":null}', RuntimeError),
+                               (subprocess.TimeoutExpired('inspect', 30), subprocess.TimeoutExpired)]:
+            with self.subTest(error=error), patch.object(integration, 'command', side_effect=['vm', invalid, '']) as command:
+                with self.assertRaises(error):
+                    integration.cleanup('vm', 'owned')
+                self.assertEqual(command.call_count, 2)
+
+
+class IntegrationDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        self.stdout = self.enterContext(redirect_stdout(StringIO()))
+        self.stderr = self.enterContext(redirect_stderr(StringIO()))
+        self.command = self.enterContext(patch.object(integration, 'command'))
+        self.process = self.enterContext(patch.object(integration.subprocess, 'run',
+                                                     return_value=subprocess.CompletedProcess([], 0)))
+
+    def mock_vm(self):
+        self.enterContext(patch.object(integration.os, 'environ', {}))
+        self.enterContext(patch.object(integration.platform, 'system', return_value='Darwin'))
+        self.enterContext(patch.object(integration, 'ensure_port_free'))
+        self.enterContext(patch.object(integration.migration_ci, 'validated_inputs',
+                                      return_value={'db/schema.sql': b'CREATE TABLE sample(id uuid);'}))
+        self.enterContext(patch.object(integration.prerequisites, 'validate_manifest'))
+        self.enterContext(patch.object(integration, 'approved_password', return_value=Path('synthetic')))
+        self.enterContext(patch.object(integration, 'stage_password', side_effect=lambda _, dest: dest.touch(mode=0o600)))
+        return self.enterContext(patch.object(integration, 'cleanup'))
+
+    def test_startup_and_readiness_failures_are_distinct_and_cleanup_still_runs(self):
+        cleanup = self.mock_vm()
+        for stage, target in [('VM startup', self.command), ('database readiness', self.process)]:
+            with self.subTest(stage=stage):
+                target.side_effect = RuntimeError('synthetic detail')
+                with self.assertRaises(RuntimeError):
+                    integration.run_tests()
+                target.side_effect = None
+                cleanup.assert_called_once()
+                cleanup.reset_mock()
+        self.assertEqual(self.stderr.getvalue().splitlines(), ['Local integration failed (fixture, VM startup)',
+                                                              'Local integration failed (fixture, database readiness)'])
+        self.assertEqual(self.stdout.getvalue(), '')
+
+    def test_restricted_cli_preserves_swift_failure_and_does_not_observe_by_default(self):
+        self.mock_vm()
+        self.process.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 7)]
+        with patch.object(integration.sys, 'argv', ['integration', '--restrict-employment-audit']), \
+             patch.object(integration.signal, 'signal'), patch.object(integration, 'sample_database') as sample:
+            self.assertEqual(integration.main(), 7)
+            sample.assert_not_called()
+        self.assertEqual(self.command.call_args.args[0][-1], 'restricted')
+        self.assertEqual(self.process.call_args.kwargs['env']['PGDATABASE'], 'sauna_employment_worker_test')
+        self.assertEqual(self.process.call_args.args[0][-2:],
+                         ['--filter', 'executableStartsSyntheticEmploymentWorkerAndExitsWithSIGTERM'])
+        self.assertEqual(self.stderr.getvalue(), 'Local integration failed (restricted, Swift tests)\n')
+
+    def test_swift_timeout_stops_and_joins_observation_before_cleanup(self):
+        events = []
+        cleanup = self.mock_vm()
+        cleanup.side_effect = lambda *_: events.append('cleanup')
+        self.process.side_effect = [subprocess.CompletedProcess([], 0), subprocess.TimeoutExpired('synthetic detail', 1200)]
+
+        def observe(name, database, stop):
+            if stop.wait(2):
+                events.append('stopped')
+
+        with patch.object(integration, 'sample_database', side_effect=observe), self.assertRaises(subprocess.TimeoutExpired):
+            integration.run_tests(observe=True)
+        self.assertEqual(events, ['stopped', 'cleanup'])
+        self.assertEqual(self.stderr.getvalue(), 'Local integration failed (fixture, Swift tests)\n')
+        self.assertNotIn('synthetic detail', self.stdout.getvalue())
+
+    def test_interrupted_monitor_startup_signals_stop_before_cleanup(self):
+        cleanup = self.mock_vm()
+        with patch.object(integration, 'ThreadPoolExecutor') as pool, patch.object(integration, 'threading') as threads:
+            stop = threads.Event.return_value
+            pool.return_value.__enter__.return_value.submit.side_effect = KeyboardInterrupt()
+            cleanup.side_effect = lambda *_: stop.set.assert_called_once()
+            with self.assertRaises(KeyboardInterrupt):
+                integration.run_tests(observe=True)
+            cleanup.assert_called_once()
+        self.assertEqual(self.stderr.getvalue(), 'Local integration failed (fixture, observation)\n')
+
+    def test_both_swift_and_cleanup_failures_are_reported_without_raw_diagnostics(self):
+        self.mock_vm().side_effect = RuntimeError('synthetic detail')
+        self.process.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 7)]
+        with self.assertRaises(RuntimeError):
+            integration.run_tests()
+        self.assertEqual(self.stderr.getvalue().splitlines(), ['Local integration failed (fixture, Swift tests)',
+                                                              'Local integration failed (fixture, VM cleanup)'])
+        self.assertNotIn('synthetic detail', self.stdout.getvalue())
+
+    def test_only_aggregate_counts_are_printed(self):
+        self.command.side_effect = ['123456|4|1|100\n', '122000|3|2|100\n', '123000|0|0|100\n']
+        stop = Mock()
+        stop.wait.side_effect = [False, False, True]
+        integration.sample_database('vm', 'database', stop)
+        self.assertEqual(self.stdout.getvalue(), 'PostgreSQL samples=3 backwards=1 max_backwards_ms=2 peak_connections=4 '
+                                                 'peak_lock_waiters=2 max_connections=100\n')
+        self.assertEqual(self.stderr.getvalue(), '')
+
+    def test_bad_observations_fail_closed_without_revealing_output_or_overriding_swift_failure(self):
+        for sample, status in [('123456|2|0|100\nsynthetic detail', 0), ('123456|2|3|100', 0), ('123456|100|1|100', 7)]:
+            with self.subTest(status=status), redirect_stderr(StringIO()) as errors:
+                self.command.return_value = sample
+                self.process.return_value = subprocess.CompletedProcess([], status)
+                self.assertEqual(integration.run_swift([], {'PGDATABASE': 'database'}, 'vm', 'fixture', True), status or 1)
+                expected = ['Local integration failed (fixture, observation)']
+                if status:
+                    expected.append('Local integration failed (fixture, Swift tests)')
+                self.assertCountEqual(errors.getvalue().splitlines(), expected)
+                self.assertEqual(self.stdout.getvalue(), '')
+
+    def test_observation_timeout_keeps_only_completed_aggregates_and_fails_the_run(self):
+        self.command.side_effect = ['123456|4|1|100\n', subprocess.TimeoutExpired('synthetic detail', 6)]
+        with patch.object(integration, 'threading') as threading:
+            threading.Event.return_value.wait.return_value = False
+            self.assertEqual(integration.run_swift([], {'PGDATABASE': 'database'}, 'vm', 'restricted', True), 1)
+        self.assertEqual(self.stdout.getvalue(), 'PostgreSQL samples=1 backwards=0 max_backwards_ms=0 peak_connections=4 '
+                                                 'peak_lock_waiters=1 max_connections=100\n')
+        self.assertEqual(self.stderr.getvalue(), 'Local integration failed (restricted, observation)\n')
