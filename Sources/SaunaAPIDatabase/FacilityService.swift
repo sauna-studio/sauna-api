@@ -91,16 +91,36 @@ extension FacilityService {
 extension FacilityService {
     package func createInventoryHold(facilityID: UUID, quoteID: UUID, requestID: UUID,
                                      lifetimeSeconds: Int, csrfToken: String) async throws -> InventoryHold {
+        try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
+            try await InventoryHoldStore(cart: cart).create(
+                quoteID: quoteID, requestID: requestID, lifetimeSeconds: lifetimeSeconds)
+        }
+    }
+
+    package func createReservation(facilityID: UUID, holdID: UUID, csrfToken: String) async throws -> PendingReservation {
+        try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
+            try await ReservationStore(cart: cart, holdID: holdID).create()
+        }
+    }
+
+    package func cancelInventoryHold(facilityID: UUID, holdID: UUID, csrfToken: String) async throws {
+        try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
+            try await ReservationStore(cart: cart, holdID: holdID).cancel()
+        }
+    }
+
+    private func withCustomerInventory<Value: Sendable>(
+        facilityID: UUID, csrfToken: String,
+        operation: @escaping @concurrent @Sendable (CartQuoteStore) async throws -> Value
+    ) async throws -> Value {
         guard relyingParty == .customer else { throw AuthenticationError.rejected }
         try token.verifyCSRF(csrfToken)
         do {
             // After waiting for the facility, the next statement must see any hold committed ahead of us.
             return try await SessionStore(client: client, relyingParty: relyingParty)
                 .withSessionTransaction(token: token) { connection, session in
-                    let cart = CartQuoteStore(connection: connection, facilityID: facilityID,
-                                              subject: session.subject, token: token)
-                    return try await InventoryHoldStore(cart: cart).create(
-                        quoteID: quoteID, requestID: requestID, lifetimeSeconds: lifetimeSeconds)
+                    try await operation(CartQuoteStore(connection: connection, facilityID: facilityID,
+                                                       subject: session.subject, token: token))
                 }
         } catch let error as FacilityStoreError {
             throw error

@@ -24,6 +24,8 @@ tags:
   description: Customer quotes for one facility, without an inventory hold.
 - name: InventoryHolds
   description: Temporary inventory allocations for a customer quote.
+- name: Reservations
+  description: Customer reservations for all items in a hold.
 paths:
   /health:
     get:
@@ -1369,6 +1371,75 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/reservations:
+    post:
+      operationId: createReservation
+      tags: [Reservations]
+      summary: Create one pending reservation for the customer's entire hold
+      description: >-
+        The hold identifies the request. Retrying an active, unpaid reservation
+        before payment starts returns the same reservation, prices and original hold deadline.
+        The server uses the prices verified at allocation even if the quote has since expired.
+        This operation cannot start payment or confirm a reservation.
+        Query parameters and unknown or duplicate JSON keys are rejected.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReservationRequest'}
+      responses:
+        '200':
+          description: Pending reservation for all items, including an eligible retry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PendingReservation'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: Hold no longer eligible for reservation.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/inventory-holds/{holdID}/cancel:
+    post:
+      operationId: cancelInventoryHold
+      tags: [InventoryHolds]
+      summary: Cancel a customer's entire hold before payment starts
+      description: >-
+        Release all inventory together and cancel the associated pending reservation,
+        if any. Repeating a successful cancellation has no further effect.
+        No request body or query parameters are accepted.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: holdID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      responses:
+        '204':
+          description: All allocations for this hold have been cancelled.
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: Hold no longer eligible for cancellation.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
 components:
   responses:
     LocalFacilityBadRequest:
@@ -1419,6 +1490,25 @@ components:
                 title: Service Unavailable
                 status: 503
   schemas:
+    ReservationRequest:
+      type: object
+      additionalProperties: false
+      required: [holdID]
+      properties:
+        holdID: {type: string, format: uuid}
+    PendingReservation:
+      type: object
+      additionalProperties: false
+      required: [reservationID, facilityID, holdID, status, paymentStatus, expiresAt, currency, totalMinor]
+      properties:
+        reservationID: {type: string, format: uuid}
+        facilityID: {type: string, format: uuid}
+        holdID: {type: string, format: uuid}
+        status: {type: string, enum: [pending_payment]}
+        paymentStatus: {type: string, enum: [not_started]}
+        expiresAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        totalMinor: {$ref: '#/components/schemas/CartAmountMinor'}
     InventoryHoldRequest:
       type: object
       additionalProperties: false

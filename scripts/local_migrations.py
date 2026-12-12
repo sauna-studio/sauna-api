@@ -22,7 +22,8 @@ SCRATCH = {'sauna_atlas_dev', 'sauna_atlas_replay'}
 AVAILABILITY_TABLES = ('product_sales_rules', 'product_openings', 'inventory_blocks')
 HOLD_TABLES = ('inventory_holds', 'inventory_hold_claims', 'inventory_hold_expirations')
 QUOTE_TABLES = ('cart_quotes', 'cart_quote_items')
-TABLES = AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'webauthn_challenges', 'passkey_accounts', 'passkey_registration_intents', 'passkey_credentials', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
+RESERVATION_LINKS = ('reservation_holds', 'reservation_item_positions')
+TABLES = AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'webauthn_challenges', 'passkey_accounts', 'passkey_registration_intents', 'passkey_credentials', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
 
 
 def guard(base='HEAD', directory=MIGRATIONS):
@@ -111,10 +112,11 @@ def atlas(args, config):
 def grant_app(database='sauna_local'):
     db.configure_role()
     audit = 'public.workspace_employment_revocation_audit'
-    names = ', '.join('public.' + name for name in TABLES if name not in AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES and 'public.' + name != audit)
+    names = ', '.join('public.' + name for name in TABLES if name not in AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS and 'public.' + name != audit)
     availability = ', '.join('public.' + name for name in AVAILABILITY_TABLES)
     quotes = ', '.join('public.' + name for name in QUOTE_TABLES)
     holds = ', '.join('public.' + name for name in HOLD_TABLES)
+    links = ', '.join('public.' + name for name in RESERVATION_LINKS)
     db.query(f'''BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, sauna_app;
 GRANT USAGE ON SCHEMA public TO sauna_app;
@@ -126,6 +128,11 @@ GRANT SELECT, INSERT ON {quotes} TO sauna_app;
 REVOKE ALL ON {holds} FROM PUBLIC, sauna_app;
 GRANT SELECT, INSERT ON {holds} TO sauna_app;
 GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;
+REVOKE ALL ON {links} FROM PUBLIC, sauna_app;
+REVOKE ALL (payment_status) ON public.reservation_holds FROM PUBLIC, sauna_app;
+GRANT SELECT, INSERT ON public.reservation_item_positions TO sauna_app;
+GRANT SELECT ON public.reservation_holds TO sauna_app;
+GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status) ON public.reservation_holds TO sauna_app;
 REVOKE ALL ON {audit} FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON {audit} FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON {audit} TO sauna_app;

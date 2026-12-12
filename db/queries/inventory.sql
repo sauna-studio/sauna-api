@@ -225,3 +225,108 @@ WITH locked AS MATERIALIZED (
 SELECT id FROM locked
 WHERE created_at<=clock_timestamp() AND session_expiry>clock_timestamp()
   AND state='held' AND hold_expiry>clock_timestamp();
+
+-- name: LockReservationFacility :one
+SELECT f.id FROM public.facilities AS f
+JOIN public.inventory_holds AS h ON h.facility_id=f.id
+WHERE f.id=sqlc.arg(facility_id) AND h.id=sqlc.arg(hold_id) AND h.user_id=sqlc.arg(user_id)
+FOR UPDATE OF f;
+
+-- name: LockReservationHold :one
+SELECT h.state,h.expires_at,h.quote_id,q.currency,q.total_minor
+FROM public.inventory_holds AS h
+JOIN public.cart_quotes AS q ON q.facility_id=h.facility_id AND q.id=h.quote_id AND q.user_id=h.user_id
+WHERE h.facility_id=sqlc.arg(facility_id) AND h.id=sqlc.arg(hold_id) AND h.user_id=sqlc.arg(user_id)
+FOR UPDATE OF h;
+
+-- name: LockLinkedReservation :one
+SELECT r.id,r.status,r.currency,r.total_minor,l.payment_status
+FROM public.reservation_holds AS l
+JOIN public.reservations AS r ON r.facility_id=l.facility_id AND r.id=l.reservation_id AND r.user_id=l.user_id
+WHERE l.facility_id=sqlc.arg(facility_id) AND l.hold_id=sqlc.arg(hold_id) AND l.user_id=sqlc.arg(user_id)
+FOR UPDATE OF r;
+
+-- name: ReservedAllocations :many
+WITH claims AS MATERIALIZED (
+    SELECT hc.position,c.id,c.product_id,c.product_kind,c.starts_at,c.ends_at,c.released_at
+    FROM public.inventory_hold_claims AS hc
+    JOIN public.inventory_claims AS c ON c.facility_id=hc.facility_id AND c.id=hc.claim_id
+    WHERE hc.facility_id=sqlc.arg(facility_id) AND hc.hold_id=sqlc.arg(hold_id)
+    ORDER BY c.id FOR UPDATE OF c
+)
+SELECT i.position,i.total_minor,i.units,
+       (CASE i.kind WHEN 'private_sauna' THEN 1 WHEN 'shared_sauna' THEN i.people ELSE i.tents END)::integer AS required_count,
+       count(c.id)::bigint AS assigned_count,
+       (count(c.id) FILTER (WHERE c.product_id=i.product_id AND c.product_kind=i.kind
+          AND c.starts_at=i.starts_at AND c.ends_at=i.ends_at AND c.released_at IS NULL))::bigint AS active_count
+FROM public.cart_quote_items AS i
+LEFT JOIN claims AS c ON c.position=i.position
+WHERE i.facility_id=sqlc.arg(facility_id) AND i.quote_id=sqlc.arg(quote_id)
+GROUP BY i.facility_id,i.quote_id,i.position
+ORDER BY i.position;
+
+-- name: InsertPendingReservation :exec
+INSERT INTO public.reservations(facility_id,id,user_id,status,currency,total_minor,created_at)
+VALUES (sqlc.arg(facility_id),sqlc.arg(reservation_id),sqlc.arg(user_id),'pending_payment',
+        sqlc.arg(currency),sqlc.arg(total_minor),clock_timestamp());
+
+-- name: LinkPendingReservation :exec
+INSERT INTO public.reservation_holds(facility_id,reservation_id,user_id,hold_id,reservation_status)
+VALUES (sqlc.arg(facility_id),sqlc.arg(reservation_id),sqlc.arg(user_id),sqlc.arg(hold_id),'pending_payment');
+
+-- name: SnapshotReservationItems :many
+WITH items AS MATERIALIZED (
+    SELECT i.facility_id,i.position,gen_random_uuid() AS item_id,i.product_id,p.name,i.units,
+           i.unit_price_minor,i.starts_at,i.ends_at
+    FROM public.cart_quote_items AS i
+    JOIN public.products AS p ON p.facility_id=i.facility_id AND p.id=i.product_id AND p.kind=i.kind
+    WHERE i.facility_id=sqlc.arg(facility_id) AND i.quote_id=sqlc.arg(quote_id)
+), saved AS (
+    INSERT INTO public.reservation_items(facility_id,id,reservation_id,product_id,product_name_snapshot,
+                                        quantity,unit_price_minor,starts_at,ends_at,created_at)
+    SELECT i.facility_id,i.item_id,sqlc.arg(reservation_id)::uuid,i.product_id,i.name,
+           i.units::integer,i.unit_price_minor,i.starts_at,i.ends_at,statement_timestamp()
+    FROM items AS i
+    RETURNING facility_id,reservation_id,id
+)
+INSERT INTO public.reservation_item_positions(facility_id,reservation_id,item_id,position)
+SELECT s.facility_id,s.reservation_id,s.id,i.position FROM saved AS s
+JOIN items AS i ON i.item_id=s.id AND i.facility_id=s.facility_id
+RETURNING position;
+
+-- name: TransitionReservationHold :one
+UPDATE public.inventory_holds AS h SET state=sqlc.arg(next_state)
+WHERE h.facility_id=sqlc.arg(facility_id) AND h.id=sqlc.arg(hold_id)
+  AND h.user_id=sqlc.arg(user_id) AND h.state=sqlc.arg(previous_state)
+RETURNING id;
+
+-- name: CancelPendingReservation :one
+UPDATE public.reservations AS r SET status='cancelled'
+WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id) AND r.user_id=sqlc.arg(user_id)
+  AND r.status='pending_payment'
+  AND EXISTS (SELECT 1 FROM public.reservation_holds AS l
+              WHERE l.facility_id=r.facility_id AND l.reservation_id=r.id AND l.user_id=r.user_id
+                AND l.hold_id=sqlc.arg(hold_id) AND l.payment_status='not_started')
+RETURNING id;
+
+-- name: ReleaseHoldClaims :many
+UPDATE public.inventory_claims AS c SET released_at=statement_timestamp()
+WHERE c.facility_id=sqlc.arg(facility_id) AND c.released_at IS NULL
+  AND EXISTS (SELECT 1 FROM public.inventory_hold_claims AS hc
+              WHERE hc.facility_id=c.facility_id AND hc.claim_id=c.id AND hc.hold_id=sqlc.arg(hold_id))
+RETURNING id;
+
+-- name: LiveReservationOwner :one
+WITH locked AS MATERIALIZED (
+    SELECT h.id,h.state,h.expires_at AS hold_expiry,s.created_at,s.expires_at AS session_expiry
+    FROM public.inventory_holds AS h
+    JOIN public.auth_sessions AS s ON s.user_id=h.user_id
+    JOIN public.passkey_credentials AS c ON c.id=s.credential_id AND c.user_id=s.user_id
+    WHERE h.facility_id=sqlc.arg(facility_id) AND h.id=sqlc.arg(hold_id) AND h.user_id=sqlc.arg(user_id)
+      AND s.token_hash=sqlc.arg(token_hash) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND c.revoked_at IS NULL
+    FOR SHARE OF s,c
+)
+SELECT id FROM locked
+WHERE created_at<=clock_timestamp() AND session_expiry>clock_timestamp()
+  AND (state='cancelled' OR (state='pending_payment' AND hold_expiry>clock_timestamp()));

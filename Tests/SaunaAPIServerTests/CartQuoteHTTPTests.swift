@@ -71,6 +71,10 @@ struct CartFixture: Sendable {
     }
 
     func cleanup() async throws {
+        try await execute("DELETE FROM public.reservation_item_positions WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.reservation_holds WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.reservation_items WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.reservations WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.inventory_hold_expirations WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.inventory_hold_claims WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.inventory_claims WHERE facility_id=\(facility)")
@@ -93,6 +97,39 @@ struct CartFixture: Sendable {
         var counts: [[Int]] = []
         for try await (q, i, held) in rows.decode((Int, Int, Int).self) { counts.append([q, i, held]) }
         #expect(counts == [[quotes, items, 0]])
+    }
+
+    func waitForExpiryBehindSessionLock(
+        watch: @escaping @Sendable (Int32) -> PostgresQuery,
+        request: @escaping @Sendable () async throws -> TestResponse
+    ) async throws -> TestResponse {
+        let logger = Logger(label: "CartQuoteFixture") { _ in SwiftLogNoOpLogHandler() }
+        return try await withThrowingTaskGroup(of: TestResponse.self) { group in
+            try await base.pool.withTransaction(logger: logger) { blocker in
+                let locks = try await blocker.query("""
+                    SELECT pg_backend_pid() FROM public.auth_sessions
+                    WHERE token_hash=\(base.customer.token.digest) FOR UPDATE
+                    """, logger: logger)
+                var pids = [Int32]()
+                for try await pid in locks.decode(Int32.self) { pids.append(pid) }
+                let blockerPID = try #require(pids.first)
+                group.addTask { try await request() }
+                var waitedBeforeExpiry = false, waitedThroughExpiry = false
+                let deadline = ContinuousClock.now + .seconds(6)
+                while ContinuousClock.now < deadline {
+                    let rows = try await base.pool.query(watch(blockerPID))
+                    for try await (expired, waiting) in rows.decode((Bool, Bool).self) where waiting {
+                        if expired { waitedThroughExpiry = true } else { waitedBeforeExpiry = true }
+                    }
+                    if waitedThroughExpiry { break }
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+                #expect(waitedBeforeExpiry)
+                #expect(waitedThroughExpiry)
+            }
+            let result = try await group.next()
+            return try #require(result)
+        }
     }
 
     func customer(for user: UUID) async throws -> SessionGrant {
@@ -328,42 +365,19 @@ struct CartQuoteHTTPTests {
     func quoteExpiringWhileTheFinalSessionLockIsBlockedCannotBeReturned() async throws {
         try await withCart(lifetime: 3) { f, client in
             let quote = try await f.create(client)
-            let logger = Logger(label: "CartQuoteFixture") { _ in SwiftLogNoOpLogHandler() }
-            try await withThrowingTaskGroup(of: TestResponse.self) { group in
-                try await f.base.pool.withTransaction(logger: logger) { blocker in
-                    let locks = try await blocker.query("""
-                        SELECT pg_backend_pid() FROM public.auth_sessions
-                        WHERE token_hash=\(f.base.customer.token.digest) FOR UPDATE
-                        """, logger: logger)
-                    var pids = [Int32]()
-                    for try await pid in locks.decode(Int32.self) { pids.append(pid) }
-                    let blockerPID = try #require(pids.first)
-                    group.addTask {
-                        try await client.execute(uri: f.path + "/\(quote.quoteID)", method: .get, headers: f.headers)
-                    }
-                    var waitedBeforeExpiry = false, waitedThroughExpiry = false
-                    let deadline = ContinuousClock.now + .seconds(6)
-                    while ContinuousClock.now < deadline {
-                        let rows = try await f.base.pool.query("""
-                            SELECT clock_timestamp() >= expires_at,
-                                   EXISTS (SELECT 1 FROM pg_stat_activity
-                                           WHERE datname=current_database() AND usename=current_user
-                                             AND wait_event_type='Lock' AND \(blockerPID)=ANY(pg_blocking_pids(pid))
-                                             AND query LIKE '%public.cart_quotes%FOR SHARE%')
-                            FROM public.cart_quotes WHERE facility_id=\(f.facility) AND id=\(quote.quoteID)
-                            """)
-                        for try await (expired, waiting) in rows.decode((Bool, Bool).self) where waiting {
-                            if expired { waitedThroughExpiry = true } else { waitedBeforeExpiry = true }
-                        }
-                        if waitedThroughExpiry { break }
-                        try await Task.sleep(for: .milliseconds(30))
-                    }
-                    #expect(waitedBeforeExpiry)
-                    #expect(waitedThroughExpiry)
-                }
-                let result = try await group.next()
-                checkFailure(try #require(result), .notFound)
+            let response = try await f.waitForExpiryBehindSessionLock(watch: { blockerPID in
+                """
+                SELECT clock_timestamp() >= expires_at,
+                       EXISTS (SELECT 1 FROM pg_stat_activity
+                               WHERE datname=current_database() AND usename=current_user
+                                 AND wait_event_type='Lock' AND \(blockerPID)=ANY(pg_blocking_pids(pid))
+                                 AND query LIKE '%public.cart_quotes%FOR SHARE%')
+                FROM public.cart_quotes WHERE facility_id=\(f.facility) AND id=\(quote.quoteID)
+                """
+            }) {
+                try await client.execute(uri: f.path + "/\(quote.quoteID)", method: .get, headers: f.headers)
             }
+            checkFailure(response, .notFound)
             try await f.checkRows(quotes: 1, items: 2)
         }
     }

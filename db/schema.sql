@@ -336,6 +336,43 @@ CREATE TABLE public.reservation_items (
 CREATE INDEX reservation_items_reservation_idx ON public.reservation_items (facility_id, reservation_id);
 CREATE INDEX reservation_items_product_idx ON public.reservation_items (facility_id, product_id);
 
+-- Older drafts have no hold. A separate link preserves them without inventing
+-- a quote, payment state, or customer authorization for those records.
+CREATE UNIQUE INDEX inventory_holds_owner_idx ON public.inventory_holds (facility_id, id, user_id);
+CREATE UNIQUE INDEX reservations_owner_status_idx ON public.reservations (facility_id, id, user_id, status);
+CREATE TABLE public.reservation_holds (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    hold_id uuid NOT NULL,
+    reservation_status text NOT NULL,
+    payment_status text NOT NULL DEFAULT 'not_started',
+    PRIMARY KEY (facility_id, reservation_id),
+    CONSTRAINT reservation_holds_hold_unique UNIQUE (facility_id, hold_id),
+    CONSTRAINT reservation_holds_owner_fk FOREIGN KEY (facility_id, hold_id, user_id)
+        REFERENCES public.inventory_holds (facility_id, id, user_id),
+    CONSTRAINT reservation_holds_reservation_fk FOREIGN KEY (facility_id, reservation_id, user_id, reservation_status)
+        REFERENCES public.reservations (facility_id, id, user_id, status) ON UPDATE CASCADE,
+    CONSTRAINT reservation_holds_payment_valid CHECK (payment_status IN ('not_started', 'initiated', 'paid')),
+    CONSTRAINT reservation_holds_confirmation_valid CHECK (reservation_status <> 'confirmed' OR payment_status = 'paid'),
+    CONSTRAINT reservation_holds_release_valid CHECK (reservation_status NOT IN ('cancelled', 'expired') OR payment_status = 'not_started')
+);
+
+CREATE UNIQUE INDEX reservation_items_parent_idx ON public.reservation_items (facility_id, reservation_id, id);
+CREATE TABLE public.reservation_item_positions (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    item_id uuid NOT NULL,
+    position integer NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id, position),
+    CONSTRAINT reservation_positions_item_unique UNIQUE (facility_id, item_id),
+    CONSTRAINT reservation_positions_parent_fk FOREIGN KEY (facility_id, reservation_id)
+        REFERENCES public.reservation_holds (facility_id, reservation_id),
+    CONSTRAINT reservation_positions_item_fk FOREIGN KEY (facility_id, reservation_id, item_id)
+        REFERENCES public.reservation_items (facility_id, reservation_id, id),
+    CONSTRAINT reservation_positions_range_valid CHECK (position BETWEEN 0 AND 15)
+);
+
 -- Public WebAuthn challenge state, not a credential or authenticated session.
 -- The browser's independent flow secret is stored only as a SHA-256 digest.
 CREATE TABLE public.webauthn_challenges (
