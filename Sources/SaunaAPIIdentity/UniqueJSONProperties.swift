@@ -81,7 +81,7 @@ private struct UniqueJSONProperties {
 }
 
 package enum AuthenticationTransportBody {
-    case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote, inventoryHold, reservation
+    case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote, inventoryHold, reservation, checkout
 }
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
@@ -91,6 +91,7 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     }
     let allowed: Set<String>
     switch shape {
+    case .checkout: allowed = ["reservationID"]
     case .reservation: allowed = ["holdID"]
     case .inventoryHold: allowed = ["quoteID"]
     case .cartQuote:

@@ -99,7 +99,8 @@ struct AuthTransportMiddleware: ServerMiddleware {
     }
     do {
       let createsHold = operationID == "createInventoryHold"
-      let changesHold = createsHold || operationID == "createReservation" || operationID == "cancelInventoryHold"
+      let changesHold = createsHold || operationID == "createReservation"
+        || operationID == "cancelInventoryHold" || operationID == "createCheckoutSession"
       let customerCart = changesHold || operationID == "createCartQuote" || operationID == "getCartQuote"
       if customerCart || operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
@@ -180,6 +181,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
             case "createCartQuote": .cartQuote
             case "createInventoryHold": .inventoryHold
             case "createReservation": .reservation
+            case "createCheckoutSession": .checkout
             case "staffSetOffering": .productOffering
             case "staffRenameProduct": .facilityRename
             case "beginPasskeyRevocation": .revocationOptions

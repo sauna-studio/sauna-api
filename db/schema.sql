@@ -373,6 +373,66 @@ CREATE TABLE public.reservation_item_positions (
     CONSTRAINT reservation_positions_range_valid CHECK (position BETWEEN 0 AND 15)
 );
 
+-- The external checkout can outlive the hold. Never release the reservation
+-- solely because its local deadline passed while payment can still succeed.
+CREATE TABLE public.checkout_attempts (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    reservation_status text NOT NULL,
+    create_key uuid NOT NULL,
+    refund_key uuid NOT NULL,
+    currency text NOT NULL,
+    total_minor bigint NOT NULL,
+    expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL,
+    state text NOT NULL DEFAULT 'creating',
+    session_id text,
+    payment_id text,
+    paid_at timestamptz,
+    refund_id text,
+    refund_started_at timestamptz,
+    PRIMARY KEY (facility_id, reservation_id),
+    CONSTRAINT checkout_create_key_unique UNIQUE (create_key),
+    CONSTRAINT checkout_refund_key_unique UNIQUE (refund_key),
+    CONSTRAINT checkout_session_unique UNIQUE (session_id),
+    CONSTRAINT checkout_payment_unique UNIQUE (payment_id),
+    CONSTRAINT checkout_refund_unique UNIQUE (refund_id),
+    CONSTRAINT checkout_hold_fk FOREIGN KEY (facility_id, reservation_id)
+        REFERENCES public.reservation_holds (facility_id, reservation_id),
+    CONSTRAINT checkout_reservation_fk FOREIGN KEY (facility_id, reservation_id, user_id, reservation_status)
+        REFERENCES public.reservations (facility_id, id, user_id, status) ON UPDATE CASCADE,
+    CONSTRAINT checkout_keys_distinct CHECK (create_key <> refund_key),
+    CONSTRAINT checkout_amount_valid CHECK (currency ~ '^[A-Z]{3}$' AND total_minor > 0),
+    CONSTRAINT checkout_times_valid CHECK (isfinite(created_at) AND isfinite(expires_at) AND created_at < expires_at),
+    CONSTRAINT checkout_state_valid CHECK (
+        state IN ('creating','open','payment_unresolved','paid_on_time','refunding','refund_pending','refund_failed','refunded','expired')
+    ),
+    CONSTRAINT checkout_release_valid CHECK (
+        reservation_status = 'pending_payment'
+        OR (reservation_status = 'expired' AND state IN ('expired','refunded'))
+    ),
+    CONSTRAINT checkout_session_valid CHECK ((state = 'creating') = (session_id IS NULL)),
+    CONSTRAINT checkout_payment_valid CHECK (
+        (state IN ('creating','open','expired') AND payment_id IS NULL AND paid_at IS NULL)
+        OR (state = 'payment_unresolved' AND paid_at IS NULL)
+        OR (payment_id IS NOT NULL AND paid_at IS NOT NULL AND isfinite(paid_at) AND (
+            (state = 'paid_on_time' AND paid_at < expires_at)
+            OR (state IN ('refunding','refund_pending','refund_failed','refunded') AND paid_at >= expires_at)
+        ))
+    ),
+    CONSTRAINT checkout_refund_valid CHECK (
+        (state = 'refund_failed' OR (state IN ('refund_pending','refunded')) = (refund_id IS NOT NULL))
+        AND (state IN ('refunding','refund_pending','refund_failed','refunded')) = (refund_started_at IS NOT NULL)
+        AND (refund_started_at IS NULL OR (isfinite(refund_started_at) AND refund_started_at >= expires_at))
+    ),
+    CONSTRAINT checkout_identifiers_valid CHECK (
+        (session_id IS NULL OR session_id ~ '^[a-zA-Z0-9_-]{1,255}$')
+        AND (payment_id IS NULL OR payment_id ~ '^[a-zA-Z0-9_-]{1,255}$')
+        AND (refund_id IS NULL OR refund_id ~ '^[a-zA-Z0-9_-]{1,255}$')
+    )
+);
+
 -- Public WebAuthn challenge state, not a credential or authenticated session.
 -- The browser's independent flow secret is stored only as a SHA-256 digest.
 CREATE TABLE public.webauthn_challenges (

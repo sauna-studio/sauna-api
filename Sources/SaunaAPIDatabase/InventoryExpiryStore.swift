@@ -59,7 +59,7 @@ package struct InventoryExpiryStore: Sendable {
                 let booking = try InventoryQueries.LockLinkedReservationRow(row: link)
                 // A payment may have started while we were waiting for the
                 // reservation. Check its state again in a fresh statement.
-                guard booking.status == "pending_payment", booking.paymentStatus == "not_started",
+                guard !booking.checkoutStarted, booking.status == "pending_payment", booking.paymentStatus == "not_started",
                       try await query(InventoryQueries.expirePendingReservation(facilityID: facilityID,
                         reservationID: booking.id, userID: hold.userID, holdID: hold.id, asOf: asOf)).count == 1
                 else { return false }
