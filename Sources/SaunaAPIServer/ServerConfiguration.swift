@@ -15,6 +15,14 @@ public struct ServerConfiguration: Sendable, Equatable {
     public let bindHost: String
 
     package static func parseCartQuoteLifetime(_ value: String?) -> Int? {
+        parseLifetime(value ?? "600")
+    }
+
+    package static func parseInventoryHoldLifetime(_ value: String?) -> Int? {
+        parseLifetime(value ?? "900")
+    }
+
+    private static func parseLifetime(_ value: String?) -> Int? {
         guard let value, !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),
               let seconds = Int(value), (1...86_400).contains(seconds) else { return nil }
         return seconds

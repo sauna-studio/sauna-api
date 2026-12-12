@@ -22,6 +22,8 @@ tags:
   description: Public published catalog and authenticated local fixture staff conditions.
 - name: Cart
   description: Customer quotes for one facility, without an inventory hold.
+- name: InventoryHolds
+  description: Temporary inventory allocations for a customer quote.
 paths:
   /health:
     get:
@@ -1271,7 +1273,8 @@ paths:
         with later visits permitted during an overnight stay. Each interval uses whole
         UTC minutes, includes its start and excludes its end, and spans at most 366 days.
         Specify zero tents for a sauna or a positive tent count for a tent product.
-        Prices, units, totals and the lifetime are determined by the server.
+        Prices, units, totals and the lifetime are determined by the server. The default quote lifetime
+        is ten minutes, capped at the earliest start.
         Unexpected or repeated JSON keys and query parameters are rejected.
       security: [{CustomerSession: []}]
       parameters:
@@ -1320,6 +1323,49 @@ paths:
         '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
         '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
         '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/inventory-holds:
+    post:
+      operationId: createInventoryHold
+      tags: [InventoryHolds]
+      summary: Hold all items in a customer quote together
+      description: >-
+        Present a single Idempotency-Key UUID. Retry the same quote with the same key to
+        retrieve the active hold without extending its expiry. A different quote cannot
+        reuse that customer's key within the facility. Each customer may have only one active
+        or pending-payment hold per facility. The default hold lifetime is fifteen minutes
+        from allocation, capped at the earliest start. The server controls expiry and
+        rechecks the quote before allocation. A hold does not confirm a reservation or
+        collect payment. At most 256 individual seats or whole resources may be allocated per hold.
+        Query parameters and unknown or duplicate JSON keys are rejected.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InventoryHoldRequest'}
+      responses:
+        '200':
+          description: Active hold for all quote items. A retry returns the same hold and expiry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InventoryHoldResponse'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: Inventory or idempotency conflict. No partial allocation is returned.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
@@ -1373,6 +1419,36 @@ components:
                 title: Service Unavailable
                 status: 503
   schemas:
+    InventoryHoldRequest:
+      type: object
+      additionalProperties: false
+      required: [quoteID]
+      properties:
+        quoteID: {type: string, format: uuid}
+    InventoryHoldResponse:
+      type: object
+      additionalProperties: false
+      required: [facilityID, quoteID, holdID, createdAt, expiresAt]
+      properties:
+        facilityID: {type: string, format: uuid}
+        quoteID: {type: string, format: uuid}
+        holdID: {type: string, format: uuid}
+        createdAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+        expiresAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+    InventoryHoldTimestamp:
+      type: string
+      description: UTC whole second. The hold includes createdAt and excludes expiresAt.
+      minLength: 20
+      maxLength: 20
+      pattern: '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$'
+    InventoryHoldConflict:
+      type: object
+      additionalProperties: false
+      required: [type, title, status]
+      properties:
+        type: {type: string, enum: ['about:blank']}
+        title: {type: string, enum: [Conflict]}
+        status: {type: integer, enum: [409]}
     CartQuoteRequest:
       type: object
       additionalProperties: false

@@ -48,6 +48,37 @@ extension ServiceAPI {
         } catch { throw facilityHTTPError(error) }
     }
 
+    public func createInventoryHold(_ input: Operations.CreateInventoryHold.Input) async throws -> Operations.CreateInventoryHold.Output {
+        do {
+            let (service, context) = try customerCartService()
+            guard let csrf = context.csrfToken else { throw AuthenticationError.rejected }
+            let body: Components.Schemas.InventoryHoldRequest
+            switch input.body { case .json(let value): body = value }
+            guard let facility = UUID(uuidString: input.path.facilityID),
+                  let quote = UUID(uuidString: body.quoteID),
+                  let request = UUID(uuidString: input.headers.idempotencyKey) else {
+                throw FacilityStoreError.invalidInput
+            }
+            guard let lifetime = inventoryHoldLifetimeSeconds, (1...86_400).contains(lifetime) else {
+                throw FacilityStoreError.unavailable
+            }
+            let hold = try await service.createInventoryHold(facilityID: facility, quoteID: quote,
+                requestID: request, lifetimeSeconds: lifetime, csrfToken: csrf)
+            let format = Date.ISO8601FormatStyle()
+            return .ok(.init(body: .json(.init(facilityID: hold.facilityID.uuidString,
+                quoteID: hold.quoteID.uuidString, holdID: hold.holdID.uuidString,
+                createdAt: format.format(hold.createdAt), expiresAt: format.format(hold.expiresAt)))))
+        } catch let error as InventoryError {
+            if Task.isCancelled { throw CancellationError() }
+            switch error {
+            case .invalidInput: throw AuthHTTPFailure(status: .badRequest)
+            case .notAvailable: throw AuthHTTPFailure(status: .notFound)
+            case .conflict: throw AuthHTTPFailure(status: .conflict)
+            case .unavailable: throw AuthHTTPFailure(status: .serviceUnavailable)
+            }
+        } catch { throw facilityHTTPError(error) }
+    }
+
     private func cartQuoteResponse(_ quote: CartQuote) throws -> Components.Schemas.CartQuoteResponse {
         let format = Date.ISO8601FormatStyle()
         let items = try quote.items.map { line -> Components.Schemas.CartQuoteItem in

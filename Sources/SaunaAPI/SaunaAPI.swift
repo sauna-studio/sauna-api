@@ -41,8 +41,11 @@ struct SaunaAPICommand {
                     ))
                 }
                 let lifetime = ServerConfiguration.parseCartQuoteLifetime(environment["SAUNA_CART_QUOTE_LIFETIME_SECONDS"])
+                let holdLifetime = ServerConfiguration.parseInventoryHoldLifetime(environment["SAUNA_INVENTORY_HOLD_LIFETIME_SECONDS"])
                 let app = try makeApplication(
-                    configuration: configuration, api: .init(authenticationClient: client, cartQuoteLifetimeSeconds: lifetime),
+                    configuration: configuration,
+                    api: .init(authenticationClient: client, cartQuoteLifetimeSeconds: lifetime,
+                               inventoryHoldLifetimeSeconds: holdLifetime),
                     services: services + localServices, traceHTTP: tracing != nil
                 )
                 try await app.runService()

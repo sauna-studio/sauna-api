@@ -14,6 +14,7 @@ struct AuthHTTPFailure: Error, HTTPResponseConvertible {
     case 401: title = "Unauthorized"
     case 403: title = "Forbidden"
     case 404: title = "Not Found"
+    case 409: title = "Conflict"
     case 413: title = "Payload Too Large"
     case 429: title = "Too Many Requests"
     default: title = "Service Unavailable"
@@ -97,7 +98,8 @@ struct AuthTransportMiddleware: ServerMiddleware {
       return try await publicCatalog(request, body: body, metadata: metadata, operationID: operationID, next: next)
     }
     do {
-      let customerCart = operationID == "createCartQuote" || operationID == "getCartQuote"
+      let createsHold = operationID == "createInventoryHold"
+      let customerCart = createsHold || operationID == "createCartQuote" || operationID == "getCartQuote"
       if customerCart || operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
       }
@@ -126,8 +128,15 @@ struct AuthTransportMiddleware: ServerMiddleware {
       guard request.headerFields.filter({ $0.name == csrfName }).count <= 1 else {
         throw AuthHTTPFailure(status: .badRequest)
       }
-      if operationID == "createCartQuote", request.headerFields[csrfName] == nil {
+      if createsHold || operationID == "createCartQuote", request.headerFields[csrfName] == nil {
         throw AuthHTTPFailure(status: .unauthorized)
+      }
+      if createsHold {
+        let keyName = HTTPField.Name("Idempotency-Key")!
+        let keys = request.headerFields.filter { $0.name == keyName }
+        guard keys.count == 1, keys[0].value.utf8.count == 36, UUID(uuidString: keys[0].value) != nil else {
+          throw AuthHTTPFailure(status: .badRequest)
+        }
       }
       var cookies: [String: String] = [:]
       for header in request.headerFields.filter({ $0.name == .cookie }) {
@@ -166,6 +175,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
           do {
             let shape: AuthenticationTransportBody = switch operationID {
             case "createCartQuote": .cartQuote
+            case "createInventoryHold": .inventoryHold
             case "staffSetOffering": .productOffering
             case "staffRenameProduct": .facilityRename
             case "beginPasskeyRevocation": .revocationOptions
@@ -187,7 +197,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
       if response.status.code >= 400 {
         let allowed = [400, 401, 403, 404, 413, 429, 503]
         let status =
-          allowed.contains(response.status.code)
+          allowed.contains(response.status.code) || (createsHold && response.status == .conflict)
           ? response.status
           : (response.status.code >= 500 ? HTTPResponse.Status.serviceUnavailable : .badRequest)
         return AuthHTTPFailure(status: status).response()

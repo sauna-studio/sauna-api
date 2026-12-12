@@ -87,21 +87,25 @@ psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname=
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, sauna_app;
 GRANT USAGE ON SCHEMA public TO sauna_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO sauna_app;
-REVOKE INSERT,UPDATE,DELETE ON public.product_sales_rules, public.product_openings,
-    public.inventory_hold_expirations, public.inventory_blocks FROM sauna_app;
+REVOKE INSERT,UPDATE,DELETE ON public.product_sales_rules, public.product_openings, public.inventory_blocks FROM sauna_app;
+REVOKE UPDATE,DELETE ON public.inventory_holds, public.inventory_hold_claims, public.inventory_hold_expirations FROM sauna_app;
+GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;
 REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON public.workspace_employment_revocation_audit TO sauna_app;
 SQL
-# The normal app cannot write availability inputs or inspect audit rows. Only disposable fixtures seed and clean them.
+# Only disposable fixtures may edit operating hours, remove holds or inspect audit rows.
 if [[ "$audit" == fixture ]]; then
     psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 \
       --command='GRANT SELECT, DELETE ON public.workspace_employment_revocation_audit TO sauna_app;
                  GRANT DELETE ON public.cart_quotes, public.cart_quote_items TO sauna_app;
                  GRANT UPDATE (issued_at, expires_at) ON public.cart_quotes TO sauna_app;
+                 GRANT DELETE ON public.inventory_holds, public.inventory_hold_claims TO sauna_app;
+                 GRANT UPDATE (created_at, expires_at) ON public.inventory_holds TO sauna_app;
+                 GRANT UPDATE, DELETE ON public.inventory_hold_expirations TO sauna_app;
                  GRANT INSERT, UPDATE, DELETE ON public.product_sales_rules, public.product_openings,
-                     public.inventory_hold_expirations, public.inventory_blocks TO sauna_app;' >> "$run_dir/grants.log" 2>&1
+                     public.inventory_blocks TO sauna_app;' >> "$run_dir/grants.log" 2>&1
 fi
 [[ $(psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 --tuples-only --no-align --command="$verify_sql") == 1 ]]
 touch /tmp/sauna-integration-ready

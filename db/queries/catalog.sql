@@ -124,7 +124,11 @@ WITH eligible AS (
       AND tstzrange(c.starts_at,c.ends_at,'[)') && tstzrange(sqlc.arg(starts_at),sqlc.arg(ends_at),'[)')
       AND NOT EXISTS (
           SELECT 1 FROM public.inventory_hold_expirations AS h
-          WHERE h.facility_id=c.facility_id AND h.claim_id=c.id AND h.expires_at<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
+          LEFT JOIN public.inventory_hold_claims AS hc ON hc.facility_id=h.facility_id AND hc.claim_id=h.claim_id
+          LEFT JOIN public.inventory_holds AS parent ON parent.facility_id=hc.facility_id AND parent.id=hc.hold_id
+          WHERE h.facility_id=c.facility_id AND h.claim_id=c.id
+            AND (hc.hold_id IS NULL OR parent.state='held')
+            AND COALESCE(parent.expires_at,h.expires_at)<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
       )
     WHERE r.enabled AND NOT EXISTS (
         SELECT 1 FROM blocks AS b WHERE b.facility_id=r.facility_id AND b.resource_id=r.id
