@@ -136,6 +136,71 @@ CREATE TABLE public.inventory_claims (
     ) WHERE (released_at IS NULL)
 );
 
+-- An offering without explicit sales rules and dated hours cannot be booked.
+CREATE TABLE public.product_sales_rules (
+    facility_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    kind text NOT NULL,
+    slot_minutes integer,
+    check_in_minute integer,
+    check_out_minute integer,
+    PRIMARY KEY (facility_id, product_id),
+    CONSTRAINT sales_rule_offering_fk FOREIGN KEY (facility_id,product_id,kind)
+        REFERENCES public.product_offerings(facility_id,product_id,kind),
+    CONSTRAINT sales_rule_times_valid CHECK (
+        (kind IN ('private_sauna','shared_sauna') AND slot_minutes IS NOT NULL
+            AND slot_minutes > 0 AND slot_minutes <= 1440 AND check_in_minute IS NULL AND check_out_minute IS NULL) OR
+        (kind='day_tent' AND slot_minutes IS NULL AND check_in_minute IS NULL AND check_out_minute IS NULL) OR
+        (kind='overnight_tent' AND slot_minutes IS NULL
+            AND check_in_minute IS NOT NULL AND check_in_minute >= 0 AND check_in_minute < 1440
+            AND check_out_minute IS NOT NULL AND check_out_minute >= 0 AND check_out_minute < 1440)
+    )
+);
+
+CREATE TABLE public.product_openings (
+    facility_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    opens_at timestamptz NOT NULL,
+    closes_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, product_id, opens_at),
+    CONSTRAINT product_opening_rule_fk FOREIGN KEY (facility_id,product_id)
+        REFERENCES public.product_sales_rules(facility_id,product_id),
+    CONSTRAINT product_opening_hours_valid CHECK (
+        isfinite(opens_at) AND isfinite(closes_at) AND opens_at < closes_at
+        AND date_trunc('minute', opens_at, 'Asia/Tokyo') = opens_at
+        AND date_trunc('minute', closes_at, 'Asia/Tokyo') = closes_at
+        AND (closes_at AT TIME ZONE 'Asia/Tokyo') <= date_trunc('day', opens_at AT TIME ZONE 'Asia/Tokyo') + interval '1 day'
+    )
+);
+CREATE UNIQUE INDEX product_opening_one_per_day ON public.product_openings
+    (facility_id, product_id, ((opens_at AT TIME ZONE 'Asia/Tokyo')::date));
+
+-- Expiry affects the search projection. Only releasing a claim removes its
+-- exclusion, so the allocator must reconcile expired holds before reuse.
+CREATE TABLE public.inventory_hold_expirations (
+    facility_id uuid NOT NULL,
+    claim_id uuid NOT NULL,
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, claim_id),
+    CONSTRAINT inventory_hold_claim_fk FOREIGN KEY (facility_id,claim_id) REFERENCES public.inventory_claims(facility_id,id),
+    CONSTRAINT inventory_hold_expiry_valid CHECK (isfinite(expires_at))
+);
+
+CREATE TABLE public.inventory_blocks (
+    facility_id uuid NOT NULL REFERENCES public.facilities(id),
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    resource_id uuid,
+    starts_at timestamptz NOT NULL,
+    ends_at timestamptz NOT NULL,
+    released_at timestamptz,
+    PRIMARY KEY (facility_id, id),
+    CONSTRAINT inventory_block_resource_fk FOREIGN KEY (facility_id,resource_id) REFERENCES public.inventory_resources(facility_id,id),
+    CONSTRAINT inventory_block_period_valid CHECK (isfinite(starts_at) AND isfinite(ends_at) AND starts_at < ends_at),
+    CONSTRAINT inventory_block_release_valid CHECK (released_at IS NULL OR isfinite(released_at))
+);
+CREATE INDEX inventory_active_blocks_idx ON public.inventory_blocks(facility_id,resource_id,starts_at)
+    WHERE released_at IS NULL;
+
 -- State transitions, price calculation, item totals, inventory holds and payment
 -- confirmation require transaction/application rules in subsequent Issues.
 CREATE TABLE public.reservations (

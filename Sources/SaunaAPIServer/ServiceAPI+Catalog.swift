@@ -33,6 +33,33 @@ extension ServiceAPI {
             return .ok(.init(body: .json(try catalogProduct(value))))
         } catch { throw facilityHTTPError(error) }
     }
+    private func availabilityMinute(_ raw: String) throws -> Date {
+        let format = Date.ISO8601FormatStyle()
+        // Parsing alone can normalize an invalid calendar day or accept a timestamp prefix.
+        guard raw.utf8.count == 20, raw.hasSuffix(":00Z"),
+              let date = try? format.parse(raw), format.format(date) == raw else {
+            throw FacilityStoreError.invalidInput
+        }
+        return date
+    }
+    public func getProductAvailability(_ input: Operations.GetProductAvailability.Input) async throws -> Operations.GetProductAvailability.Output {
+        do {
+            let facility = try facilityID(input.path.facilityID)
+            let product = try facilityID(input.path.productID)
+            let start = try availabilityMinute(input.query.startsAt)
+            let end = try availabilityMinute(input.query.endsAt)
+            let people = input.query.people ?? 1
+            guard (1...Int(Int32.max)).contains(people), start < end, end.timeIntervalSince(start) <= 366 * 86_400 else {
+                throw FacilityStoreError.invalidInput
+            }
+            let interval = try InventoryInterval(startsAt: start, endsAt: end)
+            let value = try await catalogService().availability(facilityID: facility, productID: product, interval: interval, people: people)
+            guard let unit = Components.Schemas.AvailabilityUnit(rawValue: value.unit),
+                  let status = Components.Schemas.AvailabilityStatus(rawValue: value.status),
+                  (0...9_007_199_254_740_991).contains(value.remaining) else { throw FacilityStoreError.unavailable }
+            return .ok(.init(body: .json(.init(remaining: value.remaining, unit: unit, status: status, guaranteed: false))))
+        } catch { throw facilityHTTPError(error) }
+    }
     public func staffListOfferings(_ input: Operations.StaffListOfferings.Input) async throws -> Operations.StaffListOfferings.Output {
         do {
             let (service, _) = try facilityService()

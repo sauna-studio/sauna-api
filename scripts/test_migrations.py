@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 import unittest
@@ -59,12 +60,29 @@ class MigrationPolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'follow'):
                     migrations.guard(directory=directory)
 
-    def test_foreign_scratch_database_never_reset(self):
+    def test_foreign_scratch_database_is_rejected_without_modification(self):
         with patch.object(db, 'owned'), patch.object(db, 'query', return_value='someone_else|') as query:
             with self.assertRaisesRegex(RuntimeError, 'unowned'):
-                migrations.reset_replay()
+                migrations.prepare()
             self.assertEqual(query.call_count, 1)
             self.assertNotIn('DROP', query.call_args.args[0])
+
+    def test_test_action_never_touches_the_shared_replay_database(self):
+        base = 'a' * 40
+        with patch.object(db, 'owned') as owned, patch.object(db, 'query') as query, \
+             patch.object(migrations, 'grant_app') as grant, patch.object(migrations.subprocess, 'run') as run:
+            for argv in [[], ['--base', 'HEAD'], ['--base', '0' * 40]]:
+                with self.subTest(argv=argv), patch.object(sys, 'argv', ['local_migrations.py', 'test', *argv]), \
+                     patch('sys.stderr'), self.assertRaises(SystemExit):
+                    migrations.main()
+            run.assert_not_called()
+            with patch.object(sys, 'argv', ['local_migrations.py', 'test', '--base', base]):
+                migrations.main()
+            run.assert_called_once_with([sys.executable, str(migrations.ROOT / 'scripts/migration_ci.py'),
+                                         '--runtime', 'apple', '--base', base], cwd=migrations.ROOT, check=True)
+            owned.assert_not_called()
+            grant.assert_not_called()
+            query.assert_not_called()
 
     def test_database_and_role_rejected_before_execution(self):
         with patch.object(db, 'command') as command:
@@ -85,6 +103,11 @@ class MigrationPolicyTests(unittest.TestCase):
         crud_grant = next(line for line in sql.splitlines() if line.startswith('GRANT SELECT'))
         audit_table = 'public.workspace_employment_revocation_audit'
         self.assertNotIn(audit_table, crud_grant)
+        restricted = ', '.join('public.' + name for name in migrations.AVAILABILITY_TABLES)
+        self.assertIn(f'REVOKE ALL ON {restricted} FROM PUBLIC, sauna_app;', sql)
+        self.assertIn(f'GRANT SELECT ON {restricted} TO sauna_app;', sql)
+        for name in migrations.AVAILABILITY_TABLES:
+            self.assertNotIn('public.' + name, crud_grant)
         self.assertIn(f'REVOKE ALL ON {audit_table} FROM PUBLIC, sauna_app;', sql)
         self.assertIn(f'GRANT INSERT (claim_token, facility_id, user_id) ON {audit_table} TO sauna_app;', sql)
         self.assertNotIn('GRANT CREATE', sql)

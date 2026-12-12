@@ -11,6 +11,15 @@ public struct ProductCatalogService: Sendable {
     public func product(facilityID: UUID, id: UUID) async throws -> CatalogProduct {
         try await withStore { try await $0.publishedProduct(facilityID: facilityID, id: id) }
     }
+    package func availability(facilityID: UUID, productID: UUID, interval: InventoryInterval,
+                              people: Int) async throws -> ProductAvailability {
+        guard (1...Int(Int32.max)).contains(people), interval.endsAt.timeIntervalSince(interval.startsAt) <= 366 * 86_400 else {
+            throw FacilityStoreError.invalidInput
+        }
+        return try await withStore {
+            try await $0.availability(facilityID: facilityID, productID: productID, interval: interval, people: people)
+        }
+    }
     package func quote(schedule: BookingSchedule, request: BookingRequest) async throws -> BookingQuote {
         try await withStore { try await $0.quote(schedule: schedule, request: request) }
     }

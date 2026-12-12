@@ -93,7 +93,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
     guard operationID != "getHealth", operationID != "getVersion" else {
       return try await next(request, body, metadata)
     }
-    if operationID == "getPublishedProducts" || operationID == "getPublishedProduct" {
+    if operationID == "getPublishedProducts" || operationID == "getPublishedProduct" || operationID == "getProductAvailability" {
       return try await publicCatalog(request, body: body, metadata: metadata, operationID: operationID, next: next)
     }
     do {
@@ -247,6 +247,7 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
     let allowed: Set<String>
     switch operationID {
     case "getPublishedProducts": allowed = ["kind", "limit"]
+    case "getProductAvailability": allowed = ["startsAt", "endsAt", "people"]
     case "staffListOfferings": allowed = ["kind", "limit", "publication"]
     default: allowed = []
     }
@@ -258,5 +259,8 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
     for item in components.queryItems ?? [] {
         guard allowed.contains(item.name), names.insert(item.name).inserted,
               let value = item.value, !value.isEmpty else { throw AuthHTTPFailure(status: .badRequest) }
+    }
+    if operationID == "getProductAvailability", !names.isSuperset(of: ["startsAt", "endsAt"]) {
+        throw AuthHTTPFailure(status: .badRequest)
     }
 }

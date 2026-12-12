@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 import local_postgres as db
@@ -18,7 +19,8 @@ ATLAS = ROOT.parent / '.tools/atlas/atlas'
 MIGRATIONS = ROOT / 'db/migrations'
 MARKER = 'sauna-local-atlas-v1'
 SCRATCH = {'sauna_atlas_dev', 'sauna_atlas_replay'}
-TABLES = ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'webauthn_challenges', 'passkey_accounts', 'passkey_registration_intents', 'passkey_credentials', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
+AVAILABILITY_TABLES = ('product_sales_rules', 'product_openings', 'inventory_hold_expirations', 'inventory_blocks')
+TABLES = AVAILABILITY_TABLES + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'webauthn_challenges', 'passkey_accounts', 'passkey_registration_intents', 'passkey_credentials', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
 
 
 def guard(base='HEAD', directory=MIGRATIONS):
@@ -70,12 +72,6 @@ def prepare():
             raise RuntimeError('Refusing unowned scratch database')
 
 
-def reset_replay():
-    # Destruction is restricted to the labelled, tool-owned disposable replay DB.
-    prepare()
-    db.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;', database='sauna_atlas_replay')
-
-
 @contextmanager
 def configuration(target='sauna_local'):
     if target not in {'sauna_local', 'sauna_atlas_replay'}:
@@ -113,11 +109,14 @@ def atlas(args, config):
 def grant_app(database='sauna_local'):
     db.configure_role()
     audit = 'public.workspace_employment_revocation_audit'
-    names = ', '.join('public.' + name for name in TABLES if 'public.' + name != audit)
+    names = ', '.join('public.' + name for name in TABLES if name not in AVAILABILITY_TABLES and 'public.' + name != audit)
+    availability = ', '.join('public.' + name for name in AVAILABILITY_TABLES)
     db.query(f'''BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, sauna_app;
 GRANT USAGE ON SCHEMA public TO sauna_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON {names} TO sauna_app;
+REVOKE ALL ON {availability} FROM PUBLIC, sauna_app;
+GRANT SELECT ON {availability} TO sauna_app;
 REVOKE ALL ON {audit} FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON {audit} FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON {audit} TO sauna_app;
@@ -149,48 +148,22 @@ def main():
         guard(args.base)
         print('Atlas migration generated; review schema and SQL before apply')
         return
-    guard(args.base)
     if args.action == 'test':
-        # Test data never touches the persistent application database.
-        reset_replay()
-        with configuration('sauna_atlas_replay') as config:
+        # The shared replay DB may be in use. Only the isolated VM may grant
+        # fixture writes to the read-only availability tables.
+        if not re.fullmatch(r'[0-9a-f]{40}', args.base) or args.base == '0' * 40:
+            parser.error('test requires an explicit full trusted --base SHA for isolated replay')
+        subprocess.run([sys.executable, str(ROOT / 'scripts/migration_ci.py'),
+                        '--runtime', 'apple', '--base', args.base], cwd=ROOT, check=True)
+        return
+    guard(args.base)
+    with configuration() as config:
+        atlas(['migrate', 'validate'], config)
+        if args.action == 'apply':
             atlas(['migrate', 'apply'], config)
-            atlas(['migrate', 'apply'], config)
-            check_drift(config)
-            # A real committed drift in the disposable replay DB must be detected,
-            # left intact by verification, and repaired only by this explicit test.
-            db.query('ALTER TABLE public.facilities ADD COLUMN sauna_drift_probe integer;', database='sauna_atlas_replay')
-            try:
-                try:
-                    check_drift(config)
-                except RuntimeError as error:
-                    if str(error) != 'Schema drift detected; no automatic repair was applied':
-                        raise
-                else:
-                    raise RuntimeError('Drift canary was not detected')
-                retained = db.query("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='facilities' AND column_name='sauna_drift_probe';", database='sauna_atlas_replay')
-                if retained.strip() != '1':
-                    raise RuntimeError('Drift verification unexpectedly changed the database')
-            finally:
-                db.query('ALTER TABLE public.facilities DROP COLUMN sauna_drift_probe;', database='sauna_atlas_replay')
-            check_drift(config)
-        grant_app('sauna_atlas_replay')
-        tests = sorted((ROOT / 'db/tests').glob('*.sql'))
-        if not tests:
-            raise RuntimeError('No SQL tests found')
-        for path in tests:
-            if path.is_symlink():
-                raise RuntimeError('Refusing symlinked SQL test')
-            db.query(path.read_text(), database='sauna_atlas_replay', role='app')
-        print('Fresh replay, repeated apply, schema parity, real drift rejection and app-role SQL tests passed')
-    else:
-        with configuration() as config:
-            atlas(['migrate', 'validate'], config)
-            if args.action == 'apply':
-                atlas(['migrate', 'apply'], config)
-                grant_app()
-            check_drift(config)
-        print('Local migration integrity and schema parity verified')
+            grant_app()
+        check_drift(config)
+    print('Local migration integrity and schema parity verified')
 
 
 if __name__ == '__main__':
