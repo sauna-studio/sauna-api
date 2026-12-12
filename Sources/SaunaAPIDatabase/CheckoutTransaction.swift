@@ -10,7 +10,10 @@ struct CheckoutAttempt: Sendable {
     let userID: UUID
 
     func verify(_ remote: CheckoutSnapshot) throws {
+        // Synthesized equality treats canonically equivalent Unicode strings
+        // as equal, even when the provider did not return the ASCII code.
         guard !remote.liveMode, order == remote.order,
+              remote.order.currency.utf8.elementsEqual(order.currency.utf8),
               Self.validID(remote.sessionID, prefix: "cs_test_"),
               row.sessionID == nil || row.sessionID == remote.sessionID else { throw InventoryError.unavailable }
     }

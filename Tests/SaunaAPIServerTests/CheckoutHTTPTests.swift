@@ -8,12 +8,13 @@ import SaunaAPIIdentity
 import Testing
 
 private actor CheckoutStub: CheckoutGateway {
-    enum Fault: Sendable { case lostResponse, wrongAmount, liveMode, foreignHost, otherSession }
-    enum RefundFault: Sendable { case lostResponse, wrongAmount, noIdentifier }
+    enum Fault: Sendable { case lostResponse, wrongAmount, wrongCurrency, liveMode, foreignHost, otherSession }
+    enum RefundFault: Sendable { case lostResponse, wrongAmount, wrongCurrency, wrongPaymentID, noIdentifier }
     enum Failure: Error { case unexpectedRequest, lostResponse }
 
     nonisolated let sessionID = "cs_test_" + UUID().uuidString
-    nonisolated let paymentID = "pi_" + UUID().uuidString
+    nonisolated let paymentID = "pi_K" + UUID().uuidString
+    nonisolated var otherPaymentID: String { paymentID.replacingOccurrences(of: "K", with: "\u{212A}") }
     nonisolated let refundID = "re_" + UUID().uuidString
     nonisolated var url: String { "https://checkout.stripe.com/c/pay/" + sessionID }
     private(set) var orders: [CheckoutOrder] = []
@@ -23,6 +24,7 @@ private actor CheckoutStub: CheckoutGateway {
     private(set) var recoveries = 0
     private(set) var expirations = 0
     private(set) var refundLookups = 0
+    private let currency: String
     private let fault: Fault?
     private var refundFault: RefundFault?
     private var state: CheckoutSnapshot.State?
@@ -32,7 +34,10 @@ private actor CheckoutStub: CheckoutGateway {
     private var canRecover = false
     private var onCreate: (@Sendable () async throws -> Void)?
 
-    init(_ fault: Fault? = nil) { self.fault = fault }
+    init(_ fault: Fault? = nil, currency: String = "JPY") {
+        self.fault = fault
+        self.currency = currency
+    }
 
     func whenCreating(_ action: @escaping @Sendable () async throws -> Void) { onCreate = action }
     func allowRecovery() { canRecover = true }
@@ -76,9 +81,11 @@ private actor CheckoutStub: CheckoutGateway {
 
     private func snapshot() throws -> CheckoutSnapshot {
         guard var order = orders.first else { throw Failure.unexpectedRequest }
-        if fault == .wrongAmount {
-            order = .init(facilityID: order.facilityID, reservationID: order.reservationID, currency: order.currency,
-                          totalMinor: 1, expiresAt: order.expiresAt, createKey: order.createKey)
+        if fault == .wrongAmount || fault == .wrongCurrency {
+            order = .init(facilityID: order.facilityID, reservationID: order.reservationID,
+                          currency: fault == .wrongCurrency ? "\u{212A}RW" : order.currency,
+                          totalMinor: fault == .wrongAmount ? 1 : order.totalMinor,
+                          expiresAt: order.expiresAt, createKey: order.createKey)
         }
         let link = switch fault {
         case .foreignHost: "https://checkout.stripe.com.example.invalid/c/pay/" + sessionID
@@ -89,7 +96,8 @@ private actor CheckoutStub: CheckoutGateway {
     }
 
     func refund(paymentID: String, currency: String, amountMinor: Int64, key: UUID) async throws -> CheckoutRefund {
-        guard paymentID == self.paymentID, currency == "JPY", amountMinor == 3200 else { throw Failure.unexpectedRequest }
+        guard paymentID.utf8.elementsEqual(self.paymentID.utf8), currency.utf8.elementsEqual(self.currency.utf8),
+              amountMinor == 3200 else { throw Failure.unexpectedRequest }
         refundKeys.append(key)
         if refundFault == .lostResponse { throw Failure.lostResponse }
         return refundResult
@@ -107,8 +115,10 @@ private actor CheckoutStub: CheckoutGateway {
     }
 
     private var refundResult: CheckoutRefund {
-        .init(refundID: refundFault == .noIdentifier ? nil : refundID, paymentID: paymentID,
-              currency: "JPY", amountMinor: refundFault == .wrongAmount ? 1 : 3200, liveMode: false, state: refundState)
+        .init(refundID: refundFault == .noIdentifier ? nil : refundID,
+              paymentID: refundFault == .wrongPaymentID ? otherPaymentID : paymentID,
+              currency: refundFault == .wrongCurrency ? "\u{212A}RW" : currency,
+              amountMinor: refundFault == .wrongAmount ? 1 : 3200, liveMode: false, state: refundState)
     }
 }
 
@@ -120,7 +130,10 @@ private extension ReservationResponse {
 private extension CartFixture {
     var checkoutPath: String { "/facilities/\(facility)/checkout-sessions" }
 
-    func booking(_ client: any TestClientProtocol) async throws -> ReservationResponse {
+    func booking(_ client: any TestClientProtocol, currency: String = "JPY") async throws -> ReservationResponse {
+        if currency != "JPY" {
+            try await execute("UPDATE public.products SET currency=\(currency) WHERE facility_id=\(facility)")
+        }
         let hold = try await self.hold(client)
         return try await decodeReservation(reserve(client, hold.holdID))
     }
@@ -154,14 +167,14 @@ private extension CartFixture {
         let rows = try await base.pool.query("""
             SELECT create_key, refund_key FROM public.checkout_attempts
             WHERE facility_id=\(facility) AND reservation_id=\(booking.reservationID)
-              AND user_id=\(base.customer.session.subject.userID) AND currency='JPY' AND total_minor=3200
+              AND user_id=\(base.customer.session.subject.userID) AND currency=\(booking.currency) AND total_minor=3200
             """)
         let orders = await gateway.orders
         let refunds = await gateway.refundKeys
         var matched = false
         for try await (createKey, refundKey) in rows.decode((UUID, UUID).self) {
             let expected = try CheckoutOrder(facilityID: facility, reservationID: booking.reservationID,
-                currency: "JPY", totalMinor: 3200, expiresAt: booking.deadline, createKey: createKey)
+                currency: booking.currency, totalMinor: 3200, expiresAt: booking.deadline, createKey: createKey)
             matched = createKey != refundKey && !orders.isEmpty && orders.allSatisfy { $0 == expected }
                 && refunds.allSatisfy { $0 == refundKey }
         }
@@ -257,15 +270,20 @@ struct CheckoutHTTPTests {
     }
 
     @Test func invalidProviderDataCannotExposeALinkOrReleaseInventory() async throws {
-        for fault in [CheckoutStub.Fault.wrongAmount, .liveMode, .foreignHost, .otherSession] {
-            let gateway = CheckoutStub(fault)
+        for fault in [CheckoutStub.Fault.wrongAmount, .wrongCurrency, .liveMode, .foreignHost, .otherSession] {
+            let currency = fault == .wrongCurrency ? "KRW" : "JPY"
+            let gateway = CheckoutStub(fault, currency: currency)
             try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
-                let booking = try await f.booking(client)
+                let booking = try await f.booking(client, currency: currency)
+                #expect(booking.currency == currency)
                 let response = try await f.checkout(client, booking)
                 checkFailure(response, .serviceUnavailable)
                 let sanitized = String(decoding: response.body.readableBytesView, as: UTF8.self)
                     == #"{"type":"about:blank","title":"Service Unavailable","status":503}"#
                 #expect(sanitized)
+                if fault == .wrongCurrency {
+                    try await f.checkCheckout(booking, state: "creating")
+                }
                 try await f.checkProtected(client, booking)
             }
         }
@@ -325,12 +343,14 @@ struct CheckoutHTTPTests {
     }
 
     private func withOpenCheckout(
+        currency: String = "JPY",
         _ test: @escaping @Sendable (CartFixture, ReservationResponse, CheckoutStub, Date,
                                     @escaping @Sendable (Date) async throws -> Void) async throws -> Void
     ) async throws {
-        let gateway = CheckoutStub()
+        let gateway = CheckoutStub(currency: currency)
         try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
-            let booking = try await f.booking(client)
+            let booking = try await f.booking(client, currency: currency)
+            #expect(booking.currency == currency)
             try await checkLink(f.checkout(client, booking), booking, gateway)
             let worker = CheckoutCoordinator(client: f.base.pool, gateway: gateway)
             try await test(f, booking, gateway, booking.deadline) { date in
@@ -378,9 +398,11 @@ struct CheckoutHTTPTests {
             try await reconcile(deadline)
             try await f.checkCheckout(booking, state: "payment_unresolved")
             let paidAt = deadline.addingTimeInterval(-1)
-            await gateway.setSession(.paid(paymentID: "pi_" + UUID().uuidString, paidAt: paidAt))
-            await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
-            try await f.checkCheckout(booking, state: "payment_unresolved")
+            for other in ["pi_" + UUID().uuidString, gateway.otherPaymentID] {
+                await gateway.setSession(.paid(paymentID: other, paidAt: paidAt))
+                await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
+                try await f.checkCheckout(booking, state: "payment_unresolved")
+            }
             await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: paidAt))
             try await reconcile(deadline)
             try await f.checkCheckout(booking, state: "paid_on_time")
@@ -411,6 +433,24 @@ struct CheckoutHTTPTests {
             try await reconcile(deadline.addingTimeInterval(90_001))
             #expect(await gateway.refundCount == 1)
             try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func refundRequiresByteExactCurrencyAndPaymentIDBeforeReleasingInventory() async throws {
+        for fault in [CheckoutStub.RefundFault.wrongCurrency, .wrongPaymentID] {
+            try await withOpenCheckout(currency: "KRW") { f, booking, gateway, deadline, reconcile in
+                await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+                await gateway.setRefund(.succeeded, fault: fault)
+                await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
+                try await f.checkCheckout(booking, state: "refunding")
+                #expect(await gateway.refundCount == 1)
+                await gateway.allowRecovery()
+                await gateway.setRefund(.succeeded)
+                try await reconcile(deadline.addingTimeInterval(60))
+                try await reconcile(deadline.addingTimeInterval(120))
+                try await f.checkCheckout(booking, state: "refunded", released: true)
+                #expect(await gateway.refundCount == 1)
+            }
         }
     }
 
