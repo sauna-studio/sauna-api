@@ -54,7 +54,7 @@ package func authenticationConnection<Value: Sendable>(
 /// On cancellation the owning lease closes the connection, causing PostgreSQL
 /// to roll back. Do not enqueue ROLLBACK onto that closed channel: the pinned
 /// driver's generic transaction helper does so even for a cancelled operation.
-func authenticationTransaction<Value: Sendable>(
+package func authenticationTransaction<Value: Sendable>(
   _ client: PostgresClient, consistentSnapshot: Bool = false,
   operation: @escaping @concurrent @Sendable (PostgresConnection) async throws -> Value
 ) async throws -> Value {

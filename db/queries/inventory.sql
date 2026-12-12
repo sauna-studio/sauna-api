@@ -146,6 +146,8 @@ ORDER BY r.id FOR UPDATE OF r;
 WITH expired AS (
     UPDATE public.inventory_holds AS h SET state='expired'
     WHERE h.facility_id=sqlc.arg(facility_id) AND h.state='held' AND h.expires_at<=statement_timestamp()
+      AND NOT EXISTS (SELECT 1 FROM public.reservation_holds AS l
+                      WHERE l.facility_id=h.facility_id AND l.hold_id=h.id)
     RETURNING h.facility_id,h.id
 )
 UPDATE public.inventory_claims AS c SET released_at=clock_timestamp()
@@ -330,3 +332,60 @@ WITH locked AS MATERIALIZED (
 SELECT id FROM locked
 WHERE created_at<=clock_timestamp() AND session_expiry>clock_timestamp()
   AND (state='cancelled' OR (state='pending_payment' AND hold_expiry>clock_timestamp()));
+
+-- name: TryLockExpiryFacility :one
+SELECT id FROM public.facilities
+WHERE id=sqlc.arg(facility_id)
+FOR UPDATE SKIP LOCKED;
+
+-- name: NextExpiringHold :one
+SELECT h.id,h.user_id,h.state
+FROM public.inventory_holds AS h
+LEFT JOIN public.reservation_holds AS l ON l.facility_id=h.facility_id AND l.hold_id=h.id
+WHERE h.facility_id=sqlc.arg(facility_id)
+  AND h.expires_at<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
+  AND ((h.state='held' AND l.hold_id IS NULL)
+       OR (h.state='pending_payment' AND l.user_id=h.user_id AND l.reservation_status='pending_payment'
+           AND l.payment_status='not_started'))
+ORDER BY h.expires_at,h.id LIMIT 1 FOR UPDATE OF h SKIP LOCKED;
+
+-- name: ExpirePendingReservation :one
+UPDATE public.reservations AS r SET status='expired'
+FROM public.reservation_holds AS l
+JOIN public.inventory_holds AS h ON h.facility_id=l.facility_id AND h.id=l.hold_id AND h.user_id=l.user_id
+WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id)
+  AND r.user_id=sqlc.arg(user_id) AND r.status='pending_payment'
+  AND l.facility_id=r.facility_id AND l.reservation_id=r.id AND l.user_id=r.user_id
+  AND l.hold_id=sqlc.arg(hold_id) AND l.payment_status='not_started'
+  AND h.state='pending_payment' AND h.expires_at<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
+RETURNING r.id;
+
+-- name: ExpireLockedHold :one
+UPDATE public.inventory_holds AS h SET state='expired'
+WHERE h.facility_id=sqlc.arg(facility_id) AND h.id=sqlc.arg(hold_id) AND h.user_id=sqlc.arg(user_id)
+  AND h.state=sqlc.arg(expected_state)
+  AND h.expires_at<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
+  AND ((h.state='held' AND NOT EXISTS (SELECT 1 FROM public.reservation_holds AS l
+                                     WHERE l.facility_id=h.facility_id AND l.hold_id=h.id))
+       OR (h.state='pending_payment' AND EXISTS (
+             SELECT 1 FROM public.reservation_holds AS l
+             WHERE l.facility_id=h.facility_id AND l.hold_id=h.id AND l.user_id=h.user_id
+               AND l.reservation_status='expired' AND l.payment_status='not_started')))
+RETURNING id;
+
+-- name: ExpireStandaloneClaim :one
+WITH due AS (
+    SELECT c.id FROM public.inventory_claims AS c
+    JOIN public.inventory_hold_expirations AS x ON x.facility_id=c.facility_id AND x.claim_id=c.id
+    WHERE c.facility_id=sqlc.arg(facility_id) AND c.released_at IS NULL
+      AND x.expires_at<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
+      AND NOT EXISTS (SELECT 1 FROM public.inventory_hold_claims AS hc
+                      WHERE hc.facility_id=c.facility_id AND hc.claim_id=c.id)
+    ORDER BY x.expires_at,c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED
+)
+UPDATE public.inventory_claims AS c SET released_at=clock_timestamp()
+WHERE c.facility_id=sqlc.arg(facility_id) AND c.id IN (SELECT id FROM due) AND c.released_at IS NULL
+RETURNING c.id;
+
+-- name: BoundExpiryLockWait :exec
+SET LOCAL lock_timeout = '1s';

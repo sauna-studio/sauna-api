@@ -20,6 +20,9 @@ struct SaunaAPICommand {
             let services = tracing.map { [$0] } ?? []
             let enabled = environment["SAUNA_LOCAL_AUTH"]
             guard enabled == nil || enabled == "1" else { throw AuthenticationError.invalidInput }
+            let expiryFacilityID = try InventoryExpiryScheduler.localFacilityID(
+                environment["SAUNA_LOCAL_EXPIRY_FACILITY_ID"], localAuth: enabled == "1"
+            )
             let employmentMode = environment["SAUNA_LOCAL_EMPLOYMENT_RECHECK"]
             if let employmentMode {
                 guard employmentMode == "synthetic-ineligible", enabled == "1",
@@ -31,6 +34,11 @@ struct SaunaAPICommand {
                 let database = try LocalDatabaseConfiguration(environment: environment)
                 let client = database.makeClient()
                 var localServices: [any Service] = [client]
+                if let expiryFacilityID {
+                    localServices.append(InventoryExpiryScheduler(
+                        store: InventoryExpiryStore(client: client, facilityID: expiryFacilityID)
+                    ))
+                }
                 if employmentMode != nil {
                     // Limit synthetic outcomes before leasing; choosing an outcome
                     // after a global claim could delay checks for other enrollments.

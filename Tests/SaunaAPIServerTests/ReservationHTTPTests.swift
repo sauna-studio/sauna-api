@@ -30,7 +30,7 @@ private func checkCancellation(_ response: TestResponse) {
     #expect(response.headers[.cacheControl] == "no-store")
 }
 
-private extension CartFixture {
+extension CartFixture {
     func reserve(_ client: any TestClientProtocol, _ id: UUID) async throws -> TestResponse {
         try await client.execute(uri: "/facilities/\(facility)/reservations", method: .post,
                                  headers: headers, body: .init(string: #"{"holdID":"\#(id)"}"#))
@@ -65,7 +65,7 @@ private extension CartFixture {
         #expect(actual == [expected])
     }
 
-    func checkSnapshots(_ result: ReservationResponse) async throws {
+    fileprivate func checkSnapshots(_ result: ReservationResponse) async throws {
         let rows = try await base.pool.query("""
             SELECT count(*) FROM public.reservations r
             JOIN public.reservation_holds b ON b.facility_id=r.facility_id AND b.reservation_id=r.id

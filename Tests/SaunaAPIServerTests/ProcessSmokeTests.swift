@@ -77,7 +77,7 @@ private func executableMetadata(process: Process) -> Bool? {
     #endif
 }
 
-private func makeProbeSession() -> URLSession {
+func makeProbeSession() -> URLSession {
     let configuration = URLSessionConfiguration.ephemeral
     // Fractional request seconds truncate to an approximately 1ms timer in Swift 6.4.2 FoundationNetworking.
     configuration.timeoutIntervalForRequest = 1
@@ -85,12 +85,12 @@ private func makeProbeSession() -> URLSession {
     return URLSession(configuration: configuration)
 }
 
-private enum SmokeChildState {
+enum SmokeChildState {
     case running
     case exited(status: Int32)
 }
 
-private func waitForReadiness(
+func waitForReadiness(
     timeout: Duration = .seconds(15),
     childState: () -> SmokeChildState,
     probe: () async throws -> Bool
@@ -112,7 +112,7 @@ private func waitForReadiness(
     }
 }
 
-private func executableURL() throws -> URL {
+func executableURL() throws -> URL {
     // Swift Testing may run through a toolchain-hosted runner, so argv[0] need
     // not live in the package's build directory. The fixture bundle does,
     // including with --scratch-path and on Linux.
@@ -125,7 +125,7 @@ private func executableURL() throws -> URL {
     throw SmokeError.missingExecutable
 }
 
-private func waitForExit(_ process: Process) async throws {
+func waitForExit(_ process: Process) async throws {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: .seconds(5))
     while process.isRunning {
