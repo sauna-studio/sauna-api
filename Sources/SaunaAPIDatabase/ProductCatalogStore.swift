@@ -32,6 +32,19 @@ struct ProductCatalogStore: Sendable {
         return value
     }
 
+    func quote(schedule: BookingSchedule, request: BookingRequest) async throws -> BookingQuote {
+        let kind = schedule.rule.kind
+        let rows = try await query(CatalogQueries.publishedPrice(
+            facilityID: schedule.facilityID, id: schedule.productID, kind: kind.rawValue))
+        guard let source = try await rows.collect().first else { throw FacilityStoreError.notAvailable }
+        let row = try CatalogQueries.PublishedPriceRow(row: source)
+        let conditions = try ProductConditions(kind: kind, capacity: row.capacity,
+            minimumDurationMinutes: row.minimumDurationMinutes, maximumDurationMinutes: row.maximumDurationMinutes,
+            minimumNights: row.minimumNights, maximumNights: row.maximumNights)
+        return try schedule.quote(request, conditions: conditions, currency: row.currency,
+                                  unitPriceMinor: row.unitPriceMinor, issuedAt: row.issuedAt)
+    }
+
     func staffProducts(facilityID: UUID, kind: ProductKind?, published: Bool?, limit: Int) async throws -> [CatalogProduct] {
         try validateLimit(limit)
         let rows = try await query(CatalogQueries.staffProducts(kind: kind?.rawValue, published: published, facilityID: facilityID, subjectID: subjectID, sessionHash: sessionHash, origin: origin, limit: limit))

@@ -11,6 +11,9 @@ public struct ProductCatalogService: Sendable {
     public func product(facilityID: UUID, id: UUID) async throws -> CatalogProduct {
         try await withStore { try await $0.publishedProduct(facilityID: facilityID, id: id) }
     }
+    package func quote(schedule: BookingSchedule, request: BookingRequest) async throws -> BookingQuote {
+        try await withStore { try await $0.quote(schedule: schedule, request: request) }
+    }
     private func withStore<Value: Sendable>(operation: @escaping @concurrent @Sendable (ProductCatalogStore) async throws -> Value) async throws -> Value {
         do {
             return try await authenticationDeadline {
