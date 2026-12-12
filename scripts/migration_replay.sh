@@ -134,6 +134,9 @@ REVOKE INSERT,UPDATE,DELETE ON public.product_sales_rules, public.product_openin
 REVOKE UPDATE,DELETE ON public.inventory_holds, public.inventory_hold_claims, public.inventory_hold_expirations FROM sauna_app;
 GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;
 REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_app;
+REVOKE UPDATE,DELETE ON public.reservation_item_positions FROM sauna_app;
+REVOKE INSERT,UPDATE,DELETE ON public.reservation_holds FROM sauna_app;
+GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status) ON public.reservation_holds TO sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON public.workspace_employment_revocation_audit TO sauna_app;

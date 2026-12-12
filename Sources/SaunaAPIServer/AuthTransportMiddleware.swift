@@ -99,7 +99,8 @@ struct AuthTransportMiddleware: ServerMiddleware {
     }
     do {
       let createsHold = operationID == "createInventoryHold"
-      let customerCart = createsHold || operationID == "createCartQuote" || operationID == "getCartQuote"
+      let changesHold = createsHold || operationID == "createReservation" || operationID == "cancelInventoryHold"
+      let customerCart = changesHold || operationID == "createCartQuote" || operationID == "getCartQuote"
       if customerCart || operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
       }
@@ -128,7 +129,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
       guard request.headerFields.filter({ $0.name == csrfName }).count <= 1 else {
         throw AuthHTTPFailure(status: .badRequest)
       }
-      if createsHold || operationID == "createCartQuote", request.headerFields[csrfName] == nil {
+      if changesHold || operationID == "createCartQuote", request.headerFields[csrfName] == nil {
         throw AuthHTTPFailure(status: .unauthorized)
       }
       if createsHold {
@@ -167,7 +168,9 @@ struct AuthTransportMiddleware: ServerMiddleware {
           as AuthHTTPFailure
         { throw failure } catch { throw AuthHTTPFailure(status: .serviceUnavailable) }
         if !bytes.isEmpty {
-          guard operationID != "getCartQuote" else { throw AuthHTTPFailure(status: .badRequest) }
+          guard operationID != "getCartQuote", operationID != "cancelInventoryHold" else {
+            throw AuthHTTPFailure(status: .badRequest)
+          }
           guard
             request.headerFields[.contentType]?.split(separator: ";").first?.lowercased()
               == "application/json"
@@ -176,6 +179,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
             let shape: AuthenticationTransportBody = switch operationID {
             case "createCartQuote": .cartQuote
             case "createInventoryHold": .inventoryHold
+            case "createReservation": .reservation
             case "staffSetOffering": .productOffering
             case "staffRenameProduct": .facilityRename
             case "beginPasskeyRevocation": .revocationOptions
@@ -197,7 +201,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
       if response.status.code >= 400 {
         let allowed = [400, 401, 403, 404, 413, 429, 503]
         let status =
-          allowed.contains(response.status.code) || (createsHold && response.status == .conflict)
+          allowed.contains(response.status.code) || (changesHold && response.status == .conflict)
           ? response.status
           : (response.status.code >= 500 ? HTTPResponse.Status.serviceUnavailable : .badRequest)
         return AuthHTTPFailure(status: status).response()

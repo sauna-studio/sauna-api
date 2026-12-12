@@ -11,7 +11,7 @@ import Testing
 
 private let holdKey = HTTPField.Name("Idempotency-Key")!
 
-private struct HoldResponse: Decodable, Equatable {
+struct HoldResponse: Decodable, Equatable {
     let facilityID, quoteID, holdID: UUID
     let createdAt, expiresAt: String
 }
@@ -84,6 +84,20 @@ private extension CartFixture {
     }
 
     func race(_ client: any TestClientProtocol, _ first: HoldRequest, _ second: HoldRequest) async throws -> [TestResponse] {
+        try await raceBehindFacilityLock({ try await self.send(client, first) }, { try await self.send(client, second) })
+    }
+}
+
+extension CartFixture {
+    func hold(_ client: any TestClientProtocol) async throws -> HoldResponse {
+        let quote = try await create(client)
+        return try await decodeHold(send(client, HoldRequest(quote, base.customer)))
+    }
+
+    func raceBehindFacilityLock(
+        _ first: @escaping @Sendable () async throws -> TestResponse,
+        _ second: @escaping @Sendable () async throws -> TestResponse
+    ) async throws -> [TestResponse] {
         let logger = Logger(label: "InventoryHoldFixture") { _ in SwiftLogNoOpLogHandler() }
         return try await withThrowingTaskGroup(of: TestResponse.self) { group in
             try await base.pool.withTransaction(logger: logger) { blocker in
@@ -93,9 +107,8 @@ private extension CartFixture {
                 var pids = [Int32]()
                 for try await pid in locks.decode(Int32.self) { pids.append(pid) }
                 let blockerPID = try #require(pids.first)
-                for request in [first, second] {
-                    group.addTask { try await self.send(client, request) }
-                }
+                group.addTask { try await first() }
+                group.addTask { try await second() }
                 // The second waiter can queue behind the first instead of directly behind our lock.
                 var waiting = 0
                 let deadline = ContinuousClock.now + .seconds(5)

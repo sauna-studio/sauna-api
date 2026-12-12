@@ -80,7 +80,9 @@ private struct UniqueJSONProperties {
     }
 }
 
-package enum AuthenticationTransportBody { case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote, inventoryHold }
+package enum AuthenticationTransportBody {
+    case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote, inventoryHold, reservation
+}
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
     try rejectDuplicateJSONProperties(data, maximumBytes: 131_072)
@@ -89,6 +91,7 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     }
     let allowed: Set<String>
     switch shape {
+    case .reservation: allowed = ["holdID"]
     case .inventoryHold: allowed = ["quoteID"]
     case .cartQuote:
         // Codable ignores extra keys. Reject client-supplied pricing even inside an individual line.

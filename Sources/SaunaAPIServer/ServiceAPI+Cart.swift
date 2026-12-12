@@ -68,15 +68,45 @@ extension ServiceAPI {
             return .ok(.init(body: .json(.init(facilityID: hold.facilityID.uuidString,
                 quoteID: hold.quoteID.uuidString, holdID: hold.holdID.uuidString,
                 createdAt: format.format(hold.createdAt), expiresAt: format.format(hold.expiresAt)))))
-        } catch let error as InventoryError {
-            if Task.isCancelled { throw CancellationError() }
-            switch error {
-            case .invalidInput: throw AuthHTTPFailure(status: .badRequest)
-            case .notAvailable: throw AuthHTTPFailure(status: .notFound)
-            case .conflict: throw AuthHTTPFailure(status: .conflict)
-            case .unavailable: throw AuthHTTPFailure(status: .serviceUnavailable)
-            }
-        } catch { throw facilityHTTPError(error) }
+        } catch { throw inventoryHTTPError(error) }
+    }
+
+    public func createReservation(_ input: Operations.CreateReservation.Input) async throws -> Operations.CreateReservation.Output {
+        do {
+            let (service, context) = try customerCartService()
+            guard let csrf = context.csrfToken else { throw AuthenticationError.rejected }
+            let body: Components.Schemas.ReservationRequest
+            switch input.body { case .json(let value): body = value }
+            let reservation = try await service.createReservation(facilityID: facilityID(input.path.facilityID),
+                holdID: facilityID(body.holdID), csrfToken: csrf)
+            return .ok(.init(body: .json(.init(
+                reservationID: reservation.reservationID.uuidString, facilityID: reservation.facilityID.uuidString,
+                holdID: reservation.holdID.uuidString, status: .pendingPayment, paymentStatus: .notStarted,
+                expiresAt: Date.ISO8601FormatStyle().format(reservation.expiresAt),
+                currency: reservation.currency, totalMinor: String(reservation.totalMinor)
+            ))))
+        } catch { throw inventoryHTTPError(error) }
+    }
+
+    public func cancelInventoryHold(_ input: Operations.CancelInventoryHold.Input) async throws -> Operations.CancelInventoryHold.Output {
+        do {
+            let (service, context) = try customerCartService()
+            guard let csrf = context.csrfToken else { throw AuthenticationError.rejected }
+            try await service.cancelInventoryHold(facilityID: facilityID(input.path.facilityID),
+                holdID: facilityID(input.path.holdID), csrfToken: csrf)
+            return .noContent(.init())
+        } catch { throw inventoryHTTPError(error) }
+    }
+
+    private func inventoryHTTPError(_ error: any Error) -> any Error {
+        guard let error = error as? InventoryError else { return facilityHTTPError(error) }
+        if Task.isCancelled { return CancellationError() }
+        switch error {
+        case .invalidInput: return AuthHTTPFailure(status: .badRequest)
+        case .notAvailable: return AuthHTTPFailure(status: .notFound)
+        case .conflict: return AuthHTTPFailure(status: .conflict)
+        case .unavailable: return AuthHTTPFailure(status: .serviceUnavailable)
+        }
     }
 
     private func cartQuoteResponse(_ quote: CartQuote) throws -> Components.Schemas.CartQuoteResponse {
