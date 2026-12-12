@@ -152,3 +152,43 @@ extension ServiceAPI {
                      currency: quote.currency, totalMinor: String(quote.totalMinor), guaranteed: false, items: items)
     }
 }
+
+extension ServiceAPI {
+    public func listCustomerReservations(_ input: Operations.ListCustomerReservations.Input) async throws
+        -> Operations.ListCustomerReservations.Output {
+        do {
+            let (service, _) = try customerCartService()
+            let page = try await service.customerReservations(facilityID: facilityID(input.path.facilityID),
+                before: input.query.before.map(facilityID), limit: input.query.limit ?? 10)
+            return .ok(.init(body: .json(.init(reservations: try page.reservations.map(reservationSummary),
+                nextBefore: page.nextBefore?.uuidString))))
+        } catch { throw facilityHTTPError(error) }
+    }
+
+    public func getCustomerReservation(_ input: Operations.GetCustomerReservation.Input) async throws
+        -> Operations.GetCustomerReservation.Output {
+        do {
+            let (service, _) = try customerCartService()
+            let detail = try await service.customerReservation(facilityID: facilityID(input.path.facilityID),
+                reservationID: facilityID(input.path.reservationID))
+            let format = Date.ISO8601FormatStyle()
+            let items = detail.items.map { line in
+                Components.Schemas.ReservationLine(productID: line.productID.uuidString, productName: line.productName,
+                    startsAt: format.format(line.startsAt), endsAt: format.format(line.endsAt), quantity: line.quantity,
+                    unitPriceMinor: String(line.unitPriceMinor), totalMinor: String(line.totalMinor))
+            }
+            return .ok(.init(body: .json(.init(reservation: try reservationSummary(detail.reservation), items: items))))
+        } catch { throw facilityHTTPError(error) }
+    }
+
+    private func reservationSummary(_ value: CustomerReservation) throws -> Components.Schemas.ReservationSummary {
+        guard let status = Components.Schemas.ReservationSummary.StatusPayload(rawValue: value.status) else {
+            throw FacilityStoreError.unavailable
+        }
+        let format = Date.ISO8601FormatStyle()
+        return .init(reservationID: value.reservationID.uuidString, facilityID: value.facilityID.uuidString,
+            holdID: value.holdID.uuidString, status: status, paymentStatus: .notStarted,
+            createdAt: format.format(value.createdAt), expiresAt: format.format(value.expiresAt),
+            currency: value.currency, totalMinor: String(value.totalMinor))
+    }
+}

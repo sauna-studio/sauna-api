@@ -163,3 +163,28 @@ extension FacilityService {
         } catch { throw inventoryError(error) }
     }
 }
+
+extension FacilityService {
+    package func customerReservations(facilityID: UUID, before: UUID?, limit: Int) async throws
+        -> (reservations: [CustomerReservation], nextBefore: UUID?) {
+        try await withReservationReader(facilityID: facilityID) { try await $0.page(before: before, limit: limit) }
+    }
+
+    package func customerReservation(facilityID: UUID, reservationID: UUID) async throws
+        -> (reservation: CustomerReservation, items: [CustomerReservationLine]) {
+        try await withReservationReader(facilityID: facilityID) { try await $0.detail(id: reservationID) }
+    }
+
+    private func withReservationReader<Value: Sendable>(facilityID: UUID,
+        operation: @escaping @concurrent @Sendable (ReservationReader) async throws -> Value
+    ) async throws -> Value {
+        guard relyingParty == .customer else { throw AuthenticationError.rejected }
+        do {
+            return try await SessionStore(client: client, relyingParty: relyingParty)
+                .withSessionTransaction(token: token) { connection, session in
+                    try await operation(ReservationReader(cart: CartQuoteStore(connection: connection,
+                        facilityID: facilityID, subject: session.subject, token: token)))
+                }
+        } catch { throw catalogError(error) }
+    }
+}

@@ -194,6 +194,17 @@ struct CheckoutHTTPTests {
         }
     }
 
+    @Test func aLostCheckoutResponseHidesTheReservationEvenWhileTheLinkSaysNotStarted() async throws {
+        let gateway = CheckoutStub(.lostResponse)
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            checkFailure(try await f.checkout(client, booking), .serviceUnavailable)
+            try await f.checkCheckout(booking, state: "creating")
+            try await f.checkHiddenBooking(client, booking.reservationID)
+            #expect(await gateway.createCount == 1)
+        }
+    }
+
     @Test func onlyTheCurrentOwnerCanRequestTheServerComputedTotal() async throws {
         let gateway = CheckoutStub()
         try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in

@@ -24,3 +24,14 @@
 ```
 
 隔離したPostgreSQL 18で同時再送・同時取消・作成と取消の競合、割当欠落、ロック待ち中の失効、決済開始後の在庫保護、施設・本人の境界を検証する。
+
+## 決済開始前の予約を読み直す
+
+[API #115](https://github.com/sauna-studio/sauna-api/issues/115) では、本人の顧客セッションと顧客用の Origin を使い、指定施設にある本人の予約だけを取得する。両方の GET で `scope=before_checkout` の指定が必要。レスポンスは `Cache-Control: no-store` で、利用者や決済事業者の識別情報を含めない。
+
+- 一覧は `GET /facilities/{facilityID}/reservations?scope=before_checkout&limit=10`。作成日時、予約 ID の降順で返す。件数は既定10、1〜20件。次のページがある場合は `nextBefore` を次の要求の `before` に指定する。同じ作成日時の予約も ID で区別する。所有者や施設の違うカーソル、決済が始まったカーソルなど、表示対象外の ID は404になる。この場合は先頭から読み直す。
+- 詳細は `GET /facilities/{facilityID}/reservations/{reservationID}?scope=before_checkout`。対象外の予約は404。予約と明細を返す。商品名、期間、並び順、課金数量、単価は作成時の値を使い、単価と数量から明細合計を計算する。金額はすべて最小単位の十進文字列。保存時の行数・並び順や合計に矛盾がある場合、部分的な明細を返さない。
+
+表示範囲は決済試行が一度もない、本人の仮押さえに対応する予約に限る。決済状態は `not_started`。予約状態は `pending_payment`、`cancelled`、`expired`。仮押さえ期限に達した支払い待ちは在庫解放処理の前でも `expired` と表示する。読み取りで在庫や予約は更新しない。状態は取得した時点の情報なので、取消や決済開始時には本人と最新状態を再検証する。決済後の予約、返金・変更可能操作の表示は [#28](https://github.com/sauna-studio/sauna-api/issues/28) に残す。
+
+対象試験は新規の使い捨て PostgreSQL 18 に対し `python3 scripts/local_integration_db.py --filter 'ReservationReadHTTPTests|CheckoutHTTPTests'` で実行する。

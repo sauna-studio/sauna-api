@@ -1374,6 +1374,38 @@ paths:
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /facilities/{facilityID}/reservations:
+    get:
+      operationId: listCustomerReservations
+      tags: [Reservations]
+      summary: List the customer's reservations in one facility
+      description: >-
+        Only reservations with an owned hold, payment not started and no checkout
+        attempt are in scope. A deadline that has passed is displayed as expired
+        even before the release worker runs. Reading does not release inventory.
+        Newest first by creation time and ID. Use nextBefore for the following page.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: scope, in: query, required: true, schema: {type: string, enum: [before_checkout]}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 20, default: 10}}
+      - name: before
+        in: query
+        description: Last ID on the previous page. A missing or no longer eligible anchor returns 404.
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: The requested snapshot for this customer.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReservationPage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
     post:
       operationId: createReservation
       tags: [Reservations]
@@ -1409,6 +1441,35 @@ paths:
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/reservations/{reservationID}:
+    get:
+      operationId: getCustomerReservation
+      tags: [Reservations]
+      summary: Read an owned reservation and its saved line items
+      description: >-
+        Only reservations with an owned hold, payment not started and no checkout
+        attempt are in scope. A deadline that has passed is displayed as expired
+        even before the release worker runs. Reading does not release inventory.
+        Saved names, periods, quantities and prices in the original order.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: scope, in: query, required: true, schema: {type: string, enum: [before_checkout]}}
+      - {name: reservationID, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: The requested snapshot for this customer.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReservationDetail'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
@@ -1552,6 +1613,53 @@ components:
           type: string
           pattern: '^https://checkout\.stripe\.com/\S+(?![\s\S])'
         expiresAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+    ReservationPage:
+      type: object
+      additionalProperties: false
+      required: [reservations]
+      properties:
+        reservations:
+          type: array
+          maxItems: 20
+          items: {$ref: '#/components/schemas/ReservationSummary'}
+        nextBefore: {type: string, format: uuid}
+    ReservationSummary:
+      type: object
+      additionalProperties: false
+      required: [reservationID, facilityID, holdID, status, paymentStatus, createdAt, expiresAt, currency, totalMinor]
+      properties:
+        reservationID: {type: string, format: uuid}
+        facilityID: {type: string, format: uuid}
+        holdID: {type: string, format: uuid}
+        status: {type: string, enum: [pending_payment, cancelled, expired]}
+        paymentStatus: {type: string, enum: [not_started]}
+        createdAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+        expiresAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        totalMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+    ReservationDetail:
+      type: object
+      additionalProperties: false
+      required: [reservation, items]
+      properties:
+        reservation: {$ref: '#/components/schemas/ReservationSummary'}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {$ref: '#/components/schemas/ReservationLine'}
+    ReservationLine:
+      type: object
+      additionalProperties: false
+      required: [productID, productName, startsAt, endsAt, quantity, unitPriceMinor, totalMinor]
+      properties:
+        productID: {type: string, format: uuid}
+        productName: {type: string, minLength: 1, maxLength: 200}
+        startsAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+        endsAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+        quantity: {type: integer, minimum: 1, maximum: 2147483647, description: Billing units saved at reservation creation.}
+        unitPriceMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        totalMinor: {$ref: '#/components/schemas/CartAmountMinor'}
     ReservationRequest:
       type: object
       additionalProperties: false

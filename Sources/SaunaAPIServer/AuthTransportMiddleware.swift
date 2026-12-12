@@ -101,7 +101,8 @@ struct AuthTransportMiddleware: ServerMiddleware {
       let createsHold = operationID == "createInventoryHold"
       let changesHold = createsHold || operationID == "createReservation"
         || operationID == "cancelInventoryHold" || operationID == "createCheckoutSession"
-      let customerCart = changesHold || operationID == "createCartQuote" || operationID == "getCartQuote"
+      let readsReservation = operationID == "listCustomerReservations" || operationID == "getCustomerReservation"
+      let customerCart = changesHold || readsReservation || operationID == "createCartQuote" || operationID == "getCartQuote"
       if customerCart || operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
       }
@@ -169,7 +170,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
           as AuthHTTPFailure
         { throw failure } catch { throw AuthHTTPFailure(status: .serviceUnavailable) }
         if !bytes.isEmpty {
-          guard operationID != "getCartQuote", operationID != "cancelInventoryHold" else {
+          guard !readsReservation, operationID != "getCartQuote", operationID != "cancelInventoryHold" else {
             throw AuthHTTPFailure(status: .badRequest)
           }
           guard
@@ -273,6 +274,8 @@ func authHTTPError(_ error: any Error) -> any Error {
 private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) throws {
     let allowed: Set<String>
     switch operationID {
+    case "listCustomerReservations": allowed = ["scope", "limit", "before"]
+    case "getCustomerReservation": allowed = ["scope"]
     case "getPublishedProducts": allowed = ["kind", "limit"]
     case "getProductAvailability": allowed = ["startsAt", "endsAt", "people"]
     case "staffListOfferings": allowed = ["kind", "limit", "publication"]
@@ -286,6 +289,9 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
     for item in components.queryItems ?? [] {
         guard allowed.contains(item.name), names.insert(item.name).inserted,
               let value = item.value, !value.isEmpty else { throw AuthHTTPFailure(status: .badRequest) }
+    }
+    if allowed.contains("scope"), components.queryItems?.first(where: { $0.name == "scope" })?.value != "before_checkout" {
+        throw AuthHTTPFailure(status: .badRequest)
     }
     if operationID == "getProductAvailability", !names.isSuperset(of: ["startsAt", "endsAt"]) {
         throw AuthHTTPFailure(status: .badRequest)

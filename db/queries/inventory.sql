@@ -470,3 +470,52 @@ WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id)
   AND EXISTS (SELECT 1 FROM public.checkout_attempts AS a WHERE a.facility_id=r.facility_id
               AND a.reservation_id=r.id AND a.user_id=r.user_id AND a.state IN ('expired','refunded'))
 RETURNING id;
+
+-- name: LockReservationReader :one
+-- Check elapsed time again after reading the page. A revoke must not commit
+-- between the last session check and completion of this short read transaction.
+SELECT s.created_at,s.expires_at
+FROM public.auth_sessions AS s
+JOIN public.passkey_credentials AS c ON c.id=s.credential_id AND c.user_id=s.user_id
+WHERE s.token_hash=sqlc.arg(token_hash) AND s.user_id=sqlc.arg(user_id) AND s.origin=sqlc.arg(origin)
+  AND s.revoked_at IS NULL AND c.revoked_at IS NULL
+FOR SHARE OF s,c;
+
+-- name: CustomerReservations :many
+-- Return the anchor too, so an inaccessible cursor differs from an empty last page.
+-- Keep the comparison in PostgreSQL to preserve microseconds and break ties by ID.
+WITH visible AS NOT MATERIALIZED (
+    SELECT r.id,r.created_at,r.status,r.currency,r.total_minor,h.id AS hold_id,h.expires_at
+    FROM public.reservations AS r
+    JOIN public.reservation_holds AS l ON l.facility_id=r.facility_id AND l.reservation_id=r.id AND l.user_id=r.user_id
+    JOIN public.inventory_holds AS h ON h.facility_id=l.facility_id AND h.id=l.hold_id AND h.user_id=l.user_id
+    WHERE r.facility_id=sqlc.arg(facility_id) AND r.user_id=sqlc.arg(user_id)
+      AND r.status IN ('pending_payment','cancelled','expired') AND h.state=r.status
+      AND l.payment_status='not_started'
+      AND NOT EXISTS (SELECT 1 FROM public.checkout_attempts AS a
+                      WHERE a.facility_id=r.facility_id AND a.reservation_id=r.id)
+)
+SELECT v.id,v.created_at,v.status,v.currency,v.total_minor,v.hold_id,v.expires_at
+FROM visible AS v
+WHERE (sqlc.narg(reservation_id)::uuid IS NULL OR v.id=sqlc.narg(reservation_id))
+  AND (sqlc.narg(anchor_id)::uuid IS NULL OR (v.created_at,v.id) <=
+       (SELECT a.created_at,a.id FROM visible AS a WHERE a.id=sqlc.narg(anchor_id)))
+ORDER BY v.created_at DESC,v.id DESC
+LIMIT sqlc.arg(page_size)::integer;
+
+-- name: CustomerReservationItems :many
+-- A missing final position can leave a valid total when the last item was free.
+SELECT p.position,i.product_id,i.product_name_snapshot,i.quantity,i.unit_price_minor,i.starts_at,i.ends_at,
+       (SELECT count(*) FROM public.reservation_items AS saved
+        WHERE saved.facility_id=l.facility_id AND saved.reservation_id=l.reservation_id)::bigint AS saved_count,
+       (SELECT count(*) FROM public.cart_quote_items AS quoted
+        WHERE quoted.facility_id=h.facility_id AND quoted.quote_id=h.quote_id)::bigint AS quoted_count
+FROM public.reservation_holds AS l
+JOIN public.inventory_holds AS h ON h.facility_id=l.facility_id AND h.id=l.hold_id AND h.user_id=l.user_id
+JOIN public.reservation_item_positions AS p ON p.facility_id=l.facility_id AND p.reservation_id=l.reservation_id
+JOIN public.reservation_items AS i ON i.facility_id=p.facility_id AND i.reservation_id=p.reservation_id AND i.id=p.item_id
+WHERE l.facility_id=sqlc.arg(facility_id) AND l.user_id=sqlc.arg(user_id) AND l.reservation_id=sqlc.arg(reservation_id)
+  AND l.payment_status='not_started' AND l.reservation_status IN ('pending_payment','cancelled','expired')
+  AND NOT EXISTS (SELECT 1 FROM public.checkout_attempts AS a
+                  WHERE a.facility_id=l.facility_id AND a.reservation_id=l.reservation_id)
+ORDER BY p.position;
