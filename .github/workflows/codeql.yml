@@ -9,6 +9,7 @@ permissions:
   contents: read
 jobs:
   python:
+    # The main branch ruleset requires this exact check name.
     name: Analyze Python tooling
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -21,8 +22,9 @@ jobs:
           persist-credentials: false
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
-          languages: python
-          build-mode: none
+          languages: python, actions
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
+          # Keep the existing analysis identity so PRs can compare with main.
           category: /language:python
+          upload-database: false
