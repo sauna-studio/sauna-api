@@ -1,0 +1,67 @@
+import Foundation
+import HTTPTypes
+import SaunaAPIDatabase
+import SaunaAPIIdentity
+public import SaunaAPIContract
+
+extension ServiceAPI {
+    private func customerCartService() throws -> (FacilityService, AuthRequestContext) {
+        guard let context = AuthRequestContext.current, context.relyingParty == .customer else {
+            throw AuthHTTPFailure(status: .forbidden)
+        }
+        guard let client = authenticationClient else { throw AuthenticationError.unavailable }
+        return (.init(client: client, token: try context.token(), relyingParty: context.relyingParty), context)
+    }
+
+    public func createCartQuote(_ input: Operations.CreateCartQuote.Input) async throws -> Operations.CreateCartQuote.Output {
+        do {
+            let (service, context) = try customerCartService()
+            guard let csrf = context.csrfToken else { throw AuthenticationError.rejected }
+            let body: Components.Schemas.CartQuoteRequest
+            switch input.body { case .json(let value): body = value }
+            guard (1...Int(Int32.max)).contains(body.people), (1...16).contains(body.items.count) else {
+                throw FacilityStoreError.invalidInput
+            }
+            let items = try body.items.map { item in
+                let start = try availabilityMinute(item.startsAt)
+                let end = try availabilityMinute(item.endsAt)
+                guard (0...Int(Int32.max)).contains(item.tents), start < end,
+                      end.timeIntervalSince(start) <= 366 * 86_400 else { throw FacilityStoreError.invalidInput }
+                return try CartItemRequest(productID: facilityID(item.productID),
+                                           interval: InventoryInterval(startsAt: start, endsAt: end), tents: item.tents)
+            }
+            guard let lifetime = cartQuoteLifetimeSeconds, (1...86_400).contains(lifetime) else {
+                throw FacilityStoreError.unavailable
+            }
+            let quote = try await service.createCartQuote(facilityID: facilityID(input.path.facilityID),
+                people: body.people, items: items, lifetimeSeconds: lifetime, csrfToken: csrf)
+            return .ok(.init(body: .json(try cartQuoteResponse(quote))))
+        } catch { throw facilityHTTPError(error) }
+    }
+
+    public func getCartQuote(_ input: Operations.GetCartQuote.Input) async throws -> Operations.GetCartQuote.Output {
+        do {
+            let (service, _) = try customerCartService()
+            let quote = try await service.cartQuote(facilityID: facilityID(input.path.facilityID),
+                                                    quoteID: facilityID(input.path.quoteID))
+            return .ok(.init(body: .json(try cartQuoteResponse(quote))))
+        } catch { throw facilityHTTPError(error) }
+    }
+
+    private func cartQuoteResponse(_ quote: CartQuote) throws -> Components.Schemas.CartQuoteResponse {
+        let format = Date.ISO8601FormatStyle()
+        let items = try quote.items.map { line -> Components.Schemas.CartQuoteItem in
+            guard let kind = Components.Schemas.ProductKind(rawValue: line.kind.rawValue) else {
+                throw FacilityStoreError.unavailable
+            }
+            return .init(productID: line.productID.uuidString, kind: kind,
+                         startsAt: format.format(line.request.interval.startsAt),
+                         endsAt: format.format(line.request.interval.endsAt), tents: line.request.tents,
+                         unitPriceMinor: String(line.unitPriceMinor), units: String(line.units),
+                         totalMinor: String(line.totalMinor))
+        }
+        return .init(facilityID: quote.facilityID.uuidString, quoteID: quote.quoteID.uuidString, people: quote.people,
+                     issuedAt: format.format(quote.issuedAt), expiresAt: format.format(quote.expiresAt),
+                     currency: quote.currency, totalMinor: String(quote.totalMinor), guaranteed: false, items: items)
+    }
+}

@@ -12,7 +12,7 @@ package struct ProductAvailability: Sendable {
         }
         unit = kind == .sharedSauna ? "seats" : "resources"
         guard first.sampledAt < interval.startsAt, !first.facilityClosed, first.ruleKind == first.kind,
-              try Self.isOpen(rows, first: first, kind: kind, interval: interval) else {
+              try Self.sales(rows, kind: kind)?.isOpen(interval) == true else {
             remaining = 0
             status = "closed"
             return
@@ -26,9 +26,26 @@ package struct ProductAvailability: Sendable {
         }
     }
 
-    private static func isOpen(_ rows: [CatalogQueries.ProductAvailabilityRow],
-                               first: CatalogQueries.ProductAvailabilityRow, kind: ProductKind,
-                               interval: InventoryInterval) throws -> Bool {
+    struct Sales {
+        let rule: BookingSchedule.Rule
+        let hours: [InventoryInterval]
+        let conditions: ProductConditions
+
+        func isOpen(_ interval: InventoryInterval) throws -> Bool {
+            let calendar = try SalesCalendar(rule: rule, hours: hours)
+            do {
+                _ = try calendar.periods(for: interval, conditions: conditions)
+                return true
+            } catch FacilityStoreError.notAvailable {
+                return false
+            } catch FacilityStoreError.invalidInput {
+                return false
+            }
+        }
+    }
+
+    static func sales(_ rows: [CatalogQueries.ProductAvailabilityRow], kind: ProductKind) throws -> Sales? {
+        guard let first = rows.first, first.ruleKind == kind.rawValue else { return nil }
         let rule: BookingSchedule.Rule
         switch kind {
         case .privateSauna, .sharedSauna:
@@ -44,20 +61,12 @@ package struct ProductAvailability: Sendable {
         }
         var hours: [InventoryInterval] = []
         for row in rows {
-            guard let open = row.opensAt, let close = row.closesAt else { return false }
+            guard let open = row.opensAt, let close = row.closesAt else { return nil }
             hours.append(try InventoryInterval(startsAt: open, endsAt: close))
         }
-        let calendar = try SalesCalendar(rule: rule, hours: hours)
         let conditions = try ProductConditions(kind: kind, capacity: first.capacity,
             minimumDurationMinutes: first.minimumDurationMinutes, maximumDurationMinutes: first.maximumDurationMinutes,
             minimumNights: first.minimumNights, maximumNights: first.maximumNights)
-        do {
-            _ = try calendar.periods(for: interval, conditions: conditions)
-            return true
-        } catch FacilityStoreError.notAvailable {
-            return false
-        } catch FacilityStoreError.invalidInput {
-            return false
-        }
+        return Sales(rule: rule, hours: hours, conditions: conditions)
     }
 }

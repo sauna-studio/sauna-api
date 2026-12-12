@@ -80,18 +80,26 @@ private struct UniqueJSONProperties {
     }
 }
 
-package enum AuthenticationTransportBody { case empty, finish, revocationOptions, facilityRename, productOffering }
+package enum AuthenticationTransportBody { case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote }
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
     try rejectDuplicateJSONProperties(data, maximumBytes: 131_072)
+    guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        throw PasskeyVerificationError.invalidInput
+    }
     let allowed: Set<String>
     switch shape {
+    case .cartQuote:
+        // Codable ignores extra keys. Reject client-supplied pricing even inside an individual line.
+        let fields: Set<String> = ["productID", "startsAt", "endsAt", "tents"]
+        guard let items = object["items"] as? [[String: Any]], (1...16).contains(items.count),
+              items.allSatisfy({ Set($0.keys) == fields }) else { throw PasskeyVerificationError.invalidInput }
+        allowed = ["people", "items"]
     case .productOffering: allowed = ["kind", "capacity", "minimumDurationMinutes", "maximumDurationMinutes", "minimumNights", "maximumNights", "published"]
     case .facilityRename: allowed = ["name"]
     case .empty: allowed = []
     case .finish: allowed = ["challengeID", "credentialJSON"]
     case .revocationOptions: allowed = ["credentialID"]
     }
-    guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-          Set(object.keys).isSubset(of: allowed) else { throw PasskeyVerificationError.invalidInput }
+    guard Set(object.keys).isSubset(of: allowed) else { throw PasskeyVerificationError.invalidInput }
 }

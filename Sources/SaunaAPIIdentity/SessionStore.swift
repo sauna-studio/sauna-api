@@ -128,14 +128,14 @@ public struct SessionStore: Sendable {
     try await authenticationDeadline { try await resolveOperation(token: token) }
   }
   package func withSessionTransaction<Value: Sendable>(
-    token: AuthSessionToken,
+    token: AuthSessionToken, consistentSnapshot: Bool = false,
     operation: @escaping @concurrent @Sendable (PostgresConnection, AuthenticatedSession) async throws -> Value
   ) async throws -> Value {
     // Autocommit can persist a blocked UPDATE after the client closes its lease.
     // Keep the operation inside BEGIN/COMMIT so deadline cancellation rolls back
     // before a later row-lock release can make it durable (Issue #59).
     try await authenticationDeadline {
-      try await authenticationTransaction(client) { connection in
+      try await authenticationTransaction(client, consistentSnapshot: consistentSnapshot) { connection in
         let session: AuthenticatedSession
         do { session = try await resolve(token: token, on: connection) }
         catch { throw authError(error) }

@@ -96,7 +96,7 @@ FROM publication AS p JOIN offering AS o ON o.facility_id=p.facility_id AND o.pr
 
 -- name: ProductAvailability :many
 WITH eligible AS (
-    SELECT p.facility_id,p.id,p.kind,o.capacity,o.minimum_duration_minutes,
+    SELECT p.facility_id,p.id,p.kind,p.currency,p.unit_price_minor,o.capacity,o.minimum_duration_minutes,
            o.maximum_duration_minutes,o.minimum_nights,o.maximum_nights
     FROM public.products AS p
     JOIN public.facilities AS f ON f.id=p.facility_id
@@ -124,16 +124,16 @@ WITH eligible AS (
       AND tstzrange(c.starts_at,c.ends_at,'[)') && tstzrange(sqlc.arg(starts_at),sqlc.arg(ends_at),'[)')
       AND NOT EXISTS (
           SELECT 1 FROM public.inventory_hold_expirations AS h
-          WHERE h.facility_id=c.facility_id AND h.claim_id=c.id AND h.expires_at<=statement_timestamp()
+          WHERE h.facility_id=c.facility_id AND h.claim_id=c.id AND h.expires_at<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
       )
     WHERE r.enabled AND NOT EXISTS (
         SELECT 1 FROM blocks AS b WHERE b.facility_id=r.facility_id AND b.resource_id=r.id
     )
     GROUP BY r.facility_id,r.id,r.capacity,p.kind
 )
-SELECT p.kind,p.capacity,p.minimum_duration_minutes,p.maximum_duration_minutes,p.minimum_nights,p.maximum_nights,
+SELECT p.kind,p.currency,p.unit_price_minor,p.capacity,p.minimum_duration_minutes,p.maximum_duration_minutes,p.minimum_nights,p.maximum_nights,
        s.kind AS rule_kind,s.slot_minutes,s.check_in_minute,s.check_out_minute,
-       d.opens_at,d.closes_at,statement_timestamp()::timestamptz AS sampled_at,
+       d.opens_at,d.closes_at,COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())::timestamptz AS sampled_at,
        EXISTS(SELECT 1 FROM blocks WHERE resource_id IS NULL) AS facility_closed,
        COALESCE((SELECT sum(free_units) FROM free_by_resource),0)::bigint AS remaining
 FROM eligible AS p
@@ -142,3 +142,44 @@ LEFT JOIN public.product_sales_rules AS s
 LEFT JOIN public.product_openings AS d
   ON d.facility_id=s.facility_id AND d.product_id=s.product_id
   AND d.opens_at<=sqlc.arg(ends_at) AND d.closes_at>sqlc.arg(starts_at);
+
+-- name: CartClock :one
+SELECT statement_timestamp()::timestamptz AS sampled_at;
+
+-- name: InsertCartQuote :exec
+INSERT INTO public.cart_quotes(facility_id,id,user_id,currency,total_minor,issued_at,expires_at)
+VALUES (sqlc.arg(facility_id),sqlc.arg(id),sqlc.arg(user_id),sqlc.arg(currency),
+        sqlc.arg(total_minor),sqlc.arg(issued_at),sqlc.arg(expires_at));
+
+-- name: InsertCartItem :exec
+INSERT INTO public.cart_quote_items(facility_id,quote_id,position,product_id,kind,starts_at,ends_at,
+                                     people,tents,unit_price_minor,units,total_minor)
+VALUES (sqlc.arg(facility_id),sqlc.arg(quote_id),sqlc.arg(item_position),sqlc.arg(product_id),sqlc.arg(kind),
+        sqlc.arg(starts_at),sqlc.arg(ends_at),sqlc.arg(people),sqlc.arg(tents),sqlc.arg(unit_price_minor),
+        sqlc.arg(units),sqlc.arg(total_minor));
+
+-- name: OwnedCartItems :many
+SELECT q.currency,q.total_minor AS quote_total,q.issued_at,q.expires_at,
+       i.position AS item_position,i.product_id,i.kind,i.starts_at,i.ends_at,i.people,i.tents,
+       i.unit_price_minor,i.units,i.total_minor
+FROM public.cart_quotes AS q
+JOIN public.cart_quote_items AS i ON i.facility_id=q.facility_id AND i.quote_id=q.id
+WHERE q.facility_id=sqlc.arg(facility_id) AND q.id=sqlc.arg(quote_id) AND q.user_id=sqlc.arg(user_id)
+  AND q.issued_at<=clock_timestamp() AND q.expires_at>clock_timestamp()
+ORDER BY i.position;
+
+-- name: LiveCartOwner :one
+-- A blocked lock may outlast either deadline. Do not sample the clock before acquiring both locks.
+WITH locked AS MATERIALIZED (
+    SELECT q.id,q.issued_at,q.expires_at AS quote_expiry,s.created_at,s.expires_at AS session_expiry
+    FROM public.cart_quotes AS q
+    JOIN public.auth_sessions AS s ON s.user_id=q.user_id
+    JOIN public.passkey_credentials AS c ON c.id=s.credential_id AND c.user_id=s.user_id
+    WHERE q.facility_id=sqlc.arg(facility_id) AND q.id=sqlc.arg(quote_id) AND q.user_id=sqlc.arg(user_id)
+      AND s.token_hash=sqlc.arg(token_hash) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND c.revoked_at IS NULL
+    FOR SHARE OF s,c
+)
+SELECT id FROM locked
+WHERE created_at<=clock_timestamp() AND session_expiry>clock_timestamp()
+  AND issued_at<=clock_timestamp() AND quote_expiry>clock_timestamp();

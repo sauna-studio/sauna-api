@@ -58,3 +58,32 @@ public struct FacilityService: Sendable {
         }
     }
 }
+
+extension FacilityService {
+    package func createCartQuote(facilityID: UUID, people: Int, items: [CartItemRequest],
+                                 lifetimeSeconds: Int, csrfToken: String) async throws -> CartQuote {
+        try token.verifyCSRF(csrfToken)
+        return try await withCustomerCart(facilityID: facilityID) {
+            try await $0.create(people: people, items: items, lifetimeSeconds: lifetimeSeconds)
+        }
+    }
+
+    package func cartQuote(facilityID: UUID, quoteID: UUID) async throws -> CartQuote {
+        try await withCustomerCart(facilityID: facilityID) { try await $0.revalidate(quoteID: quoteID) }
+    }
+
+    private func withCustomerCart(facilityID: UUID,
+        operation: @escaping @concurrent @Sendable (CartQuoteStore) async throws -> CartQuote) async throws -> CartQuote {
+        guard relyingParty == .customer else { throw AuthenticationError.rejected }
+        do {
+            return try await SessionStore(client: client, relyingParty: relyingParty)
+                .withSessionTransaction(token: token, consistentSnapshot: true) { connection, session in
+                    let store = CartQuoteStore(connection: connection, facilityID: facilityID,
+                                               subject: session.subject, token: token)
+                    let quote = try await operation(store)
+                    try await store.requireLiveOwner(quoteID: quote.quoteID)
+                    return quote
+                }
+        } catch { throw catalogError(error) }
+    }
+}

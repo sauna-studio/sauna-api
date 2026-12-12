@@ -34,7 +34,7 @@ struct ProductCatalogStore: Sendable {
 
     func availability(facilityID: UUID, productID: UUID, interval: InventoryInterval,
                       people: Int) async throws -> ProductAvailability {
-        let rows = try await query(CatalogQueries.productAvailability(endsAt: interval.endsAt,
+        let rows = try await query(CatalogQueries.productAvailability(asOf: nil, endsAt: interval.endsAt,
             startsAt: interval.startsAt, facilityID: facilityID, productID: productID))
         let snapshot = try await rows.collect().map(CatalogQueries.ProductAvailabilityRow.init(row:))
         return try ProductAvailability(rows: snapshot, interval: interval, people: people)

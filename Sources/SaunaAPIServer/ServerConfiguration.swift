@@ -14,6 +14,12 @@ public struct ServerConfiguration: Sendable, Equatable {
     public let port: Int
     public let bindHost: String
 
+    package static func parseCartQuoteLifetime(_ value: String?) -> Int? {
+        guard let value, !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),
+              let seconds = Int(value), (1...86_400).contains(seconds) else { return nil }
+        return seconds
+    }
+
     public init(port: String? = nil, bindHost: String? = nil) throws {
         if let port {
             guard !port.isEmpty,
