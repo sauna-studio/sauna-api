@@ -19,6 +19,7 @@ private actor CheckoutStub: CheckoutGateway {
     nonisolated var url: String { "https://checkout.stripe.com/c/pay/" + sessionID }
     private(set) var orders: [CheckoutOrder] = []
     private(set) var refundKeys: [UUID] = []
+    private(set) var refundSearchKeys: [UUID] = []
     var createCount: Int { orders.count }
     var refundCount: Int { refundKeys.count }
     private(set) var recoveries = 0
@@ -33,6 +34,7 @@ private actor CheckoutStub: CheckoutGateway {
     private var refundState: CheckoutRefund.State = .succeeded
     private var canRecover = false
     private var onCreate: (@Sendable () async throws -> Void)?
+    private var onRefundLookup: (@Sendable () async throws -> Void)?
 
     init(_ fault: Fault? = nil, currency: String = "JPY") {
         self.fault = fault
@@ -40,6 +42,7 @@ private actor CheckoutStub: CheckoutGateway {
     }
 
     func whenCreating(_ action: @escaping @Sendable () async throws -> Void) { onCreate = action }
+    func whenLookingUpRefund(_ action: @escaping @Sendable () async throws -> Void) { onRefundLookup = action }
     func allowRecovery() { canRecover = true }
     func setSession(_ value: CheckoutSnapshot.State) { state = value }
     func onExpiry(_ result: CheckoutSnapshot.State, thenThrow: Bool = false) {
@@ -104,6 +107,7 @@ private actor CheckoutStub: CheckoutGateway {
     }
 
     func findRefund(key: UUID) async throws -> CheckoutRefund? {
+        refundSearchKeys.append(key)
         guard canRecover, refundKeys.contains(key) else { return nil }
         return refundResult
     }
@@ -111,7 +115,13 @@ private actor CheckoutStub: CheckoutGateway {
     func retrieveRefund(refundID: String) async throws -> CheckoutRefund {
         guard refundID == self.refundID else { throw Failure.unexpectedRequest }
         refundLookups += 1
-        return refundResult
+        // Capture the earlier reply before a second reconciliation can finish.
+        let response = refundResult
+        if let action = onRefundLookup {
+            onRefundLookup = nil
+            try await action()
+        }
+        return response
     }
 
     private var refundResult: CheckoutRefund {
@@ -171,12 +181,13 @@ private extension CartFixture {
             """)
         let orders = await gateway.orders
         let refunds = await gateway.refundKeys
+        let searches = await gateway.refundSearchKeys
         var matched = false
         for try await (createKey, refundKey) in rows.decode((UUID, UUID).self) {
             let expected = try CheckoutOrder(facilityID: facility, reservationID: booking.reservationID,
                 currency: booking.currency, totalMinor: 3200, expiresAt: booking.deadline, createKey: createKey)
             matched = createKey != refundKey && !orders.isEmpty && orders.allSatisfy { $0 == expected }
-                && refunds.allSatisfy { $0 == refundKey }
+                && refunds.allSatisfy { $0 == refundKey } && searches.allSatisfy { $0 == refundKey }
         }
         #expect(matched)
     }
@@ -436,6 +447,35 @@ struct CheckoutHTTPTests {
         }
     }
 
+    @Test func refundRetryStopsAtExactlyTwentyThreeHoursButKeySearchContinues() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let started = deadline.addingTimeInterval(60)
+            let cutoff = started.addingTimeInterval(23 * 3600)
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            await gateway.setRefund(.succeeded, fault: .lostResponse)
+            await #expect(throws: CheckoutStub.Failure.lostResponse) { try await reconcile(started) }
+            #expect(await gateway.refundCount == 1)
+            await #expect(throws: CheckoutStub.Failure.lostResponse) {
+                try await reconcile(cutoff.addingTimeInterval(-1))
+            }
+            #expect(await gateway.refundCount == 2)
+            #expect(await gateway.refundSearchKeys.count == 2)
+            for second in 0...1 {
+                try await reconcile(cutoff.addingTimeInterval(TimeInterval(second)))
+                #expect(await gateway.refundSearchKeys.count == 3 + second)
+                #expect(await gateway.refundCount == 2)
+                try await f.checkCheckout(booking, state: "refunding")
+            }
+            await gateway.allowRecovery()
+            try await reconcile(cutoff.addingTimeInterval(2))
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+            try await reconcile(cutoff.addingTimeInterval(3))
+            #expect(await gateway.refundSearchKeys.count == 5)
+            #expect(await gateway.refundCount == 2)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
     @Test func refundRequiresByteExactCurrencyAndPaymentIDBeforeReleasingInventory() async throws {
         for fault in [CheckoutStub.RefundFault.wrongCurrency, .wrongPaymentID] {
             try await withOpenCheckout(currency: "KRW") { f, booking, gateway, deadline, reconcile in
@@ -488,6 +528,30 @@ struct CheckoutHTTPTests {
             #expect(await gateway.refundCount == 1)
             #expect(await gateway.refundLookups == 1)
             try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func latePendingReplyCannotOverwriteACompletedRefundLookup() async throws {
+        for result in [CheckoutRefund.State.succeeded, .failed] {
+            try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+                await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+                await gateway.setRefund(.pending)
+                try await reconcile(deadline)
+                try await f.checkCheckout(booking, state: "refund_pending")
+                let released = result == .succeeded
+                let state = released ? "refunded" : "refund_failed"
+                await gateway.whenLookingUpRefund {
+                    await gateway.setRefund(result)
+                    try await reconcile(deadline.addingTimeInterval(2))
+                    try await f.checkCheckout(booking, state: state, released: released)
+                }
+                try await reconcile(deadline.addingTimeInterval(1))
+                try await f.checkCheckout(booking, state: state, released: released)
+                try await reconcile(deadline.addingTimeInterval(3))
+                #expect(await gateway.refundLookups == 2)
+                #expect(await gateway.refundCount == 1)
+                try await f.checkCheckout(booking, state: state, released: released)
+            }
         }
     }
 
