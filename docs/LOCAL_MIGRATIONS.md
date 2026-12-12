@@ -8,6 +8,21 @@
 
 対象: [Issue8 / B04](https://github.com/sauna-studio/sauna-api/issues/8)と[Issue9 / B05](https://github.com/sauna-studio/sauna-api/issues/9)のDB部分。Issue6/7のローカルHTTP/接続pool実装に続く作業であり、未push・未mergeの積み重ねである。
 
+## Swift 統合試験で失敗箇所を調べる
+
+[Issue #111](https://github.com/sauna-studio/sauna-api/issues/111) の切り分けには、Apple `container` と承認済みのローカルアプリ用パスワードファイルを使う。各実行で専用ポート 55433 に新しい PostgreSQL 18 の VM を起動する。以下は上から順に実行し、先に観測なしの結果を確認する。
+
+```sh
+.venv/bin/python scripts/local_integration_db.py
+.venv/bin/python scripts/local_integration_db.py --restrict-employment-audit
+.venv/bin/python scripts/local_integration_db.py --observe
+.venv/bin/python scripts/local_integration_db.py --observe --restrict-employment-audit
+```
+
+失敗時は通常の `fixture` と監査権限を制限した `restricted` を区別し、起動、DB 準備、Swift 試験、後片付けなど失敗した段階を標準エラーに出す。ポートの使用中（`EADDRINUSE`）は直前の VM の転送終了を考慮し、再確認の待ち時間に2秒の上限を設ける。使用中のまま、またはそれ以外のエラーなら、認証情報を読む前に既存のプロセスに触れず終了する。自動削除と後片付けが競合した場合は、一覧を再取得して自分の VM が消えたことを確認する。所有情報が不正なら削除しない。
+
+`--observe` は一時 VM 内のソケットから既存の DB 所有者 `sauna_admin`（非スーパーユーザー）で読み取り専用の集計を行う。観測のたびに一時的に接続を1本使い、次の観測まで250ミリ秒待つ。観測回数、前回より DB 時刻が戻った回数と最大の戻り幅（ミリ秒単位で切り上げ）、対象 DB の `sauna_app` 接続数とそのうち未取得のロックがある接続数の各最大値、サーバーの接続上限だけを出力する。短い待ちや観測間の時刻変化を見逃すことがある。最大値は観測時点の値で、全接続枠の使用数や失敗原因を示すものではない。途中で観測に失敗した場合は取得済みの集計を残して実行を失敗にする。調査記録には集計と失敗段階だけを転記し、生ログや識別子を含めない。
+
 ## 現在の隔離検証・CI
 
 通常の検証は新しい使い捨てclusterで行う。ローカルはApple `container`だけを使い、既存のPostgreSQLやcredential fileへ接続しない。
