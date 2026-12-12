@@ -2,7 +2,7 @@
 
 ## 実装範囲と境界
 
-`SaunaAPIIdentity`にPasskey登録、署名・User Verification検証、DB challengeとsession管理を実装している。`VerifiedSubject`は外部moduleから生成・JSON decodeできず、認証サービスだけが検証済み利用者を生成する。公開HTTPはローカル認証・credential管理の13操作のみで、施設の業務HTTP、予約・決済・Workspace認可は未実装である。
+`SaunaAPIIdentity`にPasskey登録、署名・User Verification検証、DB challengeとsession管理を実装している。`VerifiedSubject`は外部moduleから生成・JSON decodeできず、認証サービスだけが検証済み利用者を生成する。この文書はローカル認証とcredential管理を対象とする。施設、予約、決済の対応状況は [README](../README.md) を参照する。
 
 `FacilityStore`はproduct一覧・詳細・名称更新ごとに、要求facility_id、subject user_id、有効membership、許可roleを同じSQLで再検査する。staffは閲覧、manager/ownerは更新できる。権限不足と不存在は同じ固定エラーになる。施設/roleをcontextへキャッシュせず、失効や降格は反映後の次のREAD COMMITTED statementで拒否する。実行中statementと失効処理の厳密な直列化は保証しない。raw SQL app roleは全施設行のDML権限を持つため、任意userIDをtrusted subjectへ変換してはならない。
 
@@ -29,6 +29,14 @@ session tokenは独立した32-byte乱数で、DBにはdigestのみを保存す�
 HTTPはexact Origin、重複cookie、JSON形式、128KiB body上限を検査し、originごとに240要求/分のローカル制限を持つ。responseはno-store、固定エラーで内部情報を返さない。SvelteKitの同一origin BFFを通す構成で、直接cross-origin CORSは公開しない。
 
 DB操作には10秒のoperation deadlineを設け、取消対象のleased connectionを閉じてからpoolへ返す。共有poolのrun taskをrequestごとに取り消さない。timeout・取消後のpool回復は実DB回帰で確認する。`LocalDatabase.withClient`の診断用lifetimeと、常駐HTTP serverのpool lifetimeは分けている。
+
+## 初回登録・ログインのチャレンジを削除する条件
+
+[ADR 0035](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0035-passkey-challenge-retention.md) に従い、チャレンジの利用期限は最大5分のままとし、利用期限から24時間保持する。消費の有無は削除条件に使わない。判定は PostgreSQL のトランザクション開始時刻を基準とする。削除時にも DB 時刻で24時間の経過を確認する。
+
+`PasskeyChallengeRetention.removeBatch()` は古い順に最大32件を選び、同じトランザクションで未完了の初回登録情報、チャレンジの順に削除する。処理中のチャレンジや登録情報は飛ばす。途中で失敗すると両方を元に戻す。返り値は今回削除したチャレンジの件数で、0件でもロック中の行が残り得る。会員、登録済みの鍵、鍵の追加・失効に使う情報、セッションは対象外とする。
+
+通常起動時、認証時、定期処理からは呼び出さない。検証は `.venv/bin/python scripts/local_integration_db.py --filter PasskeyChallengeRetentionTests` で実行する。テストはループバックの専用ポート55433、検証用の DB 名とロール、使い捨て VM に設定した目印を確認する。削除処理も同じトランザクションの先頭でこの目印を検査し、確認できないときは処理を中止する。この目印は誤接続を防ぐためのもので、アクセス権を与えるものではない。
 
 ## 複数Passkeyの管理
 
@@ -68,10 +76,10 @@ SAUNA_LOCAL_AUTH=1 BIND_HOST=127.0.0.1 PORT=8080 PGDATABASE=sauna_atlas_replay \
 
 Webは各repositoryのBun lockfileを使い、`bun run build`後`bun run start`でそれぞれ5173/5174へloopback bindする。`/auth`をlocalhostで開く。`bun run test:auth`は別設定のPlaywright仮想認証器テストで、実API/DBが必要であり、trace/video/screenshot/HAR/storageStateを保存しない。実行結果は[検証記録](LOCAL_VALIDATION.md)を確認する。
 
-DB設定はsauna_local/sauna_atlas_replayだけを許可し、統合testはreplay DBを選ぶ。test中にmigrationのreplay resetを並行実行しない。追加認証testは一時user/challengeを追跡し、session・credential等を依存順に削除する。強制終了で残ったsynthetic行は所有する正確なfixture IDを照合して個別に除去する。利用中のreplay DBをresetして掃除しない。共有.buildを使うbuild/test/identity境界scriptは並行実行しない。
+ローカルDB設定は sauna_local、sauna_atlas_replay と監査試験用 sauna_employment_worker_test を許可する。認証の統合試験は使い捨ての sauna_atlas_replay を選ぶ。test中にmigrationのreplay resetを並行実行しない。追加認証testは一時user/challengeを追跡し、session・credential等を依存順に削除する。強制終了で残ったsynthetic行は所有する正確なfixture IDを照合して個別に除去する。利用中のreplay DBをresetして掃除しない。共有.buildを使うbuild/test/identity境界scriptは並行実行しない。
 
 ## 残る制限
 
-全credential喪失時の本人回復、所有RP/Apple設定を伴う実ネイティブPasskey接続、期限切れ行cleanup、Workspace社員確認、Workspace検証を伴う本番の施設HTTP認可、本番設定、分散rate limitは未実装。staff originで認証できることは社員・施設管理者の認可を意味せず、本番の管理操作は公開していない。ローカルのsynthetic membershipによる施設HTTP境界は[LOCAL_FACILITY_HTTP.md](LOCAL_FACILITY_HTTP.md)を参照する。Issue9/10/15全体の完了とは扱わない。
+全credential喪失時の本人回復、所有RP/Apple設定を伴う実ネイティブPasskey接続、既存DBでの期限切れ行の自動削除、Workspace社員確認、Workspace検証を伴う本番の施設HTTP認可、本番設定、分散rate limitは未実装。staff originで認証できることは社員・施設管理者の認可を意味せず、本番の管理操作は公開していない。ローカルのsynthetic membershipによる施設HTTP境界は[LOCAL_FACILITY_HTTP.md](LOCAL_FACILITY_HTTP.md)を参照する。本番の RP ID と origin の確認は [Issue #10](https://github.com/sauna-studio/sauna-api/issues/10) に残る。
 
 ユーザーはローカル仮想認証器の一時鍵とローカルsession token生成を承認済み。実アカウント・実顧客データは使用しない。TablePro/Safari MCPは接続できておらず、実DBはPostgresNIO/psql/Atlas、build/testはSwift CLI、DBはApple containerを用いる。実Safari/iOS Passkeyは未検証。最終依存でのfull tests、ブラウザー結合、Linux/CI、GitHub Codex最新HEADの成否は別々に記録し、未実行・skip・未着を成功扱いしない。
