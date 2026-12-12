@@ -89,9 +89,10 @@ private extension CartFixture {
 }
 
 extension CartFixture {
-    func hold(_ client: any TestClientProtocol) async throws -> HoldResponse {
-        let quote = try await create(client)
-        return try await decodeHold(send(client, HoldRequest(quote, base.customer)))
+    func hold(_ client: any TestClientProtocol, as customer: SessionGrant? = nil,
+              payload: String? = nil) async throws -> HoldResponse {
+        let quote = try await create(client, as: customer, payload: payload)
+        return try await decodeHold(send(client, HoldRequest(quote, customer ?? base.customer)))
     }
 
     func raceBehindFacilityLock(
@@ -379,8 +380,9 @@ struct InventoryHoldHTTPTests {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated PostgreSQL fixture database"))
-    func expiredStandaloneClaimDoesNotBlockTheOnlySauna() async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated PostgreSQL fixture database"),
+          arguments: [false, true])
+    func expiredStandaloneClaimDoesNotBlockTheOnlySauna(runWorker: Bool) async throws {
         try await withCart(holdLifetime: 180) { f, client in
             try await f.enableExclusiveSauna()
             let orphan = UUID()
@@ -395,15 +397,25 @@ struct InventoryHoldHTTPTests {
                 VALUES (\(f.facility),\(orphan),statement_timestamp())
                 """)
             try await f.checkSeats(client, remaining: 4)
+            func checkReleased() async throws {
+                let rows = try await f.base.pool.query("""
+                    SELECT released_at IS NOT NULL FROM public.inventory_claims
+                    WHERE facility_id=\(f.facility) AND id=\(orphan)
+                    """)
+                var released = [Bool]()
+                for try await value in rows.decode(Bool.self) { released.append(value) }
+                #expect(released == [true])
+            }
+            if runWorker {
+                let worker = InventoryExpiryStore(client: f.base.pool, facilityID: f.facility)
+                #expect(try await worker.expireNext())
+                #expect(try await worker.expireNext() == false)
+                try await checkReleased()
+            }
             let next = try await f.create(client, payload: f.single(f.saunaItem, people: 4))
             _ = try await decodeHold(f.send(client, HoldRequest(next, f.base.customer)))
             try await f.checkSeats(client, remaining: 0)
-            let rows = try await f.base.pool.query("""
-                SELECT released_at IS NOT NULL FROM public.inventory_claims WHERE facility_id=\(f.facility) AND id=\(orphan)
-                """)
-            var released = [Bool]()
-            for try await value in rows.decode(Bool.self) { released.append(value) }
-            #expect(released == [true])
+            try await checkReleased()
         }
     }
 }

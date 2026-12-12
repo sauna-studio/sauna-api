@@ -127,7 +127,10 @@ WITH eligible AS (
           LEFT JOIN public.inventory_hold_claims AS hc ON hc.facility_id=h.facility_id AND hc.claim_id=h.claim_id
           LEFT JOIN public.inventory_holds AS parent ON parent.facility_id=hc.facility_id AND parent.id=hc.hold_id
           WHERE h.facility_id=c.facility_id AND h.claim_id=c.id
-            AND (hc.hold_id IS NULL OR parent.state='held')
+            AND (hc.hold_id IS NULL OR (parent.state='held' AND NOT EXISTS (
+                SELECT 1 FROM public.reservation_holds AS link
+                WHERE link.facility_id=parent.facility_id AND link.hold_id=parent.id
+            )))
             AND COALESCE(parent.expires_at,h.expires_at)<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
       )
     WHERE r.enabled AND NOT EXISTS (
