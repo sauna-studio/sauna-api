@@ -1,4 +1,4 @@
-h1:sTtEcT/m+fSSv6ir8R4wToVDFLWT6w6n7oVjkpRWUKs=
+h1:T3Vv88lCIvRI27HCK3ZmzG0S9fYv6Uqyiq8fZC8QVe8=
 20261031164426_initial_schema.sql h1:kvYqCyuGIeSIYr8Wjr+8TSWn0VwZKj0zd2LmDSGm55I=
 20261031165105_webauthn_challenge_lifecycle.sql h1:WtYCDOsmvFEUnDnzmcYD68Dw9PKXwIrgpV4pRZ8sois=
 20261031172216_passkey_accounts_sessions.sql h1:uOMkwI/MT8Yae4wHCzEX1UUwSsvzTsB1dSDhncA3KQk=
@@ -7,3 +7,4 @@ h1:sTtEcT/m+fSSv6ir8R4wToVDFLWT6w6n7oVjkpRWUKs=
 20261101071359_inventory_ledger.sql h1:lA3yQQ43ML7YTNGYNCnXhZ69s2KTZIPwP9fBw3NMXBs=
 20261113120000_workspace_employment_rechecks.sql h1:aGBhPg6nLedLVIyJPEAJd9S5rodSxib5djTPA+PIkrM=
 20261212135952_availability.sql h1:PauPFnDnfOuFbonMQFKiRsOrrKbd7y5gcQy8nua7FB0=
+20261212141804_cart_quotes.sql h1:AXXosmwQF3ByMA35+hkFBzFsXU0RcCL6zAcK0fE/4co=

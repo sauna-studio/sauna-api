@@ -97,7 +97,8 @@ struct AuthTransportMiddleware: ServerMiddleware {
       return try await publicCatalog(request, body: body, metadata: metadata, operationID: operationID, next: next)
     }
     do {
-      if operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
+      let customerCart = operationID == "createCartQuote" || operationID == "getCartQuote"
+      if customerCart || operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
       }
       let origins = request.headerFields.filter { $0.name == .origin }
@@ -108,6 +109,9 @@ struct AuthTransportMiddleware: ServerMiddleware {
       case "http://localhost:5173": party = .customer
       case "http://localhost:5174": party = .staff
       default: throw AuthHTTPFailure(status: .forbidden)
+      }
+      if customerCart && party != .customer {
+        throw AuthHTTPFailure(status: .forbidden)
       }
       if operationID.hasPrefix("staff"), origin != "http://localhost:5174" {
         throw AuthHTTPFailure(status: .forbidden)
@@ -121,6 +125,9 @@ struct AuthTransportMiddleware: ServerMiddleware {
       let csrfName = HTTPField.Name("X-Sauna-CSRF")!
       guard request.headerFields.filter({ $0.name == csrfName }).count <= 1 else {
         throw AuthHTTPFailure(status: .badRequest)
+      }
+      if operationID == "createCartQuote", request.headerFields[csrfName] == nil {
+        throw AuthHTTPFailure(status: .unauthorized)
       }
       var cookies: [String: String] = [:]
       for header in request.headerFields.filter({ $0.name == .cookie }) {
@@ -151,15 +158,19 @@ struct AuthTransportMiddleware: ServerMiddleware {
           as AuthHTTPFailure
         { throw failure } catch { throw AuthHTTPFailure(status: .serviceUnavailable) }
         if !bytes.isEmpty {
+          guard operationID != "getCartQuote" else { throw AuthHTTPFailure(status: .badRequest) }
           guard
             request.headerFields[.contentType]?.split(separator: ";").first?.lowercased()
               == "application/json"
           else { throw AuthHTTPFailure(status: .badRequest) }
           do {
-            let shape: AuthenticationTransportBody = operationID == "staffSetOffering"
-              ? .productOffering : operationID == "staffRenameProduct"
-              ? .facilityRename : operationID == "beginPasskeyRevocation"
-              ? .revocationOptions : (operationID.hasPrefix("finish") ? .finish : .empty)
+            let shape: AuthenticationTransportBody = switch operationID {
+            case "createCartQuote": .cartQuote
+            case "staffSetOffering": .productOffering
+            case "staffRenameProduct": .facilityRename
+            case "beginPasskeyRevocation": .revocationOptions
+            default: operationID.hasPrefix("finish") ? .finish : .empty
+            }
             try validateAuthenticationTransportJSON(bytes, shape: shape)
           } catch { throw AuthHTTPFailure(status: .badRequest) }
         }

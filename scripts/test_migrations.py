@@ -108,6 +108,12 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertIn(f'GRANT SELECT ON {restricted} TO sauna_app;', sql)
         for name in migrations.AVAILABILITY_TABLES:
             self.assertNotIn('public.' + name, crud_grant)
+        self.assertEqual(migrations.QUOTE_TABLES, ('cart_quotes', 'cart_quote_items'))
+        quotes = ', '.join('public.' + name for name in migrations.QUOTE_TABLES)
+        self.assertIn(f'REVOKE ALL ON {quotes} FROM PUBLIC, sauna_app;', sql)
+        self.assertIn(f'GRANT SELECT, INSERT ON {quotes} TO sauna_app;', sql)
+        for name in migrations.QUOTE_TABLES:
+            self.assertNotIn('public.' + name, crud_grant)
         self.assertIn(f'REVOKE ALL ON {audit_table} FROM PUBLIC, sauna_app;', sql)
         self.assertIn(f'GRANT INSERT (claim_token, facility_id, user_id) ON {audit_table} TO sauna_app;', sql)
         self.assertNotIn('GRANT CREATE', sql)

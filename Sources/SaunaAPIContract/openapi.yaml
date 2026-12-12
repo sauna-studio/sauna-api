@@ -20,6 +20,8 @@ tags:
   description: Loopback local fixture staff authorization; Workspace verification remains separate.
 - name: ProductCatalog
   description: Public published catalog and authenticated local fixture staff conditions.
+- name: Cart
+  description: Customer quotes for one facility, without an inventory hold.
 paths:
   /health:
     get:
@@ -1259,6 +1261,68 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/cart-quotes:
+    post:
+      operationId: createCartQuote
+      tags: [Cart]
+      summary: Price a cart for the signed-in customer
+      description: >-
+        One facility and party size apply to all items. Use the same Tokyo business date,
+        with later visits permitted during an overnight stay. Each interval uses whole
+        UTC minutes, includes its start and excludes its end, and spans at most 366 days.
+        Specify zero tents for a sauna or a positive tent count for a tent product.
+        Prices, units, totals and the lifetime are determined by the server.
+        Unexpected or repeated JSON keys and query parameters are rejected.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CartQuoteRequest'}
+      responses:
+        '200':
+          description: An unexpired quote owned by the customer. Inventory is not held.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CartQuoteResponse'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/cart-quotes/{quoteID}:
+    get:
+      operationId: getCartQuote
+      tags: [Cart]
+      summary: Revalidate the signed-in customer's cart quote
+      description: >-
+        Recheck prices, sales conditions and availability without extending the original expiry.
+        A missing, expired, invalidated or inaccessible quote returns the same 404 response.
+        Query parameters and a request body are not accepted.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: quoteID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      responses:
+        '200':
+          description: An unexpired quote owned by the customer. Inventory is not held.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CartQuoteResponse'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
 components:
   responses:
     LocalFacilityBadRequest:
@@ -1309,6 +1373,69 @@ components:
                 title: Service Unavailable
                 status: 503
   schemas:
+    CartQuoteRequest:
+      type: object
+      additionalProperties: false
+      required: [people, items]
+      properties:
+        people: {type: integer, minimum: 1, maximum: 2147483647}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {$ref: '#/components/schemas/CartQuoteItemRequest'}
+    CartQuoteItemRequest:
+      type: object
+      additionalProperties: false
+      required: [productID, startsAt, endsAt, tents]
+      properties:
+        productID: {type: string, format: uuid}
+        startsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        endsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        tents: {type: integer, minimum: 0, maximum: 2147483647}
+    CartQuoteResponse:
+      type: object
+      additionalProperties: false
+      required: [facilityID, quoteID, people, issuedAt, expiresAt, currency, totalMinor, guaranteed, items]
+      properties:
+        facilityID: {type: string, format: uuid}
+        quoteID: {type: string, format: uuid}
+        people: {type: integer, minimum: 1, maximum: 2147483647}
+        issuedAt: {$ref: '#/components/schemas/CartQuoteTimestamp'}
+        expiresAt: {$ref: '#/components/schemas/CartQuoteTimestamp'}
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        totalMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        guaranteed: {type: boolean, const: false}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {$ref: '#/components/schemas/CartQuoteItem'}
+    CartQuoteItem:
+      type: object
+      additionalProperties: false
+      required: [productID, kind, startsAt, endsAt, tents, unitPriceMinor, units, totalMinor]
+      properties:
+        productID: {type: string, format: uuid}
+        kind: {$ref: '#/components/schemas/ProductKind'}
+        startsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        endsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        tents: {type: integer, minimum: 0, maximum: 2147483647}
+        unitPriceMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        units: {type: string, minLength: 1, maxLength: 19, pattern: '^[1-9][0-9]{0,18}(?![\s\S])'}
+        totalMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+    CartAmountMinor:
+      type: string
+      description: Nonnegative Int64 value in minor currency units, encoded as decimal digits for exact transport.
+      minLength: 1
+      maxLength: 19
+      pattern: '^(0|[1-9][0-9]{0,18})(?![\s\S])'
+    CartQuoteTimestamp:
+      type: string
+      description: UTC whole second. The quote is valid from issuedAt up to but excluding expiresAt.
+      minLength: 20
+      maxLength: 20
+      pattern: '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$'
     ProductKind:
       type: string
       enum: [private_sauna, shared_sauna, day_tent, overnight_tent]

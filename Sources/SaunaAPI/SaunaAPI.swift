@@ -40,8 +40,9 @@ struct SaunaAPICommand {
                         verify: { _ in .ineligible }
                     ))
                 }
+                let lifetime = ServerConfiguration.parseCartQuoteLifetime(environment["SAUNA_CART_QUOTE_LIFETIME_SECONDS"])
                 let app = try makeApplication(
-                    configuration: configuration, api: .init(authenticationClient: client),
+                    configuration: configuration, api: .init(authenticationClient: client, cartQuoteLifetimeSeconds: lifetime),
                     services: services + localServices, traceHTTP: tracing != nil
                 )
                 try await app.runService()

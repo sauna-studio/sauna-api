@@ -201,6 +201,59 @@ CREATE TABLE public.inventory_blocks (
 CREATE INDEX inventory_active_blocks_idx ON public.inventory_blocks(facility_id,resource_id,starts_at)
     WHERE released_at IS NULL;
 
+CREATE TABLE public.cart_quotes (
+    facility_id uuid NOT NULL,
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL,
+    currency text NOT NULL,
+    total_minor bigint NOT NULL,
+    issued_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, id),
+    CONSTRAINT cart_quotes_facility_fk FOREIGN KEY (facility_id) REFERENCES public.facilities (id),
+    CONSTRAINT cart_quotes_user_fk FOREIGN KEY (user_id) REFERENCES public.users (id),
+    CONSTRAINT cart_quotes_currency_valid CHECK (currency ~ '^[A-Z]{3}$'),
+    CONSTRAINT cart_quotes_total_valid CHECK (total_minor >= 0),
+    CONSTRAINT cart_quotes_lifetime_valid CHECK (isfinite(issued_at) AND isfinite(expires_at) AND issued_at < expires_at)
+);
+CREATE INDEX cart_quotes_user_idx ON public.cart_quotes (user_id, facility_id);
+
+-- Snapshots keep the prices at issue time. Current prices are checked on reuse.
+CREATE TABLE public.cart_quote_items (
+    facility_id uuid NOT NULL,
+    quote_id uuid NOT NULL,
+    position integer NOT NULL,
+    product_id uuid NOT NULL,
+    kind text NOT NULL,
+    starts_at timestamptz NOT NULL,
+    ends_at timestamptz NOT NULL,
+    people integer NOT NULL,
+    tents integer NOT NULL,
+    unit_price_minor bigint NOT NULL,
+    units bigint NOT NULL,
+    total_minor bigint NOT NULL,
+    PRIMARY KEY (facility_id, quote_id, position),
+    CONSTRAINT cart_items_quote_fk FOREIGN KEY (facility_id, quote_id) REFERENCES public.cart_quotes (facility_id, id),
+    CONSTRAINT cart_items_product_fk FOREIGN KEY (facility_id, product_id) REFERENCES public.products (facility_id, id),
+    CONSTRAINT cart_items_position_valid CHECK (position BETWEEN 0 AND 15),
+    CONSTRAINT cart_items_period_valid CHECK (
+        isfinite(starts_at) AND isfinite(ends_at) AND starts_at < ends_at
+        AND date_trunc('minute', starts_at, 'UTC') = starts_at
+        AND date_trunc('minute', ends_at, 'UTC') = ends_at
+        AND ends_at - starts_at <= interval '366 days'
+    ),
+    CONSTRAINT cart_items_people_valid CHECK (people > 0),
+    CONSTRAINT cart_items_tents_valid CHECK (
+        (kind IN ('private_sauna', 'shared_sauna') AND tents = 0)
+        OR (kind IN ('day_tent', 'overnight_tent') AND tents > 0)
+    ),
+    CONSTRAINT cart_items_total_valid CHECK (
+        unit_price_minor >= 0 AND units > 0 AND total_minor >= 0
+        AND unit_price_minor::numeric * units = total_minor
+    )
+);
+CREATE INDEX cart_items_product_idx ON public.cart_quote_items (facility_id, product_id);
+
 -- State transitions, price calculation, item totals, inventory holds and payment
 -- confirmation require transaction/application rules in subsequent Issues.
 CREATE TABLE public.reservations (

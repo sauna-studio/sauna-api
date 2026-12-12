@@ -33,7 +33,7 @@ extension ServiceAPI {
             return .ok(.init(body: .json(try catalogProduct(value))))
         } catch { throw facilityHTTPError(error) }
     }
-    private func availabilityMinute(_ raw: String) throws -> Date {
+    func availabilityMinute(_ raw: String) throws -> Date {
         let format = Date.ISO8601FormatStyle()
         // Parsing alone can normalize an invalid calendar day or accept a timestamp prefix.
         guard raw.utf8.count == 20, raw.hasSuffix(":00Z"),

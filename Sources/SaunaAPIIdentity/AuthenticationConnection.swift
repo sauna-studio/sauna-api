@@ -55,11 +55,12 @@ package func authenticationConnection<Value: Sendable>(
 /// to roll back. Do not enqueue ROLLBACK onto that closed channel: the pinned
 /// driver's generic transaction helper does so even for a cancelled operation.
 func authenticationTransaction<Value: Sendable>(
-  _ client: PostgresClient,
+  _ client: PostgresClient, consistentSnapshot: Bool = false,
   operation: @escaping @concurrent @Sendable (PostgresConnection) async throws -> Value
 ) async throws -> Value {
   try await authenticationConnection(client) { connection in
-    _ = try await authQuery(AuthQueries.beginTransaction(), on: connection).collect()
+    let begin = try consistentSnapshot ? AuthQueries.beginSnapshotTransaction() : AuthQueries.beginTransaction()
+    _ = try await authQuery(begin, on: connection).collect()
     do {
       let result = try await operation(connection)
       try Task.checkCancellation()

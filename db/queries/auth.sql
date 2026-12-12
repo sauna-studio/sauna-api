@@ -170,3 +170,6 @@ COMMIT;
 
 -- name: RollbackTransaction :exec
 ROLLBACK;
+
+-- name: BeginSnapshotTransaction :exec
+BEGIN ISOLATION LEVEL REPEATABLE READ;

@@ -9,11 +9,14 @@ public struct ServiceAPI: APIProtocol {
 
     private let isAvailable: Bool
     let authenticationClient: PostgresClient?
+    let cartQuoteLifetimeSeconds: Int?
 
     /// The availability override is dependency injection for tests, not a public route or environment switch.
-    public init(isAvailable: Bool = true, authenticationClient: PostgresClient? = nil) {
+    public init(isAvailable: Bool = true, authenticationClient: PostgresClient? = nil,
+                cartQuoteLifetimeSeconds: Int? = nil) {
         self.isAvailable = isAvailable
         self.authenticationClient = authenticationClient
+        self.cartQuoteLifetimeSeconds = cartQuoteLifetimeSeconds
     }
 
     public func getHealth(_ input: Operations.GetHealth.Input) async throws -> Operations.GetHealth.Output {
