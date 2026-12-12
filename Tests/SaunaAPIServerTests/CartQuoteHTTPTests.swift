@@ -71,6 +71,7 @@ struct CartFixture: Sendable {
     }
 
     func cleanup() async throws {
+        try await execute("DELETE FROM public.checkout_attempts WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.reservation_item_positions WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.reservation_holds WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.reservation_items WHERE facility_id=\(facility)")
@@ -158,14 +159,18 @@ struct CartFixture: Sendable {
     }
 }
 
+// Each fixture owns a separate four-connection pool. Run one fixture
+// per suite at a time, keeping concurrent requests within each race.
 func withCart(lifetime: Int? = 300, holdLifetime: Int? = nil, setup: TestingSetup = .live,
+              checkoutGateway: (any CheckoutGateway)? = nil,
               _ body: @escaping @Sendable (CartFixture, any TestClientProtocol) async throws -> Void) async throws {
     try await withFacilityHTTPFixture { base in
         let fixture = CartFixture(base: base)
         do {
             try await fixture.prepare()
             let app = try makeApplication(configuration: .init(), api: .init(authenticationClient: base.pool,
-                cartQuoteLifetimeSeconds: lifetime, inventoryHoldLifetimeSeconds: holdLifetime))
+                cartQuoteLifetimeSeconds: lifetime, inventoryHoldLifetimeSeconds: holdLifetime,
+                checkoutGateway: checkoutGateway))
             try await app.test(setup) { client in try await body(fixture, client) }
         } catch {
             try await fixture.cleanup()
@@ -216,6 +221,7 @@ func checkFailure(_ response: TestResponse, _ status: HTTPResponse.Status) {
     }
 }
 
+@Suite(.serialized)
 struct CartQuoteHTTPTests {
     @Test func serverUsesTenMinutesUnlessAnExplicitLifetimeIsConfigured() {
         #expect(ServerConfiguration.parseCartQuoteLifetime("1") == 1)

@@ -1,0 +1,172 @@
+import Foundation
+import PostgresNIO
+import SaunaAPIIdentity
+
+// Reconciliation consumes verified snapshots. Delivery time alone cannot
+// distinguish a delayed notification from payment after the hold deadline.
+struct CheckoutCoordinator: Sendable {
+    let client: PostgresClient
+    let gateway: any CheckoutGateway
+
+    func remember(_ response: CheckoutSnapshot) async throws {
+        let target = Target(client: client, facilityID: response.order.facilityID,
+                            reservationID: response.order.reservationID)
+        try await target.transaction { store in
+            guard let latest = try await store.current(), latest.row.state == "creating" || latest.row.state == "open"
+            else { throw InventoryError.conflict }
+            try latest.verify(response)
+            try await store.recordSession(response, for: latest)
+            if case .paid(let paymentID, _) = response.state {
+                try await store.preservePayment(paymentID, snapshot: response, attempt: latest)
+            }
+        }
+    }
+
+    func reconcile(facilityID: UUID, reservationID: UUID, asOf: Date? = nil) async throws {
+        let target = Target(client: client, facilityID: facilityID, reservationID: reservationID)
+        let (current, now) = try await target.transaction { store in
+            let attempt = try await store.current()
+            guard let row = try await store.query(CatalogQueries.cartClock()).first else {
+                throw InventoryError.unavailable
+            }
+            let timestamp = try CatalogQueries.CartClockRow(row: row).sampledAt
+            return (attempt, asOf ?? timestamp)
+        }
+        guard let current else { return }
+        switch current.row.state {
+        case "creating", "open", "payment_unresolved":
+            try await reconcileSession(current, target: target, now: now)
+        case "refunding", "refund_pending":
+            try await reconcileRefund(current, target: target, now: now)
+        default:
+            // Paid orders await the verified confirmation flow. Failed
+            // refunds require staff intervention and must not be resubmitted.
+            return
+        }
+    }
+
+    private func reconcileSession(_ attempt: CheckoutAttempt, target: Target, now: Date) async throws {
+        var snapshot: CheckoutSnapshot
+        if let id = attempt.row.sessionID {
+            snapshot = try await gateway.retrieve(sessionID: id)
+        } else {
+            // Recovery must not create another payable session after expiry.
+            guard let recovered = try await gateway.recover(attempt.order) else { return }
+            snapshot = recovered
+        }
+        try attempt.verify(snapshot)
+        if case .open = snapshot.state, now >= attempt.order.expiresAt, attempt.row.state != "payment_unresolved" {
+            do {
+                try await gateway.expire(sessionID: snapshot.sessionID)
+            } catch {
+                // Expire can fail because a payment won the race. Only the
+                // subsequent provider read can establish the outcome.
+                try Task.checkCancellation()
+            }
+            let final = try await gateway.retrieve(sessionID: snapshot.sessionID)
+            guard final.sessionID == snapshot.sessionID else { throw InventoryError.unavailable }
+            try attempt.verify(final)
+            snapshot = final
+        }
+        let verified = snapshot
+        let refund: CheckoutAttempt? = try await target.transaction { store in
+            guard let latest = try await store.current(),
+                  ["open", "creating", "payment_unresolved"].contains(latest.row.state) else { return nil }
+            try latest.verify(verified)
+            try await store.recordSession(verified, for: latest)
+            switch verified.state {
+            case .open, .unknown:
+                return nil
+            case .expiredUnpaid:
+                guard latest.row.state != "payment_unresolved", now >= latest.order.expiresAt else { return nil }
+                try await store.apply(InventoryQueries.markCheckoutExpired(facilityID: target.facilityID,
+                    reservationID: target.reservationID, createKey: latest.order.createKey, sessionID: verified.sessionID))
+                try await store.release(latest)
+                return nil
+            case .paid(let paymentID, let paidAt):
+                guard latest.row.paymentID == nil || latest.row.paymentID == paymentID else {
+                    throw InventoryError.unavailable
+                }
+                let createdSecond = latest.row.createdAt.timeIntervalSince1970.rounded(.down)
+                guard let paidAt, paidAt.timeIntervalSince1970 >= createdSecond, paidAt <= now,
+                      CheckoutAttempt.validID(paymentID, prefix: "pi_") else {
+                    try await store.preservePayment(paymentID, snapshot: verified, attempt: latest)
+                    return nil
+                }
+                let late = paidAt >= latest.order.expiresAt
+                try await store.apply(InventoryQueries.recordCheckoutPayment(paymentID: paymentID, paidAt: paidAt,
+                    nextState: late ? "refunding" : "paid_on_time", refundStartedAt: late ? now : nil,
+                    facilityID: target.facilityID, reservationID: target.reservationID,
+                    createKey: latest.order.createKey, sessionID: verified.sessionID))
+                guard late else { return nil }
+                return try await store.current()
+            }
+        }
+        if let refund { try await reconcileRefund(refund, target: target, now: now) }
+    }
+
+    private func reconcileRefund(_ attempt: CheckoutAttempt, target: Target, now: Date) async throws {
+        guard let paymentID = attempt.row.paymentID, let started = attempt.row.refundStartedAt else {
+            throw InventoryError.unavailable
+        }
+        let result: CheckoutRefund
+        if let refundID = attempt.row.refundID {
+            result = try await gateway.retrieveRefund(refundID: refundID)
+        } else if let found = try await gateway.findRefund(key: attempt.row.refundKey) {
+            result = found
+        } else {
+            // Stripe v1 can prune idempotency keys after 24 hours. Beyond
+            // the retry window only look up the original result.
+            guard now >= started, now.timeIntervalSince(started) < 23 * 3600 else { return }
+            result = try await gateway.refund(paymentID: paymentID, currency: attempt.order.currency,
+                amountMinor: attempt.order.totalMinor, key: attempt.row.refundKey)
+        }
+        // A definitive rejection may precede refund ID allocation. An
+        // ambiguous network failure instead leaves the attempt in progress.
+        let validID = result.refundID.map { CheckoutAttempt.validID($0, prefix: "re_") }
+            ?? (result.state == .failed && attempt.row.refundID == nil)
+        guard !result.liveMode, validID,
+              result.paymentID == paymentID, result.currency == attempt.order.currency,
+              result.amountMinor == attempt.order.totalMinor,
+              attempt.row.refundID == nil || result.refundID == attempt.row.refundID else {
+            throw InventoryError.unavailable
+        }
+        try await target.transaction { store in
+            guard let latest = try await store.current(),
+                  latest.row.state == "refunding" || latest.row.state == "refund_pending" else { return }
+            guard latest.order == attempt.order, latest.row.paymentID == paymentID,
+                  latest.row.refundKey == attempt.row.refundKey,
+                  latest.row.refundID == nil || latest.row.refundID == result.refundID else {
+                throw InventoryError.unavailable
+            }
+            let state = switch result.state {
+            case .succeeded: "refunded"
+            case .pending: "refund_pending"
+            case .failed: "refund_failed"
+            }
+            try await store.apply(InventoryQueries.recordCheckoutRefund(nextState: state,
+                refundID: result.refundID, facilityID: target.facilityID, reservationID: target.reservationID,
+                refundKey: latest.row.refundKey, paymentID: paymentID))
+            if state == "refunded" { try await store.release(latest) }
+        }
+    }
+
+    private struct Target: Sendable {
+        let client: PostgresClient
+        let facilityID: UUID
+        let reservationID: UUID
+
+        func transaction<T: Sendable>(
+            _ operation: @escaping @concurrent @Sendable (CheckoutTransaction) async throws -> T
+        ) async throws -> T {
+            try await authenticationDeadline {
+                try await authenticationTransaction(client) { connection in
+                    let store = CheckoutTransaction(connection: connection, facilityID: facilityID,
+                                                    reservationID: reservationID)
+                    _ = try await store.query(InventoryQueries.boundExpiryLockWait())
+                    return try await operation(store)
+                }
+            }
+        }
+    }
+}

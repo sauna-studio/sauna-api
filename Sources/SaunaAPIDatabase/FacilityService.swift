@@ -109,6 +109,42 @@ extension FacilityService {
         }
     }
 
+    package func createCheckout(facilityID: UUID, reservationID: UUID, csrfToken: String,
+                                gateway: any CheckoutGateway) async throws -> CheckoutLink {
+        let attempt = try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
+            let store = CheckoutTransaction(connection: cart.connection, facilityID: facilityID, reservationID: reservationID)
+            return try await store.prepare(cart: cart)
+        }
+        // Never call a payment provider while holding a database lease. A lost
+        // response must leave the same durable key and protected allocation.
+        let remote: CheckoutSnapshot
+        do {
+            if let sessionID = attempt.row.sessionID {
+                remote = try await gateway.retrieve(sessionID: sessionID)
+            } else {
+                remote = try await gateway.create(attempt.order)
+            }
+        } catch {
+            try Task.checkCancellation()
+            throw InventoryError.unavailable
+        }
+        try attempt.verify(remote)
+        // Losing the user session must prevent disclosure but must not lose
+        // the provider ID needed to expire a still-payable checkout.
+        try await CheckoutCoordinator(client: client, gateway: gateway).remember(remote)
+        guard case .open(let url) = remote.state else { throw InventoryError.conflict }
+        guard url.utf8.count <= 4096, url.hasPrefix("https://checkout.stripe.com/"),
+              !url.contains(where: { $0.isWhitespace || $0.isNewline }),
+              let parsed = URLComponents(string: url), parsed.scheme == "https",
+              parsed.host == "checkout.stripe.com", parsed.user == nil, parsed.password == nil,
+              parsed.port == nil, parsed.percentEncodedPath == "/c/pay/" + remote.sessionID else { throw InventoryError.unavailable }
+        return try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
+            let store = CheckoutTransaction(connection: cart.connection, facilityID: facilityID, reservationID: reservationID)
+            _ = try await store.prepare(cart: cart, response: remote)
+            return CheckoutLink(checkoutURL: url, expiresAt: attempt.order.expiresAt)
+        }
+    }
+
     private func withCustomerInventory<Value: Sendable>(
         facilityID: UUID, csrfToken: String,
         operation: @escaping @concurrent @Sendable (CartQuoteStore) async throws -> Value

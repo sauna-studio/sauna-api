@@ -242,7 +242,9 @@ WHERE h.facility_id=sqlc.arg(facility_id) AND h.id=sqlc.arg(hold_id) AND h.user_
 FOR UPDATE OF h;
 
 -- name: LockLinkedReservation :one
-SELECT r.id,r.status,r.currency,r.total_minor,l.payment_status
+SELECT r.id,r.status,r.currency,r.total_minor,l.payment_status,
+       EXISTS (SELECT 1 FROM public.checkout_attempts AS a
+               WHERE a.facility_id=l.facility_id AND a.reservation_id=l.reservation_id) AS checkout_started
 FROM public.reservation_holds AS l
 JOIN public.reservations AS r ON r.facility_id=l.facility_id AND r.id=l.reservation_id AND r.user_id=l.user_id
 WHERE l.facility_id=sqlc.arg(facility_id) AND l.hold_id=sqlc.arg(hold_id) AND l.user_id=sqlc.arg(user_id)
@@ -306,6 +308,8 @@ RETURNING id;
 UPDATE public.reservations AS r SET status='cancelled'
 WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id) AND r.user_id=sqlc.arg(user_id)
   AND r.status='pending_payment'
+  AND NOT EXISTS (SELECT 1 FROM public.checkout_attempts AS a
+                  WHERE a.facility_id=r.facility_id AND a.reservation_id=r.id)
   AND EXISTS (SELECT 1 FROM public.reservation_holds AS l
               WHERE l.facility_id=r.facility_id AND l.reservation_id=r.id AND l.user_id=r.user_id
                 AND l.hold_id=sqlc.arg(hold_id) AND l.payment_status='not_started')
@@ -346,7 +350,9 @@ WHERE h.facility_id=sqlc.arg(facility_id)
   AND h.expires_at<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
   AND ((h.state='held' AND l.hold_id IS NULL)
        OR (h.state='pending_payment' AND l.user_id=h.user_id AND l.reservation_status='pending_payment'
-           AND l.payment_status='not_started'))
+           AND l.payment_status='not_started'
+           AND NOT EXISTS (SELECT 1 FROM public.checkout_attempts AS a
+                           WHERE a.facility_id=l.facility_id AND a.reservation_id=l.reservation_id)))
 ORDER BY h.expires_at,h.id LIMIT 1 FOR UPDATE OF h SKIP LOCKED;
 
 -- name: ExpirePendingReservation :one
@@ -357,6 +363,8 @@ WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id)
   AND r.user_id=sqlc.arg(user_id) AND r.status='pending_payment'
   AND l.facility_id=r.facility_id AND l.reservation_id=r.id AND l.user_id=r.user_id
   AND l.hold_id=sqlc.arg(hold_id) AND l.payment_status='not_started'
+  AND NOT EXISTS (SELECT 1 FROM public.checkout_attempts AS a
+                  WHERE a.facility_id=r.facility_id AND a.reservation_id=r.id)
   AND h.state='pending_payment' AND h.expires_at<=COALESCE(sqlc.narg(as_of)::timestamptz,statement_timestamp())
 RETURNING r.id;
 
@@ -389,3 +397,76 @@ RETURNING c.id;
 
 -- name: BoundExpiryLockWait :exec
 SET LOCAL lock_timeout = '1s';
+
+-- name: LockCheckoutFacility :one
+SELECT l.hold_id,l.user_id FROM public.facilities AS f
+JOIN public.reservation_holds AS l ON l.facility_id=f.id
+WHERE f.id=sqlc.arg(facility_id) AND l.reservation_id=sqlc.arg(reservation_id)
+  AND (sqlc.narg(user_id)::uuid IS NULL OR l.user_id=sqlc.narg(user_id))
+FOR UPDATE OF f;
+
+-- name: LockCheckoutAttempt :one
+SELECT a.create_key,a.refund_key,a.currency,a.total_minor,a.created_at,a.expires_at,a.state,
+       a.session_id,a.payment_id,a.paid_at,a.refund_id,a.refund_started_at
+FROM public.checkout_attempts AS a
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id) AND a.user_id=sqlc.arg(user_id)
+FOR UPDATE OF a;
+
+-- name: BeginCheckout :one
+INSERT INTO public.checkout_attempts (facility_id,reservation_id,user_id,reservation_status,
+                                      create_key,refund_key,currency,total_minor,created_at,expires_at)
+SELECT r.facility_id,r.id,r.user_id,r.status,sqlc.arg(create_key)::uuid,sqlc.arg(refund_key)::uuid,
+       r.currency,r.total_minor,statement_timestamp(),h.expires_at
+FROM public.reservations AS r
+JOIN public.reservation_holds AS l ON l.facility_id=r.facility_id AND l.reservation_id=r.id AND l.user_id=r.user_id
+JOIN public.inventory_holds AS h ON h.facility_id=l.facility_id AND h.id=l.hold_id AND h.user_id=l.user_id
+WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id) AND r.user_id=sqlc.arg(user_id)
+  AND h.expires_at>statement_timestamp() AND r.status='pending_payment' AND h.state='pending_payment'
+  AND l.payment_status='not_started' AND r.total_minor>0
+RETURNING create_key;
+
+-- name: RecordCheckoutSession :one
+UPDATE public.checkout_attempts AS a SET session_id=sqlc.arg(session_id),state='open'
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+  AND a.create_key=sqlc.arg(create_key) AND a.state='creating'
+RETURNING create_key;
+
+-- name: RecordCheckoutPayment :one
+UPDATE public.checkout_attempts AS a
+SET payment_id=sqlc.arg(payment_id),paid_at=sqlc.arg(paid_at),state=sqlc.arg(next_state),
+    refund_started_at=sqlc.narg(refund_started_at)
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+  AND a.create_key=sqlc.arg(create_key) AND a.session_id=sqlc.arg(session_id)
+  AND a.state IN ('open','payment_unresolved')
+  AND (a.payment_id IS NULL OR a.payment_id=sqlc.arg(payment_id))
+RETURNING create_key;
+
+-- name: PreserveUnresolvedPayment :one
+UPDATE public.checkout_attempts AS a
+SET payment_id=COALESCE(a.payment_id,sqlc.narg(payment_id)::text),state='payment_unresolved'
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+  AND a.create_key=sqlc.arg(create_key) AND a.session_id=sqlc.arg(session_id)
+  AND a.state IN ('open','payment_unresolved')
+  AND (a.payment_id IS NULL OR sqlc.narg(payment_id)::text IS NULL OR a.payment_id=sqlc.narg(payment_id))
+RETURNING create_key;
+
+-- name: RecordCheckoutRefund :one
+UPDATE public.checkout_attempts AS a SET state=sqlc.arg(next_state),refund_id=sqlc.arg(refund_id)
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+  AND a.refund_key=sqlc.arg(refund_key) AND a.payment_id=sqlc.arg(payment_id)
+  AND a.state IN ('refunding','refund_pending') AND (a.refund_id IS NULL OR a.refund_id=sqlc.arg(refund_id))
+RETURNING create_key;
+
+-- name: MarkCheckoutExpired :one
+UPDATE public.checkout_attempts AS a SET state='expired'
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+  AND a.create_key=sqlc.arg(create_key) AND a.session_id=sqlc.arg(session_id) AND a.state='open'
+RETURNING create_key;
+
+-- name: ExpireCheckoutBooking :one
+UPDATE public.reservations AS r SET status='expired'
+WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id)
+  AND r.user_id=sqlc.arg(user_id) AND r.status='pending_payment'
+  AND EXISTS (SELECT 1 FROM public.checkout_attempts AS a WHERE a.facility_id=r.facility_id
+              AND a.reservation_id=r.id AND a.user_id=r.user_id AND a.state IN ('expired','refunded'))
+RETURNING id;

@@ -88,6 +88,32 @@ extension ServiceAPI {
         } catch { throw inventoryHTTPError(error) }
     }
 
+    public func createCheckoutSession(_ input: Operations.CreateCheckoutSession.Input) async throws -> Operations.CreateCheckoutSession.Output {
+        do {
+            let (service, context) = try customerCartService()
+            guard let csrf = context.csrfToken else { throw AuthenticationError.rejected }
+            let body: Components.Schemas.CheckoutSessionRequest
+            switch input.body { case .json(let value): body = value }
+            let facility = try facilityID(input.path.facilityID)
+            let reservation = try facilityID(body.reservationID)
+            guard let checkoutGateway else {
+                // Reject invalid sessions even when checkout is disabled, without starting an attempt.
+                guard let authenticationClient else { throw AuthenticationError.unavailable }
+                let token = try context.token()
+                try token.verifyCSRF(csrf)
+                let sessions = SessionStore(client: authenticationClient, relyingParty: context.relyingParty)
+                _ = try await sessions.resolve(token: token)
+                throw InventoryError.unavailable
+            }
+            let link = try await service.createCheckout(facilityID: facility, reservationID: reservation,
+                csrfToken: csrf, gateway: checkoutGateway)
+            return .ok(.init(headers: .init(cacheControl: "no-store"), body: .json(.init(
+                reservationID: reservation.uuidString, checkoutURL: link.checkoutURL,
+                expiresAt: Date.ISO8601FormatStyle().format(link.expiresAt)
+            ))))
+        } catch { throw inventoryHTTPError(error) }
+    }
+
     public func cancelInventoryHold(_ input: Operations.CancelInventoryHold.Input) async throws -> Operations.CancelInventoryHold.Output {
         do {
             let (service, context) = try customerCartService()

@@ -137,6 +137,9 @@ REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_a
 REVOKE UPDATE,DELETE ON public.reservation_item_positions FROM sauna_app;
 REVOKE INSERT,UPDATE,DELETE ON public.reservation_holds FROM sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status) ON public.reservation_holds TO sauna_app;
+REVOKE INSERT,UPDATE,DELETE ON public.checkout_attempts FROM sauna_app;
+GRANT INSERT (facility_id, reservation_id, user_id, reservation_status, create_key, refund_key, currency, total_minor, expires_at, created_at) ON public.checkout_attempts TO sauna_app;
+GRANT UPDATE (state, session_id, payment_id, paid_at, refund_id, refund_started_at) ON public.checkout_attempts TO sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON public.workspace_employment_revocation_audit TO sauna_app;

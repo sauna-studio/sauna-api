@@ -85,13 +85,13 @@ struct ReservationStore: Sendable {
     }
 
     private func requireUnstarted(_ reservation: Reservation, hold: Hold) throws {
-        guard reservation.status == "pending_payment", reservation.paymentStatus == "not_started",
+        guard !reservation.checkoutStarted, reservation.status == "pending_payment", reservation.paymentStatus == "not_started",
               reservation.currency == hold.currency, reservation.totalMinor == hold.totalMinor else {
             throw InventoryError.conflict
         }
     }
 
-    private func validate(_ hold: Hold) async throws -> (items: Int, claims: Int) {
+    func validate(_ hold: InventoryQueries.LockReservationHoldRow) async throws -> (items: Int, claims: Int) {
         let items = try await query(InventoryQueries.reservedAllocations(facilityID: facilityID,
             quoteID: hold.quoteID, holdID: holdID)).map(InventoryQueries.ReservedAllocationsRow.init(row:))
         var total: Int64 = 0

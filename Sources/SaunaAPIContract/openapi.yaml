@@ -26,6 +26,8 @@ tags:
   description: Temporary inventory allocations for a customer quote.
 - name: Reservations
   description: Customer reservations for all items in a hold.
+- name: Checkout
+  description: Hosted checkout for the customer's own pending reservation.
 paths:
   /health:
     get:
@@ -1410,6 +1412,50 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/checkout-sessions:
+    post:
+      operationId: createCheckoutSession
+      tags: [Checkout]
+      summary: Start or resume checkout for one pending reservation
+      description: >-
+        The server selects the amount and currency from the reservation and reuses the
+        same payment attempt on retries. The expiresAt field is the original hold
+        deadline. The hosted page may have a separate lifetime. Receiving a
+        link or returning from checkout cannot confirm payment. Do not log or cache the link.
+        Query parameters and unknown or duplicate JSON keys are rejected.
+        The executable returns 503 while a payment gateway is unavailable.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CheckoutSessionRequest'}
+      responses:
+        '200':
+          description: Private hosted checkout link for this customer and reservation.
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, pattern: '^no-store$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CheckoutSessionResponse'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: Reservation or hold no longer eligible for checkout.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /facilities/{facilityID}/inventory-holds/{holdID}/cancel:
     post:
       operationId: cancelInventoryHold
@@ -1490,6 +1536,22 @@ components:
                 title: Service Unavailable
                 status: 503
   schemas:
+    CheckoutSessionRequest:
+      type: object
+      additionalProperties: false
+      required: [reservationID]
+      properties:
+        reservationID: {type: string, format: uuid}
+    CheckoutSessionResponse:
+      type: object
+      additionalProperties: false
+      required: [reservationID, checkoutURL, expiresAt]
+      properties:
+        reservationID: {type: string, format: uuid}
+        checkoutURL:
+          type: string
+          pattern: '^https://checkout\.stripe\.com/\S+(?![\s\S])'
+        expiresAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
     ReservationRequest:
       type: object
       additionalProperties: false

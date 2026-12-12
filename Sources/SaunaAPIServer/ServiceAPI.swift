@@ -1,4 +1,5 @@
 public import SaunaAPIContract
+package import SaunaAPIDatabase
 import SaunaAPIIdentity
 public import PostgresNIO
 
@@ -11,14 +12,25 @@ public struct ServiceAPI: APIProtocol {
     let authenticationClient: PostgresClient?
     let cartQuoteLifetimeSeconds: Int?
     let inventoryHoldLifetimeSeconds: Int?
+    let checkoutGateway: (any CheckoutGateway)?
 
     /// The availability override is dependency injection for tests, not a public route or environment switch.
     public init(isAvailable: Bool = true, authenticationClient: PostgresClient? = nil,
                 cartQuoteLifetimeSeconds: Int? = nil, inventoryHoldLifetimeSeconds: Int? = nil) {
+        self.init(isAvailable: isAvailable, authenticationClient: authenticationClient,
+                  cartQuoteLifetimeSeconds: cartQuoteLifetimeSeconds,
+                  inventoryHoldLifetimeSeconds: inventoryHoldLifetimeSeconds, checkoutGateway: nil)
+    }
+
+    // #24 keeps checkout unavailable in the executable until a real payment gateway is verified.
+    package init(isAvailable: Bool = true, authenticationClient: PostgresClient? = nil,
+                 cartQuoteLifetimeSeconds: Int? = nil, inventoryHoldLifetimeSeconds: Int? = nil,
+                 checkoutGateway: (any CheckoutGateway)?) {
         self.isAvailable = isAvailable
         self.authenticationClient = authenticationClient
         self.cartQuoteLifetimeSeconds = cartQuoteLifetimeSeconds
         self.inventoryHoldLifetimeSeconds = inventoryHoldLifetimeSeconds
+        self.checkoutGateway = checkoutGateway
     }
 
     public func getHealth(_ input: Operations.GetHealth.Input) async throws -> Operations.GetHealth.Output {

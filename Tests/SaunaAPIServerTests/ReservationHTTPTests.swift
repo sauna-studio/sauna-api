@@ -7,12 +7,12 @@ import SaunaAPIDatabase
 import SaunaAPIIdentity
 import Testing
 
-private struct ReservationResponse: Decodable, Equatable {
+struct ReservationResponse: Decodable, Equatable {
     let reservationID, facilityID, holdID: UUID
     let status, paymentStatus, expiresAt, currency, totalMinor: String
 }
 
-private func decodeReservation(_ response: TestResponse) throws -> ReservationResponse {
+func decodeReservation(_ response: TestResponse) throws -> ReservationResponse {
     try #require(response.status == .ok)
     #expect(response.headers[.cacheControl] == "no-store")
     let noCookie = response.headers[.setCookie] == nil
@@ -86,7 +86,7 @@ extension CartFixture {
     }
 }
 
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated PostgreSQL fixture database"))
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated PostgreSQL fixture database"))
 struct ReservationHTTPTests {
     @Test func concurrentRetriesKeepBothPricesAndTheOriginalDeadlineAfterQuoteExpiry() async throws {
         try await withCart(holdLifetime: 180, setup: .ahc()) { f, client in

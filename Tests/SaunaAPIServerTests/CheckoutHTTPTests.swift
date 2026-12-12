@@ -1,0 +1,462 @@
+import Foundation
+import HTTPTypes
+import HummingbirdTesting
+import NIOCore
+import PostgresNIO
+@testable import SaunaAPIDatabase
+import SaunaAPIIdentity
+import Testing
+
+private actor CheckoutStub: CheckoutGateway {
+    enum Fault: Sendable { case lostResponse, wrongAmount, liveMode, foreignHost, otherSession }
+    enum RefundFault: Sendable { case lostResponse, wrongAmount, noIdentifier }
+    enum Failure: Error { case unexpectedRequest, lostResponse }
+
+    nonisolated let sessionID = "cs_test_" + UUID().uuidString
+    nonisolated let paymentID = "pi_" + UUID().uuidString
+    nonisolated let refundID = "re_" + UUID().uuidString
+    nonisolated var url: String { "https://checkout.stripe.com/c/pay/" + sessionID }
+    private(set) var orders: [CheckoutOrder] = []
+    private(set) var refundKeys: [UUID] = []
+    var createCount: Int { orders.count }
+    var refundCount: Int { refundKeys.count }
+    private(set) var recoveries = 0
+    private(set) var expirations = 0
+    private(set) var refundLookups = 0
+    private let fault: Fault?
+    private var refundFault: RefundFault?
+    private var state: CheckoutSnapshot.State?
+    private var afterExpire: CheckoutSnapshot.State = .expiredUnpaid
+    private var expireThrows = false
+    private var refundState: CheckoutRefund.State = .succeeded
+    private var canRecover = false
+    private var onCreate: (@Sendable () async throws -> Void)?
+
+    init(_ fault: Fault? = nil) { self.fault = fault }
+
+    func whenCreating(_ action: @escaping @Sendable () async throws -> Void) { onCreate = action }
+    func allowRecovery() { canRecover = true }
+    func setSession(_ value: CheckoutSnapshot.State) { state = value }
+    func onExpiry(_ result: CheckoutSnapshot.State, thenThrow: Bool = false) {
+        afterExpire = result
+        expireThrows = thenThrow
+    }
+    func setRefund(_ value: CheckoutRefund.State, fault: RefundFault? = nil) {
+        refundState = value
+        refundFault = fault
+    }
+
+    func create(_ order: CheckoutOrder) async throws -> CheckoutSnapshot {
+        orders.append(order)
+        if let action = onCreate {
+            onCreate = nil
+            try await action()
+        }
+        if fault == .lostResponse { throw Failure.lostResponse }
+        return try snapshot()
+    }
+
+    func recover(_ order: CheckoutOrder) async throws -> CheckoutSnapshot? {
+        recoveries += 1
+        guard canRecover, order == orders.first else { return nil }
+        return try snapshot()
+    }
+
+    func retrieve(sessionID: String) async throws -> CheckoutSnapshot {
+        guard sessionID == self.sessionID else { throw Failure.unexpectedRequest }
+        return try snapshot()
+    }
+
+    func expire(sessionID: String) async throws {
+        guard sessionID == self.sessionID else { throw Failure.unexpectedRequest }
+        expirations += 1
+        state = afterExpire
+        if expireThrows { throw Failure.lostResponse }
+    }
+
+    private func snapshot() throws -> CheckoutSnapshot {
+        guard var order = orders.first else { throw Failure.unexpectedRequest }
+        if fault == .wrongAmount {
+            order = .init(facilityID: order.facilityID, reservationID: order.reservationID, currency: order.currency,
+                          totalMinor: 1, expiresAt: order.expiresAt, createKey: order.createKey)
+        }
+        let link = switch fault {
+        case .foreignHost: "https://checkout.stripe.com.example.invalid/c/pay/" + sessionID
+        case .otherSession: "https://checkout.stripe.com/c/pay/cs_test_another"
+        default: url
+        }
+        return .init(order: order, sessionID: sessionID, liveMode: fault == .liveMode, state: state ?? .open(url: link))
+    }
+
+    func refund(paymentID: String, currency: String, amountMinor: Int64, key: UUID) async throws -> CheckoutRefund {
+        guard paymentID == self.paymentID, currency == "JPY", amountMinor == 3200 else { throw Failure.unexpectedRequest }
+        refundKeys.append(key)
+        if refundFault == .lostResponse { throw Failure.lostResponse }
+        return refundResult
+    }
+
+    func findRefund(key: UUID) async throws -> CheckoutRefund? {
+        guard canRecover, refundKeys.contains(key) else { return nil }
+        return refundResult
+    }
+
+    func retrieveRefund(refundID: String) async throws -> CheckoutRefund {
+        guard refundID == self.refundID else { throw Failure.unexpectedRequest }
+        refundLookups += 1
+        return refundResult
+    }
+
+    private var refundResult: CheckoutRefund {
+        .init(refundID: refundFault == .noIdentifier ? nil : refundID, paymentID: paymentID,
+              currency: "JPY", amountMinor: refundFault == .wrongAmount ? 1 : 3200, liveMode: false, state: refundState)
+    }
+}
+
+private extension ReservationResponse {
+    var deadline: Date { get throws { try Date.ISO8601FormatStyle().parse(expiresAt) } }
+    var request: String { #"{"reservationID":"\#(reservationID)"}"# }
+}
+
+private extension CartFixture {
+    var checkoutPath: String { "/facilities/\(facility)/checkout-sessions" }
+
+    func booking(_ client: any TestClientProtocol) async throws -> ReservationResponse {
+        let hold = try await self.hold(client)
+        return try await decodeReservation(reserve(client, hold.holdID))
+    }
+
+    func checkout(_ client: any TestClientProtocol, _ booking: ReservationResponse) async throws -> TestResponse {
+        try await client.execute(uri: checkoutPath, method: .post, headers: headers, body: .init(string: booking.request))
+    }
+
+    func checkCheckout(_ booking: ReservationResponse, state: String?, released: Bool = false) async throws {
+        let rows = try await base.pool.query("""
+            SELECT state FROM public.checkout_attempts
+            WHERE facility_id=\(facility) AND reservation_id=\(booking.reservationID)
+            """)
+        var values = [String]()
+        for try await value in rows.decode(String.self) { values.append(value) }
+        #expect(values == (state.map { [$0] } ?? []))
+        let status = released ? "expired" : "pending_payment"
+        try await checkAggregate(booking.holdID, hold: status, reservation: status, payment: "not_started")
+        try await counts(holds: 1, claims: released ? 0 : 5, released: released ? 5 : 0)
+    }
+
+    func checkProtected(_ client: any TestClientProtocol, _ booking: ReservationResponse) async throws {
+        checkFailure(try await cancel(client, booking.holdID), .conflict)
+        checkFailure(try await reserve(client, booking.holdID), .conflict)
+        let expiry = try InventoryExpiryStore(client: base.pool, facilityID: facility, asOf: booking.deadline)
+        #expect(try await expiry.expireNext() == false)
+        try await checkSeats(client, remaining: 1)
+    }
+
+    func checkKeys(_ booking: ReservationResponse, gateway: CheckoutStub) async throws {
+        let rows = try await base.pool.query("""
+            SELECT create_key, refund_key FROM public.checkout_attempts
+            WHERE facility_id=\(facility) AND reservation_id=\(booking.reservationID)
+              AND user_id=\(base.customer.session.subject.userID) AND currency='JPY' AND total_minor=3200
+            """)
+        let orders = await gateway.orders
+        let refunds = await gateway.refundKeys
+        var matched = false
+        for try await (createKey, refundKey) in rows.decode((UUID, UUID).self) {
+            let expected = try CheckoutOrder(facilityID: facility, reservationID: booking.reservationID,
+                currency: "JPY", totalMinor: 3200, expiresAt: booking.deadline, createKey: createKey)
+            matched = createKey != refundKey && !orders.isEmpty && orders.allSatisfy { $0 == expected }
+                && refunds.allSatisfy { $0 == refundKey }
+        }
+        #expect(matched)
+    }
+}
+
+private func checkLink(_ response: TestResponse, _ booking: ReservationResponse, _ gateway: CheckoutStub) throws {
+    try #require(response.status == .ok)
+    #expect(response.headers[.cacheControl] == "no-store")
+    let noCookie = response.headers[.setCookie] == nil
+    #expect(noCookie)
+    let data = Data(response.body.readableBytesView)
+    let body = try JSONSerialization.jsonObject(with: data) as? [String: String]
+    let matches = body == ["reservationID": booking.reservationID.uuidString,
+                           "checkoutURL": gateway.url, "expiresAt": booking.expiresAt]
+    #expect(matches)
+}
+
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil,
+                             "Requires isolated PostgreSQL fixture database"))
+struct CheckoutHTTPTests {
+    @Test func absentGatewayLeavesTheBookingEligibleForCancellation() async throws {
+        try await withCart(holdLifetime: 180) { f, client in
+            let booking = try await f.booking(client)
+            checkFailure(try await f.checkout(client, booking), .serviceUnavailable)
+            try await f.checkCheckout(booking, state: nil)
+            let cancelled = try await f.cancel(client, booking.holdID)
+            #expect(cancelled.status == .noContent)
+        }
+    }
+
+    @Test func onlyTheCurrentOwnerCanRequestTheServerComputedTotal() async throws {
+        let gateway = CheckoutStub()
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            let id = booking.reservationID
+            let path = f.checkoutPath
+            let other = try await f.customer(for: f.base.managerID)
+            for body in [
+                #"{"reservationID":"\#(id)","totalMinor":"1"}"#,
+                #"{"reservationID":"\#(id)","currency":"USD"}"#,
+                #"{"reservationID":"\#(id)","reservation\u0049D":"\#(id)"}"#,
+                #"{"reservationID":"bad"}"#
+            ] {
+                try await f.reject(client, .badRequest, uri: path, body: body)
+            }
+            try await f.reject(client, .badRequest, uri: path + "?totalMinor=1", body: booking.request)
+            let wrong = "/facilities/\(f.base.facilityB)/checkout-sessions"
+            try await f.reject(client, .notFound, uri: wrong, body: booking.request)
+            try await f.reject(client, .notFound, uri: path, headers: customerHeaders(other), body: booking.request)
+            try await f.reject(client, .forbidden, uri: path, headers: f.base.headers(f.base.staff), body: booking.request)
+            for field in [HTTPField.Name.cookie, cartCSRF] {
+                var headers = f.headers
+                headers[field] = nil
+                try await f.reject(client, .unauthorized, uri: path, headers: headers, body: booking.request)
+            }
+            var invalid = f.headers
+            invalid[cartCSRF] = other.session.csrfToken
+            try await f.reject(client, .unauthorized, uri: path, headers: invalid, body: booking.request)
+            try await f.execute("UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE user_id=\(f.base.customer.session.subject.userID)")
+            checkFailure(try await f.checkout(client, booking), .unauthorized)
+            #expect(await gateway.createCount == 0)
+            try await f.checkCheckout(booking, state: nil)
+        }
+    }
+
+    @Test func concurrentStartsAndReloadReuseTheSamePersistedOrderAndDeadline() async throws {
+        let gateway = CheckoutStub()
+        try await withCart(holdLifetime: 180, setup: .ahc(), checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            try await f.execute("UPDATE public.products SET unit_price_minor=1 WHERE facility_id=\(f.facility)")
+            let responses = try await f.raceBehindFacilityLock(
+                { try await f.checkout(client, booking) }, { try await f.checkout(client, booking) })
+            #expect(responses.count == 2)
+            for response in responses { try checkLink(response, booking, gateway) }
+            try await checkLink(f.checkout(client, booking), booking, gateway)
+            try await f.checkKeys(booking, gateway: gateway)
+            try await f.checkProtected(client, booking)
+            try await f.checkCheckout(booking, state: "open")
+        }
+    }
+
+    @Test func invalidProviderDataCannotExposeALinkOrReleaseInventory() async throws {
+        for fault in [CheckoutStub.Fault.wrongAmount, .liveMode, .foreignHost, .otherSession] {
+            let gateway = CheckoutStub(fault)
+            try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+                let booking = try await f.booking(client)
+                let response = try await f.checkout(client, booking)
+                checkFailure(response, .serviceUnavailable)
+                let sanitized = String(decoding: response.body.readableBytesView, as: UTF8.self)
+                    == #"{"type":"about:blank","title":"Service Unavailable","status":503}"#
+                #expect(sanitized)
+                try await f.checkProtected(client, booking)
+            }
+        }
+    }
+
+    @Test func revocationDuringGatewayDispatchPreventsServingTheCheckoutLink() async throws {
+        let gateway = CheckoutStub()
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            await gateway.whenCreating {
+                try await f.execute("""
+                    UPDATE public.auth_sessions SET revoked_at=clock_timestamp()
+                    WHERE user_id=\(f.base.customer.session.subject.userID)
+                    """)
+            }
+            checkFailure(try await f.checkout(client, booking), .unauthorized)
+            try await f.checkCheckout(booking, state: "open")
+            let worker = CheckoutCoordinator(client: f.base.pool, gateway: gateway)
+            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, asOf: booking.deadline)
+            #expect(await gateway.recoveries == 0)
+            #expect(await gateway.expirations == 1)
+            try await f.checkCheckout(booking, state: "expired", released: true)
+        }
+    }
+
+    @Test func elapsedHoldNeverReachesTheGateway() async throws {
+        let gateway = CheckoutStub()
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            try await f.elapse(booking.holdID, pending: true)
+            checkFailure(try await f.checkout(client, booking), .conflict)
+            #expect(await gateway.createCount == 0)
+            try await f.checkCheckout(booking, state: nil)
+        }
+    }
+
+    @Test func creationIsCommittedBeforeDispatchAndLostResponseCannotReopenTheHold() async throws {
+        let gateway = CheckoutStub(.lostResponse)
+        try await withCart(holdLifetime: 180, setup: .ahc(), checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            await gateway.whenCreating {
+                try await f.checkCheckout(booking, state: "creating")
+                try await f.checkProtected(client, booking)
+            }
+            checkFailure(try await f.checkout(client, booking), .serviceUnavailable)
+            try await f.checkProtected(client, booking)
+            try await f.checkKeys(booking, gateway: gateway)
+            let worker = CheckoutCoordinator(client: f.base.pool, gateway: gateway)
+            let deadline = try booking.deadline
+            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, asOf: deadline)
+            try await f.checkCheckout(booking, state: "creating")
+            await gateway.allowRecovery()
+            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, asOf: deadline)
+            try await f.checkCheckout(booking, state: "expired", released: true)
+            #expect(await gateway.createCount == 1)
+        }
+    }
+
+    private func withOpenCheckout(
+        _ test: @escaping @Sendable (CartFixture, ReservationResponse, CheckoutStub, Date,
+                                    @escaping @Sendable (Date) async throws -> Void) async throws -> Void
+    ) async throws {
+        let gateway = CheckoutStub()
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            try await checkLink(f.checkout(client, booking), booking, gateway)
+            let worker = CheckoutCoordinator(client: f.base.pool, gateway: gateway)
+            try await test(f, booking, gateway, booking.deadline) { date in
+                try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, asOf: date)
+            }
+            try await f.checkKeys(booking, gateway: gateway)
+        }
+    }
+
+    @Test func expiryRequiresRetrievingTheFinalUnpaidStateEvenWhenExpireTimesOut() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            try await reconcile(deadline.addingTimeInterval(-0.001))
+            #expect(await gateway.expirations == 0)
+            try await f.checkCheckout(booking, state: "open")
+            await gateway.onExpiry(.unknown, thenThrow: true)
+            try await reconcile(deadline)
+            #expect(await gateway.expirations == 1)
+            try await f.checkCheckout(booking, state: "open")
+            await gateway.setSession(.expiredUnpaid)
+            try await reconcile(deadline)
+            try await reconcile(deadline.addingTimeInterval(60))
+            try await f.checkCheckout(booking, state: "expired", released: true)
+            #expect(await gateway.expirations == 1)
+        }
+    }
+
+    @Test func paymentRacingExpirationKeepsTheReservationUntilVerifiedConfirmation() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let paid = CheckoutSnapshot.State.paid(paymentID: gateway.paymentID, paidAt: deadline.addingTimeInterval(-1))
+            await gateway.onExpiry(paid, thenThrow: true)
+            try await reconcile(deadline)
+            try await reconcile(deadline.addingTimeInterval(60))
+            #expect(await gateway.expirations == 1)
+            #expect(await gateway.refundCount == 0)
+            try await f.checkCheckout(booking, state: "paid_on_time")
+        }
+    }
+
+    @Test func missingPaymentTimeKeepsInventoryUntilTheSamePaymentCanBeDated() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: nil))
+            try await reconcile(deadline)
+            try await f.checkCheckout(booking, state: "payment_unresolved")
+            await gateway.setSession(.expiredUnpaid)
+            try await reconcile(deadline)
+            try await f.checkCheckout(booking, state: "payment_unresolved")
+            let paidAt = deadline.addingTimeInterval(-1)
+            await gateway.setSession(.paid(paymentID: "pi_" + UUID().uuidString, paidAt: paidAt))
+            await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
+            try await f.checkCheckout(booking, state: "payment_unresolved")
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: paidAt))
+            try await reconcile(deadline)
+            try await f.checkCheckout(booking, state: "paid_on_time")
+            #expect(await gateway.refundCount == 0)
+        }
+    }
+
+    @Test func paymentAtTheExactDeadlineIsRefundedInFullOnce() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            try await reconcile(deadline)
+            try await reconcile(deadline.addingTimeInterval(60))
+            #expect(await gateway.refundCount == 1)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func lostRefundResponseIsRecoveredByKeyWithoutSendingAnotherRefund() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            await gateway.setRefund(.succeeded, fault: .lostResponse)
+            await #expect(throws: (any Error).self) { try await reconcile(deadline) }
+            try await f.checkCheckout(booking, state: "refunding")
+            try await reconcile(deadline.addingTimeInterval(90_000))
+            #expect(await gateway.refundCount == 1)
+            try await f.checkCheckout(booking, state: "refunding")
+            await gateway.allowRecovery()
+            try await reconcile(deadline.addingTimeInterval(90_001))
+            #expect(await gateway.refundCount == 1)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func partialRefundCannotReleaseTheEntireReservation() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            await gateway.setRefund(.succeeded, fault: .wrongAmount)
+            await #expect(throws: (any Error).self) { try await reconcile(deadline) }
+            try await f.checkCheckout(booking, state: "refunding")
+        }
+    }
+
+    @Test func concurrentReconciliationUsesTheSamePersistentRefundKey() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            async let first: Void = reconcile(deadline)
+            async let second: Void = reconcile(deadline)
+            _ = try await (first, second)
+            let keys = await gateway.refundKeys
+            let sameKey = Set(keys).count == 1
+            #expect(sameKey)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func pendingRefundIsPolledWithoutCreatingAnotherRefund() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let paidAt = deadline.addingTimeInterval(1)
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: paidAt))
+            await gateway.setRefund(.pending)
+            try await reconcile(paidAt)
+            try await f.checkCheckout(booking, state: "refund_pending")
+            await gateway.setRefund(.succeeded)
+            try await reconcile(paidAt.addingTimeInterval(60))
+            #expect(await gateway.refundCount == 1)
+            #expect(await gateway.refundLookups == 1)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func failedRefundRequiresInterventionAndCannotResellTheSeats() async throws {
+        for fault: CheckoutStub.RefundFault? in [nil, .noIdentifier] {
+            try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+                await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+                await gateway.setRefund(.failed, fault: fault)
+                try await reconcile(deadline)
+                try await reconcile(deadline.addingTimeInterval(60))
+                #expect(await gateway.refundCount == 1)
+                try await f.checkCheckout(booking, state: "refund_failed")
+                let rows = try await f.base.pool.query("""
+                    SELECT refund_id IS NULL FROM public.checkout_attempts
+                    WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)
+                    """)
+                var missing = [Bool]()
+                for try await value in rows.decode(Bool.self) { missing.append(value) }
+                #expect(missing == [fault == .noIdentifier])
+            }
+        }
+    }
+}
