@@ -12,7 +12,7 @@ Sauna Studio API — Swift / Hummingbird / PostgreSQL 18
 
 ## Verification
 
-Hummingbirdのhealth/versionに加え、ローカルPasskey登録・署名/UVログイン・session/credential管理、施設別の認可、公開商品カタログとstaffの利用条件設定、物理在庫基盤と[商品別の料金・営業日判定](docs/BOOKING_PRICING.md)を実装しています。Workspace社員確認・本番設定・在庫HTTP/UI・料金設定画面・予約・決済は後続Issueです。GitHubではブランチ/PR、必須CI、独立Review/Securityと最新HEADへのCodex再レビューを通して進めます。保証範囲は[ローカル認証](docs/LOCAL_IDENTITY.md)、[施設HTTP](docs/LOCAL_FACILITY_HTTP.md)、[商品カタログ](docs/LOCAL_PRODUCT_CATALOG.md)、[在庫基盤](docs/LOCAL_INVENTORY.md)を参照してください。
+Hummingbirdのhealth/versionに加え、ローカルPasskey登録・署名/UVログイン・session/credential管理、施設別の認可、公開商品カタログとstaffの利用条件設定、物理在庫基盤、[商品別の料金・営業日判定](docs/BOOKING_PRICING.md)、[公開商品の空き状況検索](docs/AVAILABILITY.md)を実装しています。Workspace社員確認・本番設定・在庫管理画面・料金設定画面・予約・決済は後続Issueです。GitHubではブランチ/PR、必須CI、独立Review/Securityと最新HEADへのCodex再レビューを通して進めます。保証範囲は[ローカル認証](docs/LOCAL_IDENTITY.md)、[施設HTTP](docs/LOCAL_FACILITY_HTTP.md)、[商品カタログ](docs/LOCAL_PRODUCT_CATALOG.md)、[在庫基盤](docs/LOCAL_INVENTORY.md)を参照してください。
 
 契約の正本は [openapi.yaml](Sources/SaunaAPIContract/openapi.yaml) です。`GET /health` はDB readinessではなくAPIのlivenessを表す固定値、`GET /version` は公開API版とアプリrelease版のみです。両方とも認証不要で、成功は`application/json`、利用不能は固定メッセージの`application/problem+json`を定義します。ソースrevision・hostname・環境・依存サービスの状態・例外詳細は返しません。契約のexamplesは実装の稼働状態や実releaseを示すものではありません。
 
@@ -32,7 +32,7 @@ swift test --force-resolved-versions
 
 macOS標準の`python3`が古い場合は3.11以上のPythonを明示指定してください。CIはRepository policy、OpenAPI仕様と全成功・エラーexample、内部情報を拒否する契約テスト、Linux Swift生成・build・DTOテストを実行します。実PostgreSQL18のSwift統合テストは`python scripts/local_integration_db.py`で新しい使い捨てVM/loopback55433に対して実行します。既存55432/replay DBをresetせず、承認済みlocal app password fileだけを同じDB用途で再利用します。通常の`swift test`でPGPASSWORD_FILE未指定時のskipをDB検証成功とは扱いません。Atlas/schemaの手順と保証範囲は[ローカルmigration](docs/LOCAL_MIGRATIONS.md)を参照してください。
 
-移行可能なproduction SQLは[sqlc生成手順](docs/LOCAL_SQLC.md)に従い、schemaとクエリから型付き引数・結果行を生成します。53文を生成し、system catalog/xminの解析非対応3文を明示的に残します。SQL用Swift生成物はコミットし、CIで再生成一致を検証します。
+移行可能なproduction SQLは[sqlc生成手順](docs/LOCAL_SQLC.md)に従い、schemaとクエリから型付き引数・結果行を生成します。54文を生成し、system catalog/xminの解析非対応3文を明示的に残します。SQL用Swift生成物はコミットし、CIで再生成一致を検証します。
 
 ## Local HTTP server
 

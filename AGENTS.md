@@ -110,7 +110,7 @@ PostgresNIOのconnection async queryと直接PostgresClient query/executeを別�
 
 ## ローカルmigration
 
-db/schema.sqlを正本とし、Atlas Community1.3.0でforward-only migrationを生成する。通常のmigration検証は`python scripts/migration_ci.py --runtime apple --base <trusted-full-SHA>`で新しいsocket-only使い捨てclusterへ実行する。既存`local_migrations.py test`は利用中のreplay schemaをresetするため実行しない。生成/forward apply/既存DB verifyは明示した対象と許可があるときだけ既存helperを使う。過去SQLはtrusted Git baseとのbyte比較で不変とし、atlas.sum更新だけで済ませない。scratch DBは固定名・owner・commentを検証し、永続DB/volumeをresetしない。appへowner/schema CREATE/TRUNCATE/admin membershipを与えない。複合FKは越境参照の整合性だけを保証し、認証済sessionによるAPI施設認可を代替しない。詳細と未完了受入はdocs/LOCAL_MIGRATIONS.mdに記録する。
+db/schema.sqlを正本とし、Atlas Community1.3.0でforward-only migrationを生成する。通常のmigration検証は`python scripts/migration_ci.py --runtime apple --base <trusted-full-SHA>`で新しいsocket-only使い捨てclusterへ実行する。`local_migrations.py test --base <trusted-full-SHA>`も同じ隔離検証に委譲する。生成/forward apply/既存DB verifyは明示した対象と許可があるときだけ既存helperを使う。過去SQLはtrusted Git baseとのbyte比較で不変とし、atlas.sum更新だけで済ませない。scratch DBは固定名・owner・commentを検証し、永続DB/volumeをresetしない。appへowner/schema CREATE/TRUNCATE/admin membershipを与えない。複合FKは越境参照の整合性だけを保証し、認証済sessionによるAPI施設認可を代替しない。詳細と未完了受入はdocs/LOCAL_MIGRATIONS.mdに記録する。
 
 ## 施設アクセスとchallenge
 
@@ -150,4 +150,4 @@ btree_gist1.8の保護schema前提は閉じたmanifestと固定bootstrap SQLで�
 
 ## sqlcクエリ生成
 
-2026-12-04のユーザー選択により、移行可能なproduction SQLはdb/queries/*.sqlとdb/schema.sqlをsqlc1.31.1で解析し、scripts/generate_queries.pyでモジュール別Swiftを生成する。現在53文、手書きはpg_roles診断1文とxmin使用2文（Issue102）のみ。SQL用生成Swiftはコミットし、手編集せず`python3 scripts/generate_queries.py --check`でCI再生成一致を検証する。OpenAPI生成Swiftをコミットしない規則は維持する。未知型を推測変換せず、bind順とNULL可否をmetadataから生成する。Issue101の出力nullable注釈は型をOptionalへ緩和するだけとし、未使用/不要化を検査する。新たな手書きSQLはcoverage guardで拒否する。接続・lease・transaction・timeoutと認証predicateを維持し、sqlc成功を実PG18の意味検証・施設認可の証明と扱わない。DDL/migration/bootstrap/独立したtest fixture SQLは生成対象に混在させない。詳細はdocs/LOCAL_SQLC.mdとsauna-docs ADR0026。
+2026-12-04のユーザー選択により、移行可能なproduction SQLはdb/queries/*.sqlとdb/schema.sqlをsqlc1.31.1で解析し、scripts/generate_queries.pyでモジュール別Swiftを生成する。現在54文、手書きはpg_roles診断1文とxmin使用2文（Issue102）のみ。SQL用生成Swiftはコミットし、手編集せず`python3 scripts/generate_queries.py --check`でCI再生成一致を検証する。OpenAPI生成Swiftをコミットしない規則は維持する。未知型を推測変換せず、bind順とNULL可否をmetadataから生成する。Issue101の出力nullable注釈は型をOptionalへ緩和するだけとし、未使用/不要化を検査する。新たな手書きSQLはcoverage guardで拒否する。接続・lease・transaction・timeoutと認証predicateを維持し、sqlc成功を実PG18の意味検証・施設認可の証明と扱わない。DDL/migration/bootstrap/独立したtest fixture SQLは生成対象に混在させない。詳細はdocs/LOCAL_SQLC.mdとsauna-docs ADR0026。

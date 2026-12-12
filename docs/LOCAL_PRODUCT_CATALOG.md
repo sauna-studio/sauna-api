@@ -19,7 +19,7 @@ OpenAPIが正本。公開projectionは施設/商品ID、名前、区分、publis
 
 公開readは認証不要で、各SQLにpublished=trueと条件tableのjoinを固定する。draft、条件未設定、別施設にしかない商品、欠落した商品のdetailは同じ固定404。対象施設に公開可能な商品がない場合、施設の存在に関わらず一覧は200と空配列。施設名/所属/セッション情報を公開しない。施設自体のactive/休業/閉鎖フラグは現在のschemaに存在せず、このAPIが施設の営業可否を保証することはない。
 
-公開queryはkind/limitだけを許可し、publication/published/userID等の未知key、重複/escaped重複key、空値、範囲外limitを拒否する。公開bodyは空に限定し、cookieやOriginを権限根拠にしない。この二つのoperation IDだけが認証middlewareの明示的なpublic分岐を通り、staff/auth routeの条件を緩めない。success/errorともno-store、cookieを発行しない。rate limitはローカルprocess内であり、本番の分散制御ではない。
+公開queryはkind/limitだけを許可し、publication/published/userID等の未知key、重複/escaped重複key、空値、範囲外limitを拒否する。公開bodyは空に限定し、cookieやOriginを権限根拠にしない。一覧・詳細と[空き状況検索](AVAILABILITY.md)は認証middlewareの明示的なpublic分岐を通り、staff/auth routeの条件を緩めない。success/errorともno-store、cookieを発行しない。rate limitはローカルprocess内であり、本番の分散制御ではない。
 
 - `GET /staff/facilities/{facilityID}/offerings?publication=draft&kind=day_tent&limit=100`
 - `GET /staff/facilities/{facilityID}/products/{productID}/offering`

@@ -1,8 +1,8 @@
 # ローカルAtlas migration
 
-## 現在の利用状態（2026-11-01）
+## 現在の利用状態（2026-12-12）
 
-`sauna_atlas_replay`は現在ローカルAPI/Webの利用中DBであり、使い捨てではない。`scripts/local_migrations.py test`はそのpublic schemaをresetするため、現在のDBでは実行しない。所有markerが一致しても利用中データを破棄する許可にはならない。fixtureの掃除は自分が作成した正確なIDを照合して個別に行い、schema/DB/volumeをresetしない。
+`sauna_atlas_replay`は現在ローカルAPI/Webの利用中DBであり、使い捨てではない。`scripts/local_migrations.py test --base <trusted-full-SHA>` は `migration_ci.py --runtime apple` に委譲し、新規VMで検証する。既存のreplay DBは操作しない。所有markerが一致しても利用中データを破棄する許可にはならない。fixtureの掃除は自分が作成した正確なIDを照合して個別に行い、schema/DB/volumeをresetしない。
 
 以下のscratch準備・reset手順と実行結果は初期段階の履歴であり、現在の実行許可や最新CIの証明ではない。migrationの受入条件はIssue8で別途追跡する。新規の使い捨て検証環境が必要なら利用中の固定名へ流用せず、隔離と所有の設計を先に行う。
 
@@ -26,7 +26,7 @@ trusted baseのguard moduleをGitから取り出して実行し、既存migratio
 
 ローカルはnetwork none、host portなし、read-only rootfs、一時tmpfs、public inputのread-only mountだけを使う。UUID名/所有labelを確認して自分のcontainerだけをcleanupする。GitHub Actionsは標準のjob containerを使い、job network自体をnoneにしているとは主張しない。DBは同じsocket-only制限を使い、postgres実行環境からGitHub/PG/Atlasの継承環境を除外する。公式Atlas Community1.3.0はOS/arch別の固定SHA256を照合してから実行する。
 
-検証内容は空DBへのapply、二度目のrevision journal byte同一、schema.sqlとの差分なし、実driftの検出とcolumn保持、明示したcanary除去後の差分なし、制限された実app接続による4つのSQL suite。fixtureはROLLBACKされる。正本・既存migrationは変更しない。ローカルでCIのLinux amd64 job全体を実行したとは扱わず、その結果はPRの実CIで確認する。
+検証内容は空DBへのapply、二度目のrevision journal byte同一、schema.sqlとの差分なし、実driftの検出とcolumn保持、明示したcanary除去後の差分なし、制限された実app接続による8つのSQL suite。fixtureはROLLBACKされる。正本・既存migrationは変更しない。ローカルでCIのLinux amd64 job全体を実行したとは扱わず、その結果はPRの実CIで確認する。
 
 CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだけfetched origin/main）、manual実行の必須base_shaから選ぶ。完全SHA・commit存在・HEADのancestor・過去migrationの存在を検証し、HEAD自身への暗黙fallbackは設けない。manual入力もレビュー済みmain履歴のSHAを指定する。
 
@@ -40,8 +40,6 @@ CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだ�
 .venv/bin/python scripts/local_migrations.py generate --name describe_change
 # trusted baseは既存migrationが入ったcommit。CI導入時はPR base SHAを指定する
 .venv/bin/python scripts/local_migrations.py guard --base HEAD
-# 初期の使い捨て環境だけの破壊的検証。現在のreplay DBでは実行禁止。
-# .venv/bin/python scripts/local_migrations.py test
 # review後、ローカル開発DBだけへforward apply
 .venv/bin/python scripts/local_migrations.py apply
 .venv/bin/python scripts/local_migrations.py verify
@@ -57,7 +55,7 @@ Atlas Community1.3.0は公式versioned binaryと公開SHA256を照合し、ワ�
 
 承認済みadmin passwordをprivate一時HCL（directory0700/file0600）に読み込み、完了時に削除する。URL/secretをargv・environment・diagnosticsへ出さない。接続先は固定loopbackのみ。別のAPIキーや鍵は生成しない。
 
-`sauna_local`は永続開発DB。`sauna_atlas_dev`と`sauna_atlas_replay`は専用scratch DBで、作成者ownerとDB commentを照合する。Atlas dev処理はdev DBを変更し、testはowned replayのpublic schemaだけをresetする。名前が一致しても所有marker不一致なら停止する。業務テストのsynthetic fixtureはreplay内でROLLBACKする。
+`sauna_local`は永続開発DB。`sauna_atlas_dev`と`sauna_atlas_replay`は専用scratch DBで、作成者ownerとDB commentを照合する。Atlas dev処理はdev DBを変更し、旧版のtestはreplayのpublic schemaをresetしていた。現行のtestは新規VMだけを使う。名前が一致しても所有marker不一致なら停止する。業務テストのsynthetic fixtureはreplay内でROLLBACKする。
 
 migration ownerはadmin。appは業務6tablesおよびchallenge状態tableへのSELECT/INSERT/UPDATE/DELETEとschema USAGEのみ。schema CREATE、TRUNCATE、table ownership、admin membership、revision table権限は与えない。これはDDL権限分離であり、全行の施設別閲覧認可ではない。
 

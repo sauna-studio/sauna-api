@@ -1149,6 +1149,37 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/products/{productID}/availability:
+    get:
+      operationId: getProductAvailability
+      tags: [ProductCatalog]
+      summary: Check remaining inventory for one published product
+      description: >-
+        Search the entire interval from startsAt (inclusive) to endsAt (exclusive).
+        Both timestamps must use UTC whole minutes in YYYY-MM-DDTHH:mm:00Z form.
+        The end must follow the start by at most 366 days. Business days use Asia/Tokyo.
+        The party size applies to the product's guest limit and to shared seat demand.
+        A search does not hold inventory or guarantee a reservation.
+      security: []
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: startsAt, in: query, required: true, schema: {$ref: '#/components/schemas/AvailabilityMinute'}}
+      - {name: endsAt, in: query, required: true, schema: {$ref: '#/components/schemas/AvailabilityMinute'}}
+      - {name: people, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 2147483647, default: 1}}
+      responses:
+        '200':
+          description: >-
+            Remaining seats for shared sauna or whole resources for private sauna and tents.
+            Shared seats still count when fewer than the requested party size remain.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductAvailability'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /staff/facilities/{facilityID}/offerings:
     get:
       operationId: staffListOfferings
@@ -1281,6 +1312,30 @@ components:
     ProductKind:
       type: string
       enum: [private_sauna, shared_sauna, day_tent, overnight_tent]
+    AvailabilityMinute:
+      type: string
+      minLength: 20
+      maxLength: 20
+      pattern: '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:00Z$'
+    AvailabilityUnit:
+      type: string
+      enum: [seats, resources]
+    AvailabilityStatus:
+      type: string
+      enum: [available, sold_out, closed, party_too_large]
+      description: >-
+        available means the requested party fits. sold_out means too few seats or no whole resources remain.
+        closed covers intervals outside the sale schedule, missing rules or a facility closure.
+        party_too_large means the party exceeds the product's guest limit.
+    ProductAvailability:
+      type: object
+      additionalProperties: false
+      required: [remaining, unit, status, guaranteed]
+      properties:
+        remaining: {type: integer, minimum: 0, maximum: 9007199254740991}
+        unit: {$ref: '#/components/schemas/AvailabilityUnit'}
+        status: {$ref: '#/components/schemas/AvailabilityStatus'}
+        guaranteed: {type: boolean, const: false}
     ProductOffering:
       type: object
       additionalProperties: false

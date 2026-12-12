@@ -93,3 +93,52 @@ WITH authorized AS MATERIALIZED (
 SELECT p.facility_id,p.id,p.name,p.published,o.kind,o.capacity,o.minimum_duration_minutes,
        o.maximum_duration_minutes,o.minimum_nights,o.maximum_nights
 FROM publication AS p JOIN offering AS o ON o.facility_id=p.facility_id AND o.product_id=p.id;
+
+-- name: ProductAvailability :many
+WITH eligible AS (
+    SELECT p.facility_id,p.id,p.kind,o.capacity,o.minimum_duration_minutes,
+           o.maximum_duration_minutes,o.minimum_nights,o.maximum_nights
+    FROM public.products AS p
+    JOIN public.facilities AS f ON f.id=p.facility_id
+    JOIN public.product_offerings AS o ON o.facility_id=p.facility_id AND o.product_id=p.id AND o.kind=p.kind
+    WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+      AND p.published=true AND f.time_zone='Asia/Tokyo'
+), blocks AS (
+    SELECT b.facility_id,b.resource_id
+    FROM public.inventory_blocks AS b
+    WHERE b.facility_id=sqlc.arg(facility_id) AND b.released_at IS NULL
+      AND b.starts_at<sqlc.arg(ends_at) AND b.ends_at>sqlc.arg(starts_at)
+), free_by_resource AS (
+    SELECT r.id,
+           CASE WHEN p.kind='shared_sauna' THEN
+                CASE WHEN bool_or(c.product_kind='private_sauna') THEN 0
+                     ELSE r.capacity-count(DISTINCT c.seat_slots) END
+                WHEN count(c.id)=0 THEN 1 ELSE 0 END AS free_units
+    FROM eligible AS p
+    JOIN public.inventory_product_resources AS m
+      ON m.facility_id=p.facility_id AND m.product_id=p.id AND m.product_kind=p.kind
+    JOIN public.inventory_resources AS r
+      ON r.facility_id=m.facility_id AND r.id=m.resource_id AND r.kind=m.resource_kind
+    LEFT JOIN public.inventory_claims AS c
+      ON c.facility_id=r.facility_id AND c.resource_id=r.id AND c.released_at IS NULL
+      AND tstzrange(c.starts_at,c.ends_at,'[)') && tstzrange(sqlc.arg(starts_at),sqlc.arg(ends_at),'[)')
+      AND NOT EXISTS (
+          SELECT 1 FROM public.inventory_hold_expirations AS h
+          WHERE h.facility_id=c.facility_id AND h.claim_id=c.id AND h.expires_at<=statement_timestamp()
+      )
+    WHERE r.enabled AND NOT EXISTS (
+        SELECT 1 FROM blocks AS b WHERE b.facility_id=r.facility_id AND b.resource_id=r.id
+    )
+    GROUP BY r.facility_id,r.id,r.capacity,p.kind
+)
+SELECT p.kind,p.capacity,p.minimum_duration_minutes,p.maximum_duration_minutes,p.minimum_nights,p.maximum_nights,
+       s.kind AS rule_kind,s.slot_minutes,s.check_in_minute,s.check_out_minute,
+       d.opens_at,d.closes_at,statement_timestamp()::timestamptz AS sampled_at,
+       EXISTS(SELECT 1 FROM blocks WHERE resource_id IS NULL) AS facility_closed,
+       COALESCE((SELECT sum(free_units) FROM free_by_resource),0)::bigint AS remaining
+FROM eligible AS p
+LEFT JOIN public.product_sales_rules AS s
+  ON s.facility_id=p.facility_id AND s.product_id=p.id AND s.kind=p.kind
+LEFT JOIN public.product_openings AS d
+  ON d.facility_id=s.facility_id AND d.product_id=s.product_id
+  AND d.opens_at<=sqlc.arg(ends_at) AND d.closes_at>sqlc.arg(starts_at);
