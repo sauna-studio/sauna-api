@@ -84,7 +84,7 @@ struct CheckoutCoordinator: Sendable {
                 try await store.release(latest)
                 return nil
             case .paid(let paymentID, let paidAt):
-                guard latest.row.paymentID == nil || latest.row.paymentID == paymentID else {
+                if let known = latest.row.paymentID, !paymentID.utf8.elementsEqual(known.utf8) {
                     throw InventoryError.unavailable
                 }
                 let createdSecond = latest.row.createdAt.timeIntervalSince1970.rounded(.down)
@@ -126,7 +126,8 @@ struct CheckoutCoordinator: Sendable {
         let validID = result.refundID.map { CheckoutAttempt.validID($0, prefix: "re_") }
             ?? (result.state == .failed && attempt.row.refundID == nil)
         guard !result.liveMode, validID,
-              result.paymentID == paymentID, result.currency == attempt.order.currency,
+              result.paymentID.utf8.elementsEqual(paymentID.utf8),
+              result.currency.utf8.elementsEqual(attempt.order.currency.utf8),
               result.amountMinor == attempt.order.totalMinor,
               attempt.row.refundID == nil || result.refundID == attempt.row.refundID else {
             throw InventoryError.unavailable
