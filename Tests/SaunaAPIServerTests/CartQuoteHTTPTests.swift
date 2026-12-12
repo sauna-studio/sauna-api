@@ -159,6 +159,8 @@ struct CartFixture: Sendable {
     }
 }
 
+// Each fixture owns a separate four-connection pool. Run one fixture
+// per suite at a time, keeping concurrent requests within each race.
 func withCart(lifetime: Int? = 300, holdLifetime: Int? = nil, setup: TestingSetup = .live,
               checkoutGateway: (any CheckoutGateway)? = nil,
               _ body: @escaping @Sendable (CartFixture, any TestClientProtocol) async throws -> Void) async throws {
@@ -219,6 +221,7 @@ func checkFailure(_ response: TestResponse, _ status: HTTPResponse.Status) {
     }
 }
 
+@Suite(.serialized)
 struct CartQuoteHTTPTests {
     @Test func serverUsesTenMinutesUnlessAnExplicitLifetimeIsConfigured() {
         #expect(ServerConfiguration.parseCartQuoteLifetime("1") == 1)

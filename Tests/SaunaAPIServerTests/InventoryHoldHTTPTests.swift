@@ -175,6 +175,7 @@ extension CartFixture {
     }
 }
 
+@Suite(.serialized)
 struct InventoryHoldHTTPTests {
     @Test func defaultLifetimeIsFifteenMinutesAndOverridesAreBounded() {
         #expect(ServerConfiguration.parseInventoryHoldLifetime(nil) == 900)

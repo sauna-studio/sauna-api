@@ -86,7 +86,7 @@ extension CartFixture {
     }
 }
 
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated PostgreSQL fixture database"))
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated PostgreSQL fixture database"))
 struct ReservationHTTPTests {
     @Test func concurrentRetriesKeepBothPricesAndTheOriginalDeadlineAfterQuoteExpiry() async throws {
         try await withCart(holdLifetime: 180, setup: .ahc()) { f, client in
