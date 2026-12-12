@@ -9,15 +9,15 @@ import Testing
 @testable import SaunaAPIIdentity
 @testable import SaunaAPIServer
 
-private let cartCSRF = HTTPField.Name("X-Sauna-CSRF")!
+let cartCSRF = HTTPField.Name("X-Sauna-CSRF")!
 private let cartOrigin = "http://localhost:5173"
 
-private func customerHeaders(_ grant: SessionGrant) -> HTTPFields {
+func customerHeaders(_ grant: SessionGrant) -> HTTPFields {
     [.origin: cartOrigin, .cookie: "__Host-sauna-customer-session=" + grant.token.encoded,
      cartCSRF: grant.session.csrfToken, .contentType: "application/json"]
 }
 
-private struct CartFixture: Sendable {
+struct CartFixture: Sendable {
     let base: FacilityHTTPFixture
     let shared = UUID(), stay = UUID()
     var facility: UUID { base.facilityA }
@@ -71,6 +71,10 @@ private struct CartFixture: Sendable {
     }
 
     func cleanup() async throws {
+        try await execute("DELETE FROM public.inventory_hold_expirations WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.inventory_hold_claims WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.inventory_claims WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.inventory_holds WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.cart_quote_items WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.cart_quotes WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.inventory_blocks WHERE facility_id=\(facility)")
@@ -91,8 +95,21 @@ private struct CartFixture: Sendable {
         #expect(counts == [[quotes, items, 0]])
     }
 
-    func create(_ client: any TestClientProtocol) async throws -> QuoteResponse {
-        let response = try await client.execute(uri: path, method: .post, headers: headers, body: .init(string: body))
+    func customer(for user: UUID) async throws -> SessionGrant {
+        let rows = try await base.pool.query("SELECT id FROM public.passkey_credentials WHERE user_id=\(user)")
+        var credentials = [Data]()
+        for try await id in rows.decode(Data.self) { credentials.append(id) }
+        let credential = try #require(credentials.first)
+        return try await base.pool.withConnection { connection in
+            try await SessionStore.issue(on: connection, userID: user, credentialID: credential,
+                                         relyingParty: .customer, ttlSeconds: 300)
+        }
+    }
+
+    func create(_ client: any TestClientProtocol, as customer: SessionGrant? = nil,
+                payload: String? = nil) async throws -> QuoteResponse {
+        let response = try await client.execute(uri: path, method: .post, headers: customerHeaders(customer ?? base.customer),
+                                                body: .init(string: payload ?? body))
         return try decodeQuote(response)
     }
 
@@ -104,14 +121,15 @@ private struct CartFixture: Sendable {
     }
 }
 
-private func withCart(lifetime: Int? = 300,
-                      _ body: @escaping @Sendable (CartFixture, any TestClientProtocol) async throws -> Void) async throws {
+func withCart(lifetime: Int? = 300, holdLifetime: Int? = nil, setup: TestingSetup = .live,
+              _ body: @escaping @Sendable (CartFixture, any TestClientProtocol) async throws -> Void) async throws {
     try await withFacilityHTTPFixture { base in
         let fixture = CartFixture(base: base)
         do {
             try await fixture.prepare()
-            let app = try makeApplication(configuration: .init(), api: .init(authenticationClient: base.pool, cartQuoteLifetimeSeconds: lifetime))
-            try await app.test(.live) { client in try await body(fixture, client) }
+            let app = try makeApplication(configuration: .init(), api: .init(authenticationClient: base.pool,
+                cartQuoteLifetimeSeconds: lifetime, inventoryHoldLifetimeSeconds: holdLifetime))
+            try await app.test(setup) { client in try await body(fixture, client) }
         } catch {
             try await fixture.cleanup()
             throw error
@@ -120,7 +138,7 @@ private func withCart(lifetime: Int? = 300,
     }
 }
 
-private struct QuoteResponse: Decodable, Equatable {
+struct QuoteResponse: Decodable, Equatable {
     struct Line: Decodable, Equatable {
         let productID: UUID
         let kind, startsAt, endsAt: String
@@ -148,7 +166,7 @@ private func decodeQuote(_ response: TestResponse) throws -> QuoteResponse {
     return try JSONDecoder().decode(QuoteResponse.self, from: data)
 }
 
-private func checkFailure(_ response: TestResponse, _ status: HTTPResponse.Status) {
+func checkFailure(_ response: TestResponse, _ status: HTTPResponse.Status) {
     #expect(response.status == status)
     #expect(response.headers[.cacheControl] == "no-store")
     #expect(response.headers[.contentType] == "application/problem+json")
@@ -162,10 +180,11 @@ private func checkFailure(_ response: TestResponse, _ status: HTTPResponse.Statu
 }
 
 struct CartQuoteHTTPTests {
-    @Test func serverLifetimeRequiresExplicitBoundedSeconds() {
+    @Test func serverUsesTenMinutesUnlessAnExplicitLifetimeIsConfigured() {
         #expect(ServerConfiguration.parseCartQuoteLifetime("1") == 1)
         #expect(ServerConfiguration.parseCartQuoteLifetime("86400") == 86400)
-        let invalid: [String?] = [nil, "", "-1", "0", " 1", "1.0", "86401", "999999999999999999999"]
+        #expect(ServerConfiguration.parseCartQuoteLifetime(nil) == 600)
+        let invalid: [String?] = ["", "-1", "0", " 1", "1.0", "86401", "999999999999999999999"]
         for value in invalid {
             #expect(ServerConfiguration.parseCartQuoteLifetime(value) == nil)
         }
@@ -204,14 +223,7 @@ struct CartQuoteHTTPTests {
         try await withCart { f, client in
             let quote = try await f.create(client)
             let path = f.path + "/\(quote.quoteID)"
-            let rows = try await f.base.pool.query("SELECT id FROM public.passkey_credentials WHERE user_id=\(f.base.managerID)")
-            var credentials = [Data]()
-            for try await id in rows.decode(Data.self) { credentials.append(id) }
-            let credential = try #require(credentials.first)
-            let other = try await f.base.pool.withConnection { connection in
-                try await SessionStore.issue(on: connection, userID: f.base.managerID, credentialID: credential,
-                                             relyingParty: .customer, ttlSeconds: 300)
-            }
+            let other = try await f.customer(for: f.base.managerID)
             try await f.reject(client, .notFound, uri: path, headers: customerHeaders(other))
             try await f.reject(client, .notFound, uri: "/facilities/\(f.base.facilityB)/cart-quotes/\(quote.quoteID)")
             try await f.reject(client, .notFound, uri: f.path + "/\(UUID())")

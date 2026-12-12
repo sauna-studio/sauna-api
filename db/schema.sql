@@ -254,8 +254,47 @@ CREATE TABLE public.cart_quote_items (
 );
 CREATE INDEX cart_items_product_idx ON public.cart_quote_items (facility_id, product_id);
 
--- State transitions, price calculation, item totals, inventory holds and payment
--- confirmation require transaction/application rules in subsequent Issues.
+-- A facility and quote ID alone would allow another customer's quote to be held.
+CREATE UNIQUE INDEX cart_quotes_owner_idx ON public.cart_quotes (facility_id, id, user_id);
+CREATE TABLE public.inventory_holds (
+    facility_id uuid NOT NULL,
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL,
+    quote_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    created_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    state text NOT NULL DEFAULT 'held',
+    PRIMARY KEY (facility_id, id),
+    CONSTRAINT inventory_holds_request_unique UNIQUE (facility_id, user_id, request_id),
+    CONSTRAINT inventory_holds_quote_unique UNIQUE (facility_id, quote_id),
+    CONSTRAINT inventory_holds_quote_identity UNIQUE (facility_id, id, quote_id),
+    CONSTRAINT inventory_holds_owner_fk FOREIGN KEY (facility_id, quote_id, user_id)
+        REFERENCES public.cart_quotes (facility_id, id, user_id),
+    CONSTRAINT inventory_holds_time_valid CHECK (isfinite(created_at) AND isfinite(expires_at) AND created_at < expires_at),
+    CONSTRAINT inventory_holds_state_valid CHECK (state IN ('held', 'pending_payment', 'confirmed', 'expired', 'cancelled'))
+);
+CREATE INDEX inventory_holds_expiry_idx ON public.inventory_holds (facility_id, expires_at) WHERE state = 'held';
+CREATE UNIQUE INDEX inventory_holds_active_user_idx ON public.inventory_holds (facility_id, user_id)
+    WHERE state IN ('held', 'pending_payment');
+
+CREATE TABLE public.inventory_hold_claims (
+    facility_id uuid NOT NULL,
+    hold_id uuid NOT NULL,
+    quote_id uuid NOT NULL,
+    position integer NOT NULL,
+    claim_id uuid NOT NULL,
+    PRIMARY KEY (facility_id, claim_id),
+    CONSTRAINT hold_claims_hold_fk FOREIGN KEY (facility_id, hold_id, quote_id)
+        REFERENCES public.inventory_holds (facility_id, id, quote_id),
+    CONSTRAINT hold_claims_item_fk FOREIGN KEY (facility_id, quote_id, position)
+        REFERENCES public.cart_quote_items (facility_id, quote_id, position),
+    CONSTRAINT hold_claims_claim_fk FOREIGN KEY (facility_id, claim_id)
+        REFERENCES public.inventory_claims (facility_id, id)
+);
+CREATE INDEX hold_claims_hold_idx ON public.inventory_hold_claims (facility_id, hold_id, position);
+
+-- Reservation and payment state transitions require transaction/application rules.
 CREATE TABLE public.reservations (
     facility_id uuid NOT NULL,
     id uuid NOT NULL DEFAULT gen_random_uuid(),

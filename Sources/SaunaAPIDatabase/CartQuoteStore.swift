@@ -28,7 +28,7 @@ struct CartQuoteStore: Sendable {
         return quote
     }
 
-    func revalidate(quoteID: UUID) async throws -> CartQuote {
+    func revalidate(quoteID: UUID, forHold: Bool = false) async throws -> CartQuote {
         let rows = try await query(CatalogQueries.ownedCartItems(facilityID: facilityID, quoteID: quoteID,
             userID: subject.userID)).map(CatalogQueries.OwnedCartItemsRow.init(row:))
         guard let first = rows.first, rows.count <= 16,
@@ -42,7 +42,7 @@ struct CartQuoteStore: Sendable {
         let quote: CartQuote
         do {
             quote = try await calculate(id: quoteID, people: first.people, requests: requests,
-                sampledAt: clock(), issuedAt: first.issuedAt, lifetime: lifetime)
+                sampledAt: clock(), issuedAt: first.issuedAt, lifetime: lifetime, forHold: forHold)
         } catch FacilityStoreError.invalidInput {
             throw FacilityStoreError.notAvailable
         }
@@ -58,7 +58,7 @@ struct CartQuoteStore: Sendable {
     }
 
     private func calculate(id: UUID, people: Int, requests: [CartItemRequest], sampledAt: Date,
-                           issuedAt: Date, lifetime: Int) async throws -> CartQuote {
+                           issuedAt: Date, lifetime: Int, forHold: Bool = false) async throws -> CartQuote {
         var items: [BookingQuote] = []
         for request in requests {
             let interval = request.interval
@@ -78,7 +78,10 @@ struct CartQuoteStore: Sendable {
                 conditions: sales.conditions, currency: first.currency, unitPriceMinor: first.unitPriceMinor,
                 issuedAt: issuedAt)
             let required = kind == .sharedSauna ? people : max(1, request.tents)
-            guard first.remaining >= required else { throw FacilityStoreError.notAvailable }
+            guard first.remaining >= required else {
+                if forHold { throw InventoryError.conflict }
+                throw FacilityStoreError.notAvailable
+            }
             items.append(item)
         }
         return try CartQuote(quoteID: id, items: items)
@@ -93,7 +96,7 @@ struct CartQuoteStore: Sendable {
         }
     }
 
-    private func clock() async throws -> Date {
+    func clock() async throws -> Date {
         guard let row = try await query(CatalogQueries.cartClock()).first else { throw FacilityStoreError.unavailable }
         return try CatalogQueries.CartClockRow(row: row).sampledAt
     }

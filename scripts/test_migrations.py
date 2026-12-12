@@ -114,6 +114,13 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertIn(f'GRANT SELECT, INSERT ON {quotes} TO sauna_app;', sql)
         for name in migrations.QUOTE_TABLES:
             self.assertNotIn('public.' + name, crud_grant)
+        self.assertEqual(migrations.HOLD_TABLES, ('inventory_holds', 'inventory_hold_claims', 'inventory_hold_expirations'))
+        holds = ', '.join('public.' + name for name in migrations.HOLD_TABLES)
+        self.assertIn(f'REVOKE ALL ON {holds} FROM PUBLIC, sauna_app;', sql)
+        self.assertIn(f'GRANT SELECT, INSERT ON {holds} TO sauna_app;', sql)
+        self.assertIn('GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;', sql)
+        for name in migrations.HOLD_TABLES:
+            self.assertNotIn('public.' + name, crud_grant)
         self.assertIn(f'REVOKE ALL ON {audit_table} FROM PUBLIC, sauna_app;', sql)
         self.assertIn(f'GRANT INSERT (claim_token, facility_id, user_id) ON {audit_table} TO sauna_app;', sql)
         self.assertNotIn('GRANT CREATE', sql)

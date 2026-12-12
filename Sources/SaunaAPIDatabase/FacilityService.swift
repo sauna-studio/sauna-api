@@ -87,3 +87,23 @@ extension FacilityService {
         } catch { throw catalogError(error) }
     }
 }
+
+extension FacilityService {
+    package func createInventoryHold(facilityID: UUID, quoteID: UUID, requestID: UUID,
+                                     lifetimeSeconds: Int, csrfToken: String) async throws -> InventoryHold {
+        guard relyingParty == .customer else { throw AuthenticationError.rejected }
+        try token.verifyCSRF(csrfToken)
+        do {
+            // After waiting for the facility, the next statement must see any hold committed ahead of us.
+            return try await SessionStore(client: client, relyingParty: relyingParty)
+                .withSessionTransaction(token: token) { connection, session in
+                    let cart = CartQuoteStore(connection: connection, facilityID: facilityID,
+                                              subject: session.subject, token: token)
+                    return try await InventoryHoldStore(cart: cart).create(
+                        quoteID: quoteID, requestID: requestID, lifetimeSeconds: lifetimeSeconds)
+                }
+        } catch let error as FacilityStoreError {
+            throw error
+        } catch { throw inventoryError(error) }
+    }
+}

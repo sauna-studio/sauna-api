@@ -130,24 +130,25 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC, sauna_app;
 GRANT USAGE ON SCHEMA public TO sauna_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO sauna_app;
 REVOKE ALL ON public.atlas_schema_revisions FROM sauna_app;
-REVOKE INSERT,UPDATE,DELETE ON public.product_sales_rules, public.product_openings,
-    public.inventory_hold_expirations, public.inventory_blocks FROM sauna_app;
+REVOKE INSERT,UPDATE,DELETE ON public.product_sales_rules, public.product_openings, public.inventory_blocks FROM sauna_app;
+REVOKE UPDATE,DELETE ON public.inventory_holds, public.inventory_hold_claims, public.inventory_hold_expirations FROM sauna_app;
+GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;
 REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON public.workspace_employment_revocation_audit TO sauna_app;
 SQL
-availability_tables='public.product_sales_rules, public.product_openings, public.inventory_hold_expirations, public.inventory_blocks'
+availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 count=0
 for file in "$run_dir"/db/tests/*.sql; do
     [[ -f $file && ! -L $file ]]
     if [[ ${file##*/} == 008_availability.sql ]]; then
         # Only this rollback fixture needs to write the read-only availability inputs.
-        psql_cmd sauna_admin sauna_atlas_replay -c "GRANT INSERT,UPDATE ON $availability_tables TO sauna_app" > /dev/null
+        psql_cmd sauna_admin sauna_atlas_replay -c "GRANT INSERT,UPDATE ON $availability_tables TO sauna_app; GRANT UPDATE ON public.inventory_hold_expirations TO sauna_app" > /dev/null
     fi
     psql_cmd sauna_app sauna_atlas_replay --file="$file" > "$run_dir/app-test.log" 2>&1
     if [[ ${file##*/} == 008_availability.sql ]]; then
-        psql_cmd sauna_admin sauna_atlas_replay -c "REVOKE INSERT,UPDATE ON $availability_tables FROM sauna_app" > /dev/null
+        psql_cmd sauna_admin sauna_atlas_replay -c "REVOKE INSERT,UPDATE ON $availability_tables FROM sauna_app; REVOKE UPDATE ON public.inventory_hold_expirations FROM sauna_app" > /dev/null
     fi
     count=$((count + 1))
 done
@@ -156,8 +157,7 @@ psql_cmd sauna_app sauna_atlas_replay <<'SQL' > /dev/null
 DO $$
 DECLARE input regclass;
 BEGIN
-    FOREACH input IN ARRAY ARRAY['public.product_sales_rules', 'public.product_openings',
-                                  'public.inventory_hold_expirations', 'public.inventory_blocks']::regclass[] LOOP
+    FOREACH input IN ARRAY ARRAY['public.product_sales_rules', 'public.product_openings', 'public.inventory_blocks']::regclass[] LOOP
         IF NOT has_table_privilege(input, 'SELECT') OR has_table_privilege(input, 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
             RAISE EXCEPTION 'Expected read-only availability tables';
         END IF;
