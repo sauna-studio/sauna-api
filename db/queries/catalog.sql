@@ -15,6 +15,16 @@ FROM public.products AS p
 JOIN public.product_offerings AS o ON o.facility_id=p.facility_id AND o.product_id=p.id AND o.kind=p.kind
 WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(id) AND p.published=true;
 
+-- name: PublishedPrice :one
+SELECT p.currency,p.unit_price_minor,o.capacity,o.minimum_duration_minutes,
+       o.maximum_duration_minutes,o.minimum_nights,o.maximum_nights,
+       clock_timestamp()::timestamptz AS issued_at
+FROM public.products AS p
+JOIN public.facilities AS f ON f.id=p.facility_id
+JOIN public.product_offerings AS o ON o.facility_id=p.facility_id AND o.product_id=p.id AND o.kind=p.kind
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(id)
+  AND p.kind=sqlc.arg(kind) AND p.published=true AND f.time_zone='Asia/Tokyo';
+
 -- name: StaffProducts :many
 -- sqlc-swift-nullable: facility_id,id,name,published,kind,capacity,minimum_duration_minutes,maximum_duration_minutes,minimum_nights,maximum_nights
 -- sqlc1.31.1 misses the nested LEFT JOIN sentinel. See sauna-api#101.
