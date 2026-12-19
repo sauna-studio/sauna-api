@@ -327,7 +327,7 @@ class MigrationPolicyTests(unittest.TestCase):
         expected = [
             'REVOKE ALL ON public.checkout_event_receipts FROM PUBLIC, sauna_app;',
             'GRANT SELECT ON public.checkout_event_receipts TO sauna_app;',
-            'GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id) '
+            'GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id, recovered) '
             'ON public.checkout_event_receipts TO sauna_app;',
         ]
         restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')

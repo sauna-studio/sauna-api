@@ -12,7 +12,7 @@ private let endpoint = "/webhooks/stripe/checkout"
 private let signatureField = HTTPField.Name("Stripe-Signature")!
 private let now: Int64 = 1_700_000_100
 
-private extension CartFixture {
+extension CartFixture {
     func firstPaymentSecond(_ booking: ReservationResponse) async throws -> Date {
         let rows = try await base.pool.query("""
             SELECT date_trunc('second', created_at) FROM public.checkout_attempts
@@ -23,7 +23,7 @@ private extension CartFixture {
     }
 }
 
-private func withWebhook(
+func withWebhook(
     _ pool: PostgresClient, _ test: @escaping @Sendable (any TestClientProtocol) async throws -> Void
 ) async throws {
     let receiver = try StripeCheckoutWebhook(client: pool, endpointKey: CheckoutEventFixture.testKey, currentTime: { now })
@@ -34,7 +34,7 @@ private func withWebhook(
     try await app.test(.live, test)
 }
 
-private func deliver(
+func deliver(
     _ client: any TestClientProtocol, _ bytes: Data, expecting status: HTTPResponse.Status,
     at timestamp: Int64 = now, path: String = endpoint, headers: HTTPFields? = nil
 ) async throws {

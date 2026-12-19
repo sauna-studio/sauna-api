@@ -51,7 +51,9 @@ trusted base の guard を Git から取り出し、既存 migration SQL のバ�
 
 [#153](https://github.com/sauna-studio/sauna-api/issues/153) で事前審査する `20261219100012_verified_checkout_confirmation.sql` は `checkout_attempts.checkout_release_valid` を単一の ALTER 文で同名の検証済み CHECK に置き換える。従来の条件に `confirmed` かつ `paid_on_time` だけを追加する。[審査対象の全文](../scripts/test_migrations.py) と一致するファイル名と全バイトの SHA-256 を [guard](../scripts/local_migrations.py) で固定する。この版の別名、末尾改行の変更、他の制約への置換、追加の SQL は許容しない。ほかの版での DROP も許可しない。
 
-[#177](https://github.com/sauna-studio/sauna-api/issues/177) の事前審査は `20261219123305_recovered_checkout_event.sql` に限定する。`checkout_event_receipts` で初回に個別取得した成功イベントを区別するため、既定値 false の必須列 `recovered` と、true には入金済みを要求する CHECK を一つの ALTER 文で追加する。上記と同じく版ごとにファイル名と全バイトを固定し、両版の入れ替えや別の列追加を拒否する。審査対象にも過去の履歴との照合と版の順序検査を適用する。SQL と権限の導入は [#176](https://github.com/sauna-studio/sauna-api/issues/176) で扱う。
+[#177](https://github.com/sauna-studio/sauna-api/issues/177) の事前審査は `20261219123305_recovered_checkout_event.sql` に限定する。`checkout_event_receipts` で初回に個別取得した成功イベントを区別するため、既定値 false の必須列 `recovered` と、true には入金済みを要求する CHECK を一つの ALTER 文で追加する。上記と同じく版ごとにファイル名と全バイトを固定し、両版の入れ替えや別の列追加を拒否する。審査対象にも過去の履歴との照合と版の順序検査を適用する。[#176](https://github.com/sauna-studio/sauna-api/issues/176) でこの SQL を適用し、通常アプリに新しい列の INSERT を許す。既存の受領と HTTP 受領の既定値は false。受領時刻の指定や更新・削除を許可しない。確定専用処理は取得経路を参照せず、従来の権限を維持する。
+
+既存データの移行検査では使い捨ての PostgreSQL 18 に旧スキーマと合成した受領188件・履歴3件を用意し、既存の全項目と DB の受領時刻を適用後と比較した。未払いを回復済みとする追加は CHECK で拒否され、再適用後もジャーナルに変更はなかった。実際の制限権限での復旧は `python scripts/local_integration_db.py --restrict-employment-audit --filter ReceiptRecoveryDatabaseTests` で検証する。
 
 後続 PR では検査方針のマージ後の main を基準に、隔離した PostgreSQL 18 と Atlas Community 1.3.0 で差分を再生成する。生成時刻に由来する名前を除いて出力をバイト単位で照合し、一致した場合だけ予約済みのファイル名で配置する。最新の履歴全体から Atlas で atlas.sum を生成し、過去の SQL とチェックサム行が不変なことを確認する。新しい版が先に入った場合や生成結果に差がある場合は審査をやり直す。再実行、既存行の検証、状態の組み合わせ、権限の拒否を試す。実 DB でのロック時間、確定権限や入金の真偽の保証はこの検査の範囲に含まれない。
 
