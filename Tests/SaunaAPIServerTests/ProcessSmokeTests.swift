@@ -3,6 +3,7 @@ import Foundation
 import Hummingbird
 import HummingbirdTesting
 import PostgresNIO
+import SaunaAPIDatabase
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -175,10 +176,39 @@ extension WorkspaceEmploymentSchedulerTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PGDATABASE"] == "sauna_employment_worker_test", "Requires isolated PostgreSQL fixture database"))
     func executableStartsSyntheticEmploymentWorkerAndExitsWithSIGTERM() async throws {
-        try await withFacilityHTTPFixture(database: "sauna_employment_worker_test") { fixture in
-            let facilities = [fixture.facilityA, fixture.emptyFacility]
-            let user = fixture.managerID
-            _ = try await fixture.pool.query("""
+        let env = ProcessInfo.processInfo.environment
+        guard env["PGHOST"] == "127.0.0.1", env["PGPORT"] == "55433", env["PGUSER"] == "sauna_app" else {
+            throw LocalDatabaseError.invalidConfiguration
+        }
+        let configuration = try LocalDatabaseConfiguration(environment: env)
+        try await LocalDatabase.withClient(configuration: configuration, timeout: .seconds(30)) { pool in
+            // The worker needs memberships only. The restricted role cannot
+            // clean up Passkeys or audit rows. The owned VM is discarded.
+            let facilities = [UUID(), UUID()]
+            let user = UUID()
+            let enrolled = try await pool.query("""
+                WITH member AS (
+                    INSERT INTO public.users(id)
+                    SELECT \(user)::uuid
+                    WHERE current_database()='sauna_employment_worker_test'
+                      AND current_user='sauna_app' AND session_user='sauna_app'
+                      AND current_setting('sauna.disposable_integration',true)='on'
+                      AND NOT has_table_privilege('public.passkey_credentials','DELETE')
+                      AND NOT has_table_privilege('public.webauthn_challenges','DELETE')
+                      AND NOT has_any_column_privilege('public.workspace_employment_revocation_audit','SELECT')
+                      AND NOT has_table_privilege('public.workspace_employment_revocation_audit','DELETE')
+                    RETURNING id
+                ), sites AS (
+                    INSERT INTO public.facilities(id,name,time_zone)
+                    SELECT unnest(\(facilities)::uuid[]),'Synthetic worker fixture','Asia/Tokyo' FROM member
+                    RETURNING id
+                )
+                INSERT INTO public.facility_memberships(facility_id,user_id,role)
+                SELECT sites.id,member.id,'manager' FROM sites CROSS JOIN member
+                RETURNING 1
+                """).collect()
+            try #require(enrolled.count == 2)
+            _ = try await pool.query("""
                 INSERT INTO public.workspace_employment_rechecks
                     (facility_id, user_id, directory_user_id, customer_id, group_id, next_check_at)
                 VALUES
@@ -189,7 +219,7 @@ extension WorkspaceEmploymentSchedulerTests {
             let process = Process()
             process.executableURL = try executableURL()
             let port = Int.random(in: 49152...65535)
-            var environment = ProcessInfo.processInfo.environment.filter { ["PGPASSWORD_FILE", "PGHOST", "PGPORT", "PGUSER"].contains($0.key) }
+            var environment = env.filter { ["PGPASSWORD_FILE", "PGHOST", "PGPORT", "PGUSER"].contains($0.key) }
             environment["PORT"] = String(port)
             environment["BIND_HOST"] = "127.0.0.1"
             environment["PGDATABASE"] = "sauna_employment_worker_test"
@@ -215,7 +245,7 @@ extension WorkspaceEmploymentSchedulerTests {
                     return .exited(status: process.terminationStatus)
                 },
                 probe: {
-                    let rows = try await fixture.pool.query("""
+                    let rows = try await pool.query("""
                         SELECT status FROM public.facility_memberships
                         WHERE facility_id=\(facilities[0]) AND user_id=\(user)
                         """)
@@ -226,7 +256,7 @@ extension WorkspaceEmploymentSchedulerTests {
                     return (response as? HTTPURLResponse)?.statusCode == 200
                 }
             )
-            let ordinary = try await fixture.pool.query("""
+            let ordinary = try await pool.query("""
                 SELECT m.status, e.claim_token IS NULL FROM public.facility_memberships m
                 JOIN public.workspace_employment_rechecks e USING (facility_id, user_id)
                 WHERE m.facility_id=\(facilities[1]) AND m.user_id=\(user)

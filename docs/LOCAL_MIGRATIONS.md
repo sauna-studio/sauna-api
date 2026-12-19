@@ -71,6 +71,14 @@ CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだ�
 
 [制限権限の SQL 試験](../db/tests/012_checkout_attempts.sql)で、施設、予約、種別、照合値だけを追加・参照でき、記録時刻の指定と参照、更新、削除が拒否されることを確認する。Swift 統合試験の通常の使い捨て DB だけに後始末用の削除権限を追加する。直接 SQL を実行できる主体による誤った追加は防げない。状態と返金キー、決済 ID、他の処理が保存した結果の確認は[照合処理](CHECKOUT_ATTEMPTS.md)が担う。
 
+## 認証情報とチャレンジの列権限
+
+[#145](https://github.com/sauna-studio/sauna-api/issues/145) は、[認証用の2表](LOCAL_IDENTITY.md)を一括の更新・削除許可から外す。forward 適用用の設定、Atlas の再生、Swift 統合試験は同じ列を列挙し、表と列の既存権限を `PUBLIC` と `sauna_app` から取り消してから付与する。通常の Swift 試験の使い捨て DB では、この2表について削除だけを追加する。制限権限の VM では追加しない。
+
+[チャレンジ](../db/tests/002_challenges.sql)と[認証情報](../db/tests/003_authentication.sql)の試験では、実際のアプリ用ロールで列ごとの許可・拒否と行ロックを確認する。更新が認められない列の値に対する制約は新規行を使って検査する。権限設定だけを変更し、既存の SQL 履歴とテーブル定義は変更しない。既存環境には別途明示的な適用が必要になる。
+
+制限権限での社員再確認のプロセス試験は、VM の目印、接続先、アプリ用ロール、削除権限と監査の閲覧権限がないことを確認した上で、合成ユーザー1件と所属2件を投入する。認証情報やセッションは作らず、監査行と試験データは所有を確認した VM ごと破棄する。通常の試験では引き続き、認証済みのセッションから所属を失った施設だけが見えなくなることも検査する。
+
 ## 初期段階の正本と手順（履歴）
 
 `db/schema.sql`を正本とし、Atlas Communityで`db/migrations`のforward-only SQLと`atlas.sum`を生成する。生成後の過去SQLを編集せず、修正はschema更新と新しいmigrationで行う。既存開発DBやvolumeをresetしない。
@@ -98,7 +106,7 @@ Atlas Community1.3.0は公式versioned binaryと公開SHA256を照合し、ワ�
 
 `sauna_local`は永続開発DB。`sauna_atlas_dev`と`sauna_atlas_replay`は専用scratch DBで、作成者ownerとDB commentを照合する。Atlas dev処理はdev DBを変更し、旧版のtestはreplayのpublic schemaをresetしていた。現行のtestは新規VMだけを使う。名前が一致しても所有marker不一致なら停止する。業務テストのsynthetic fixtureはreplay内でROLLBACKする。
 
-migration ownerはadmin。appは業務6tablesおよびchallenge状態tableへのSELECT/INSERT/UPDATE/DELETEとschema USAGEのみ。schema CREATE、TRUNCATE、table ownership、admin membership、revision table権限は与えない。これはDDL権限分離であり、全行の施設別閲覧認可ではない。
+migration ownerはadmin。初期は業務6tablesとchallenge状態tableにDMLを許可した。現在の認証情報とチャレンジの権限は上記の列ごとの設定に従う。appにschema USAGEを許可し、schema CREATE、TRUNCATE、table ownership、admin membership、revision table権限は与えない。施設ごとの認可はAPIの操作ごとに検証する。
 
 ## schemaの保証と未実装
 

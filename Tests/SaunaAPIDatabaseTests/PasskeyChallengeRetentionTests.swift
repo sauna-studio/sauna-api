@@ -57,11 +57,17 @@ private func seedChallenge(
       SELECT transaction_timestamp() - interval '24 hours' + \(offsetSeconds)::integer * interval '1 second' AS expiry
     )
     INSERT INTO public.webauthn_challenges
-      (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at, consumed_at)
+      (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at)
     SELECT \(id), sha256(uuid_send(gen_random_uuid())), sha256(uuid_send(gen_random_uuid())),
-      'localhost', 'http://localhost:5173', \(purpose), expiry - interval '5 minutes', expiry,
-      CASE WHEN \(consumed) THEN expiry - interval '1 minute' END FROM t
+      'localhost', 'http://localhost:5173', \(purpose), expiry - interval '5 minutes', expiry FROM t
     """, logger: retentionLogger).collect()
+  if consumed {
+    let rows = try await connection.query("""
+      UPDATE public.webauthn_challenges SET consumed_at=expires_at - interval '1 minute'
+      WHERE id=\(id) AND consumed_at IS NULL RETURNING 1
+      """, logger: retentionLogger).collect()
+    try #require(rows.count == 1)
+  }
   if intent {
     _ = try await connection.query("""
       INSERT INTO public.passkey_registration_intents (challenge_id, user_id, user_handle)
