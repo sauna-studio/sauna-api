@@ -28,6 +28,10 @@ clientDataの未知propertyは[WebAuthn Level 3 CollectedClientData](https://www
 
 ## Passkey の保存とアプリの DB 権限
 
+[#184](https://github.com/sauna-studio/sauna-api/issues/184) では初回登録と再認証後の追加について、P-256 公開鍵の種類・アルゴリズム・曲線・2座標だけを受け付ける境界を検査する。[WebAuthn の公開鍵形式](https://www.w3.org/TR/webauthn-3/#sctn-attested-credential-data) と [COSE の EC2](https://www.rfc-editor.org/rfc/rfc9053.html#section-7.1.1) に従い、秘密鍵用の項目 `d`（ラベル `-4`）が混ざった場合は保存しない。拒否試験では仮想認証器の公開鍵にゼロ埋めの合成項目を追加し、秘密鍵は取り出さない。拒否時もチャレンジを再利用できない。
+
+本人が `GET /auth/passkeys` で確認できるのは未失効の認証情報の ID、作成時刻、利用歴があれば最終利用時刻、現在のセッションで利用したかの区分である。公開鍵本体や利用者ハンドルを返さない。この制限は HTTP で返す項目についてのもので、署名検証のため同じ DB ロールで取得できる公開鍵の参照範囲とは異なる。
+
 [#145](https://github.com/sauna-studio/sauna-api/issues/145) では、[認証 SQL](../db/queries/auth.sql) が使用する列に合わせて、ローカルのアプリ用ロール `sauna_app` に参照・追加・更新を許可する。秘密鍵はサーバーに渡さない。署名検証のために取得する公開鍵は認証処理の内部で使い、認証情報の一覧には含めない。
 
 | テーブル | 参照 | 追加 | 更新 |

@@ -76,7 +76,51 @@ func rejected(_ body: () async throws -> Void) async {
     catch { let fixed = error as? AuthenticationError == .rejected; #expect(fixed) }
 }
 
+func checkStoredPublicKey(_ publicKey: Data, credentialID: Data, user: UUID, client: PostgresClient) async throws {
+    let saved = try await client.query("""
+        SELECT public_key_cose=\(publicKey) FROM public.passkey_credentials
+        WHERE id=\(credentialID) AND user_id=\(user) AND revoked_at IS NULL
+        """)
+    var matches = [Bool]()
+    for try await match in saved.decode(Bool.self) { matches.append(match) }
+    #expect(matches == [true])
+}
+
 struct AuthenticationStoreTests {
+    @Test(.enabled(if: FixtureDatabase.isTarget(ProcessInfo.processInfo.environment), "Requires isolated PostgreSQL"))
+    func registrationRejectsPrivateKeyFieldsWithoutCreatingAnAccountAndSpendsTheChallenge() async throws {
+        try await withAuthDatabase { client, records in
+            let (fixture, options, binding) = try await registration(client: client, records: records, finish: false)
+            let payload = try JSONDecoder().decode(TestOptions.self, from: options.optionsJSON)
+            let challenge = try authDecode(payload.challenge)
+            let auth = try PasskeyAuthService(client: client, relyingParty: .customer)
+            let invalid = try fixture.key.registration(challenge: challenge, publicKey: fixture.key.withSyntheticPrivateField)
+            await rejected {
+                try await auth.finishRegistration(challengeID: options.challengeID, binding: binding, credentialJSON: invalid)
+            }
+            let rows = try await client.query("""
+                SELECT EXISTS (SELECT FROM public.webauthn_challenges WHERE id=\(options.challengeID) AND consumed_at IS NOT NULL)
+                   AND NOT EXISTS (SELECT FROM public.users WHERE id=\(fixture.user))
+                   AND NOT EXISTS (SELECT FROM public.passkey_accounts WHERE user_id=\(fixture.user))
+                   AND NOT EXISTS (SELECT FROM public.passkey_credentials WHERE id=\(fixture.key.id) OR user_id=\(fixture.user))
+                """)
+            var checks = [Bool]()
+            for try await check in rows.decode(Bool.self) { checks.append(check) }
+            #expect(checks == [true])
+            await rejected {
+                try await auth.finishRegistration(challengeID: options.challengeID, binding: binding,
+                                                  credentialJSON: fixture.key.registration(challenge: challenge))
+            }
+            let (fresh, freshOptions, freshBinding) = try await registration(
+                client: client, records: records, key: fixture.key, finish: false)
+            let newPayload = try JSONDecoder().decode(TestOptions.self, from: freshOptions.optionsJSON)
+            let publicKey = fixture.key.cose
+            try await auth.finishRegistration(challengeID: freshOptions.challengeID, binding: freshBinding,
+                credentialJSON: fixture.key.registration(challenge: authDecode(newPayload.challenge), publicKey: publicKey))
+            try await checkStoredPublicKey(publicKey, credentialID: fixture.key.id, user: fresh.user, client: client)
+        }
+    }
+
     @Test func sessionTokensAreRedactedCanonicalAndCSRFIsBound() throws {
         let token = AuthSessionToken()
         let copy = try AuthSessionToken(encoded: token.encoded)

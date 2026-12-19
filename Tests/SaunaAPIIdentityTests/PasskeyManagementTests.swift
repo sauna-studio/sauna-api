@@ -15,23 +15,28 @@ private func authorize(_ service: PasskeyManagementService, fixture: RegisteredF
   let creation = try await service.authorizeAddition(challengeID: options.challengeID,
     credentialJSON: fixture.key.assertion(challenge: nonce(options), counter: 0, handle: nil),
     token: grant.token, csrfToken: grant.session.csrfToken)
-  let object = try #require(JSONSerialization.jsonObject(with: creation.optionsJSON) as? [String: Any])
-  let rp = try #require(object["rp"] as? [String: String])
-  let selection = try #require(object["authenticatorSelection"] as? [String: Any])
-  let exclusions = try #require(object["excludeCredentials"] as? [[String: Any]])
+  guard let object = try JSONSerialization.jsonObject(with: creation.optionsJSON) as? [String: Any],
+    let rp = object["rp"] as? [String: String],
+    let selection = object["authenticatorSelection"] as? [String: Any],
+    let exclusions = object["excludeCredentials"] as? [[String: Any]]
+  else { throw AuthenticationError.unavailable }
   let requiredPolicy = rp["id"] == "localhost" && selection["userVerification"] as? String == "required" && selection["residentKey"] as? String == "required" && object["attestation"] as? String == "none"
   #expect(requiredPolicy)
   let containsExisting = exclusions.contains { $0["id"] as? String == authEncode(fixture.key.id) && $0["type"] as? String == "public-key" }
   #expect(containsExisting)
   return creation
 }
-private func add(_ key: VirtualPasskey, service: PasskeyManagementService, fixture: RegisteredFixture, grant: SessionGrant) async throws {
+private func add(_ key: VirtualPasskey, service: PasskeyManagementService, fixture: RegisteredFixture,
+                 grant: SessionGrant, client: PostgresClient) async throws {
   let options = try await authorize(service, fixture: fixture, grant: grant)
   let payload = try JSONDecoder().decode(TestOptions.self, from: options.optionsJSON)
   let sameHandle = try payload.user.map { try authDecode($0.id) == fixture.handle } ?? false
   #expect(sameHandle)
+  let publicKey = key.cose
   try await service.finishAddition(challengeID: options.challengeID,
-    credentialJSON: key.registration(challenge: nonce(options)), token: grant.token, csrfToken: grant.session.csrfToken)
+    credentialJSON: key.registration(challenge: nonce(options), publicKey: publicKey),
+    token: grant.token, csrfToken: grant.session.csrfToken)
+  try await checkStoredPublicKey(publicKey, credentialID: key.id, user: fixture.user, client: client)
 }
 private func insertFixtureKey(_ key: VirtualPasskey, fixture: RegisteredFixture, on connection: PostgresConnection) async throws {
   _ = try await authQuery("""
@@ -70,7 +75,7 @@ struct PasskeyManagementTests {
       #expect(initialCurrent)
       await rejected { _ = try await service.beginAddition(token: initial.token, csrfToken: AuthSessionToken().csrfToken) }
       let secondKey = VirtualPasskey()
-      try await add(secondKey, service: service, fixture: first, grant: initial)
+      try await add(secondKey, service: service, fixture: first, grant: initial, client: client)
       await rejected { _ = try await sessions.resolve(token: initial.token) }
       let second = RegisteredFixture(key: secondKey, user: first.user, handle: first.handle)
       let grant = try await signedLogin(second, service: login, records: records, counter: 0)
@@ -132,6 +137,41 @@ struct PasskeyManagementTests {
       #expect(creation.challengeID == options.challengeID)
       let differentNonce = try nonce(creation) != nonce(options)
       #expect(differentNonce)
+    }
+  }
+
+  @Test func privateKeyFieldSpendsOnlyTheNewKeyRegistrationAndLeavesTheOriginalSessionActive() async throws {
+    try await withAuthDatabase { client, records in
+      let (fixture, _, _) = try await registration(client: client, records: records)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
+      let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
+      let service = try manager(client)
+      let creation = try await authorize(service, fixture: fixture, grant: grant)
+      let candidate = VirtualPasskey()
+      let challenge = try nonce(creation)
+      let invalid = try candidate.registration(challenge: challenge, publicKey: candidate.withSyntheticPrivateField)
+      await rejected {
+        try await service.finishAddition(challengeID: creation.challengeID, credentialJSON: invalid,
+          token: grant.token, csrfToken: grant.session.csrfToken)
+      }
+      let rows = try await client.query("""
+        SELECT registration_consumed_at IS NOT NULL
+          AND NOT EXISTS (SELECT FROM public.passkey_credentials WHERE id=\(candidate.id))
+        FROM public.passkey_management_intents
+        WHERE id=\(creation.challengeID) AND user_id=\(fixture.user) AND authorized_at IS NOT NULL
+        """)
+      var checks = [Bool]()
+      for try await check in rows.decode(Bool.self) { checks.append(check) }
+      #expect(checks == [true])
+      await rejected {
+        try await service.finishAddition(challengeID: creation.challengeID, credentialJSON: candidate.registration(challenge: challenge),
+          token: grant.token, csrfToken: grant.session.csrfToken)
+      }
+      let list = try await service.list(token: grant.token)
+      let originalOnly = list.count == 1 && list.first?.credentialID == authEncode(fixture.key.id)
+        && list.first?.isCurrentSessionCredential == true
+      #expect(originalOnly)
+      try await add(candidate, service: service, fixture: fixture, grant: grant, client: client)
     }
   }
 
