@@ -53,6 +53,8 @@ HTTPはexact Origin、重複cookie、JSON形式、128KiB body上限を検査し�
 
 DB操作には10秒のoperation deadlineを設け、取消対象のleased connectionを閉じてからpoolへ返す。共有poolのrun taskをrequestごとに取り消さない。timeout・取消後のpool回復は実DB回帰で確認する。`LocalDatabase.withClient`の診断用lifetimeと、常駐HTTP serverのpool lifetimeは分けている。
 
+[#196](https://github.com/sauna-studio/sauna-api/issues/196) では、要求の取消がない切断も扱う。通信エラーを受け取った時点で接続が非アクティブでも、プールはまだ切断を検知していない場合がある。すでに閉じた接続への `close()` は直ちに完了し得るため、同じ接続の `closeFuture` を待ってから返す。正常な接続は閉じない。これはクライアント側の切断完了だけを示す。COMMIT の応答が失われたら、書き込みを自動再送せず、対象の処理で保存結果を照会する。
+
 ## 複数サーバーでの試行回数の共有
 
 [#150](https://github.com/sauna-studio/sauna-api/issues/150) では、認証を有効にした API が同じ PostgreSQL を使う場合、初回登録とログインの開始・完了を合算して制限する。許可済み origin を確認し、従来のプロセス単位の上限を適用した後で、顧客用とスタッフ用に分けた共有枠を調べる。セッションの確認、Passkey 管理、公開商品、決済通知にはこの共有枠を使わない。
