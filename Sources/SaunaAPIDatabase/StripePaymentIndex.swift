@@ -27,6 +27,7 @@ struct StripePaymentIndex: Decodable, Sendable, CustomStringConvertible, CustomD
         }
         let identity: Identity?
         let charge: String?
+        let refund: StripeRefunds.Refund<String>?
         private enum Fields: String, CodingKey { case charge }
 
         init(from decoder: any Decoder) throws {
@@ -34,6 +35,8 @@ struct StripePaymentIndex: Decodable, Sendable, CustomStringConvertible, CustomD
             catch is DecodingError { identity = nil }
             do { charge = try decoder.container(keyedBy: Fields.self).decode(String.self, forKey: .charge) }
             catch is DecodingError { charge = nil }
+            do { refund = try StripeRefunds.Refund<String>(from: decoder) }
+            catch is DecodingError { refund = nil }
         }
     }
 
@@ -43,6 +46,24 @@ struct StripePaymentIndex: Decodable, Sendable, CustomStringConvertible, CustomD
         data = try fields.decode([Entry].self, forKey: .data)
         do { page = try Page(from: decoder) }
         catch is DecodingError { page = nil }
+    }
+
+    func embeddedRefund(for chargeID: String) throws -> StripeRefunds.Refund<String>? {
+        guard let page, !page.has_more, page.url.utf8.elementsEqual(("/v1/charges/" + chargeID + "/refunds").utf8),
+              object == "list" else { throw CancellationRefundStop.otherRefund }
+        guard !data.isEmpty else { return nil }
+        guard data.count == 1, let refund = data[0].refund, refund.charge.utf8.elementsEqual(chargeID.utf8) else {
+            throw CancellationRefundStop.otherRefund
+        }
+        return refund
+    }
+
+    func hasConflictingIdentity(_ kind: Kind, paymentID: String) -> Bool {
+        object == "list" && data.contains { entry in
+            guard let record = entry.identity, record.object == kind.rawValue,
+                  CheckoutAttempt.validID(record.id, prefix: kind.prefix) else { return false }
+            return record.livemode == true || !record.payment_intent.utf8.elementsEqual(paymentID.utf8)
+        }
     }
 
     func status(_ kind: Kind = .refund, paymentID: String, chargeID: String? = nil) -> Status {

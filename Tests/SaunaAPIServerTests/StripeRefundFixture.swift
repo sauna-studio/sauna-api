@@ -11,7 +11,7 @@ func sampleRefund(session: String = "cs_test_sample", payment: String = "pi_Ksam
 actor StripeRefundFixture: StripeTransport {
     enum Payload: Sendable {
         case empty, session, intent, list(String), multiple, refund(String)
-        case intentWithPendingRefund
+        case intentWithPendingRefund, refundedIntent
         case event(String, String), disputes(Bool)
     }
     enum Reply: Sendable {
@@ -33,7 +33,7 @@ actor StripeRefundFixture: StripeTransport {
     private(set) var requests: [StripeRequest] = []
 
     init(_ replies: [Reply], target: CheckoutRefundTarget = sampleRefund(), refundID: String = "re_Ksample",
-         created: Int64 = 2_000_000_000) {
+         created: Int64 = 2_000_000_000, cancellation: UUID? = nil) {
         self.replies = replies
         self.target = target
         self.created = created
@@ -45,7 +45,8 @@ actor StripeRefundFixture: StripeTransport {
                                     order.createKey.uuidString, order.currency, String(order.totalMinor),
                                     String(Int64(order.expiresAt.timeIntervalSince1970))])
         checkoutReference = checkout
-        reference = Self.digest(["sauna-refund-v1", checkout, target.key.uuidString, target.sessionID, target.paymentID])
+        let purpose = cancellation.map { ["sauna-cancel-v1", $0.uuidString] } ?? ["sauna-refund-v1"]
+        reference = Self.digest(purpose + [checkout, target.key.uuidString, target.sessionID, target.paymentID])
         session = StripeSessionFixture([], id: target.sessionID, paymentID: target.paymentID, reference: checkout)
     }
 
@@ -84,7 +85,7 @@ actor StripeRefundFixture: StripeTransport {
                 """
             case .empty: body = page("")
             case .session: body = await session.sessionBody(.paid, created: created, amount: amount)
-            case .intent, .intentWithPendingRefund:
+            case .intent, .intentWithPendingRefund, .refundedIntent:
                 if let onIntent {
                     self.onIntent = nil
                     try await onIntent()
@@ -94,6 +95,9 @@ actor StripeRefundFixture: StripeTransport {
                  "amount":\(amount),"currency":"jpy","amount_received":\(amount),"amount_capturable":0,
                  "latest_charge":\(charge(false))}
                 """
+                if case .refundedIntent = payload {
+                    body = body.replacing(charge(false), with: charge(true))
+                }
                 if case .intentWithPendingRefund = payload {
                     let refunds = """
                     {"object":"list","url":"/v1/charges/\(chargeID)/refunds","has_more":false,
