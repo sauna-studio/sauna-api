@@ -410,6 +410,7 @@ CREATE TABLE public.checkout_attempts (
     ),
     CONSTRAINT checkout_release_valid CHECK (
         reservation_status = 'pending_payment'
+        OR (reservation_status = 'confirmed' AND state = 'paid_on_time')
         OR (reservation_status = 'expired' AND state IN ('expired','refunded'))
     ),
     CONSTRAINT checkout_session_valid CHECK ((state = 'creating') = (session_id IS NULL)),

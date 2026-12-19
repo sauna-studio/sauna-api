@@ -45,7 +45,15 @@
 .venv/bin/python scripts/migration_ci.py --runtime apple --base "$(git rev-parse origin/main)"
 ```
 
-実 Stripe の認証と通信、正確な決済成立時刻の取得、一覧での可視性、返金の実接続は #24 に残る。外部受付と予約確定は #25、運用環境での定期実行・監査・手動復旧は #26、支払い済み予約の通常取消は #27 で扱う。現在のDB制約は決済試行のある予約の確定を許可しない。署名済み決済の検証と専用権限を追加するときに変更する。
+実 Stripe の認証と通信、正確な決済成立時刻の取得、一覧での可視性、返金の実接続は #24 に残る。外部受付と予約確定は #25、運用環境での定期実行・監査・手動復旧は #26、支払い済み予約の通常取消は #27 で扱う。
+
+## 決済試行がある予約の状態制約
+
+[#154](https://github.com/sauna-studio/sauna-api/issues/154) で変更する `checkout_release_valid` は、決済試行を持つ予約の状態が `confirmed` になるときに `paid_on_time` を要求する。成立時刻と期限が同じ場合は対象外。予約と仮押さえの関連行でも `reservation_holds_confirmation_valid` が支払済みを要求する。通常アプリはこの関連行の支払状態を変更できない。
+
+[制限権限の SQL 試験](../db/tests/012_checkout_attempts.sql)では、実際の CHECK を複製した一時テーブルで9状態を比較し、実テーブルでは通常アプリによる支払済みへの変更と未払いのままの確定を拒否することを確認する。[Swift 試験](../Tests/SaunaAPIServerTests/CheckoutConstraintTests.swift)では、使い捨て環境だけの権限で関連行を支払済みにし、実テーブルへの状態伝播、失敗時のロールバックと在庫5件の保持を確認する。
+
+この検査は決済事業者の応答の真偽を判定しない。[ADR-0042](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0042-checkout-confirmation.md) の確定用ロール、署名済み通知と外部再照会の照合、監査と再送時の処理は後続の実装範囲。監査記録による変更制限や確定後の支払済み予約の表示も未実装である。
 
 ## Stripe の作成・取得・失効の模擬通信
 
