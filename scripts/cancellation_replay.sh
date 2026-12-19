@@ -1,0 +1,443 @@
+#!/usr/bin/env bash
+# Sourced by confirmation_replay.sh only after the dedicated worker path has exited.
+: "${database:?Missing replay database}" "${run_dir:?Missing replay directory}"
+[[ $database == sauna_atlas_replay && $(id -un) == postgres ]]
+[[ $(query postgres -c 'SHOW listen_addresses') == '' && $(query postgres -c 'SHOW data_directory') == "$run_dir/cluster" ]]
+query postgres <<'SQL'
+CREATE ROLE sauna_cancel_install LOGIN NOINHERIT;
+GRANT sauna_cancellation_owner TO sauna_cancel_install WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+CREATE ROLE sauna_cancel_east LOGIN NOINHERIT;
+CREATE ROLE sauna_cancel_west LOGIN NOINHERIT;
+CREATE ROLE sauna_cancel_unused LOGIN NOINHERIT;
+SQL
+query sauna_admin -c "BEGIN;
+    CREATE SCHEMA customer_cancellation;
+    REVOKE ALL ON SCHEMA customer_cancellation FROM PUBLIC;
+    GRANT CREATE ON SCHEMA customer_cancellation TO sauna_cancellation_owner;
+    $(cat "$run_dir/db/cancellation/001_grants.sql")
+    COMMIT;"
+for actor in sauna_cancel_east sauna_cancel_west sauna_cancel_unused sauna_cancel_install; do
+    if psql --no-psqlrc --no-password --host="$run_dir/socket" --dbname=sauna_ci_dev --username="$actor" \
+        -c "SELECT 1" > "$run_dir/cancel-denial.log" 2>&1; then exit 1; fi
+    grep -Fq 'pg_hba.conf rejects connection' "$run_dir/cancel-denial.log"
+done
+
+verify_cancellation_owner() {
+    local checked
+    checked=$(query sauna_admin -c "
+        WITH allowed(rel,readable,writable,appendable) AS (VALUES
+            ('cancellation_request_roles','role_oid role_name facility_id enabled','role_oid',NULL),
+            ('facilities','id','id',NULL),
+            ('auth_sessions','token_hash user_id credential_id origin created_at expires_at revoked_at','revoked_at',NULL),
+            ('passkey_credentials','id user_id created_at revoked_at','revoked_at',NULL),
+            ('inventory_holds','facility_id id user_id quote_id state created_at expires_at','id',NULL),
+            ('reservations','facility_id id user_id status currency total_minor created_at','id',NULL),
+            ('reservation_holds','facility_id reservation_id user_id hold_id reservation_status payment_status','reservation_id',NULL),
+            ('checkout_attempts','facility_id reservation_id user_id reservation_status state payment_id currency total_minor created_at expires_at paid_at','reservation_id',NULL),
+            ('cart_quotes','facility_id id user_id currency total_minor issued_at expires_at','id',NULL),
+            ('cart_quote_items','facility_id quote_id position product_id kind starts_at ends_at people tents unit_price_minor units total_minor','position',NULL),
+            ('reservation_items','facility_id id reservation_id product_id quantity unit_price_minor starts_at ends_at','id',NULL),
+            ('reservation_item_positions','facility_id reservation_id position item_id','position',NULL),
+            ('inventory_hold_claims','facility_id hold_id quote_id position claim_id','claim_id',NULL),
+            ('inventory_claims','facility_id id product_id product_kind starts_at ends_at released_at','id',NULL),
+            ('checkout_event_receipts','facility_id reservation_id paid payment_id',NULL,NULL),
+            ('checkout_confirmation_history','facility_id reservation_id kind payment_id currency total_minor created_at expires_at paid_at recorded_at',NULL,NULL),
+            ('checkout_refund_evidence','facility_id reservation_id',NULL,NULL),
+            ('checkout_refund_history','facility_id reservation_id',NULL,NULL),
+            ('reservation_cancellation_terms','facility_id reservation_id user_id reservation_created_at policy_effective_at customer_rule closure_rule',NULL,NULL),
+            ('facility_cancellation_policies','facility_id effective_at customer_rule closure_rule',NULL,NULL),
+            ('reservation_cancellations','facility_id reservation_id request_id user_id currency fee_minor refund_minor accepted_at',NULL,'facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor')
+        ), tables AS (
+            SELECT oid,relname::text AS rel,relowner FROM pg_class
+            WHERE relnamespace='public'::regnamespace AND relkind IN ('r','v','m','p','f')
+        ), expected AS (
+            SELECT rel,priv,unnest(string_to_array(cols,' ')) AS col FROM allowed
+            CROSS JOIN LATERAL (VALUES ('SELECT',readable),('UPDATE',writable),('INSERT',appendable)) AS g(priv,cols)
+        ), actual AS (
+            SELECT t.rel,g.priv,a.attname::text AS col FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
+            CROSS JOIN (VALUES ('SELECT'),('UPDATE'),('INSERT')) AS g(priv)
+            WHERE a.attnum>0 AND NOT a.attisdropped
+              AND has_column_privilege('sauna_cancellation_owner',t.oid,a.attnum,g.priv)
+        )
+        SELECT NOT EXISTS (SELECT FROM tables t
+            WHERE t.relowner='sauna_cancellation_owner'::regrole OR
+              has_table_privilege('sauna_cancellation_owner',t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+              OR has_any_column_privilege('sauna_cancellation_owner',t.oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
+          AND NOT EXISTS (TABLE actual EXCEPT TABLE expected)
+          AND NOT EXISTS (TABLE expected EXCEPT TABLE actual)")
+    [[ $checked == t ]]
+}
+verify_cancellation_owner
+query sauna_admin -c 'GRANT SELECT (sign_count) ON public.passkey_credentials TO sauna_cancellation_owner'
+if verify_cancellation_owner; then exit 1; fi
+query sauna_admin -c 'REVOKE SELECT (sign_count) ON public.passkey_credentials FROM sauna_cancellation_owner'
+verify_cancellation_owner
+
+# Replacing a role with one of the same name must not inherit its old scope.
+query sauna_admin -c "$(cat "$run_dir/scripts/fixtures/cancellation_requests.sql")"
+query postgres <<'SQL'
+ALTER ROLE sauna_cancel_unused RENAME TO sauna_cancel_retired;
+ALTER ROLE sauna_cancel_retired NOLOGIN;
+CREATE ROLE sauna_cancel_unused LOGIN NOINHERIT;
+SQL
+query sauna_admin -c 'GRANT USAGE ON SCHEMA customer_cancellation TO sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused'
+cancel_target='uuid,uuid,uuid,uuid,bytea'
+accept_signature="customer_cancellation.accept($cancel_target,text,bigint,bigint)"
+receipt_signature="customer_cancellation.outcome($cancel_target)"
+install_cancellation() {
+    query sauna_cancel_install -c "BEGIN;
+        SET LOCAL ROLE sauna_cancellation_owner;
+        $(cat "$run_dir/db/cancellation/001_access.sql")
+        $(cat "$run_dir/db/cancellation/002_accept.sql")
+        GRANT EXECUTE ON FUNCTION $accept_signature,$receipt_signature
+            TO sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused;
+        COMMIT;"
+}
+cancel_definitions() {
+    query sauna_admin -c "SELECT pg_get_functiondef(oid) FROM pg_proc
+        WHERE pronamespace='customer_cancellation'::regnamespace ORDER BY proname"
+}
+verify_cancellation_functions() {
+    local checked
+    checked=$(query sauna_admin -c "
+        WITH functions AS (
+            SELECT p.* FROM pg_proc p WHERE pronamespace='customer_cancellation'::regnamespace
+        ), access AS (
+            SELECT p.oid, array_agg(a.grantee ORDER BY a.grantee) AS grantees,
+                   bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
+            FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
+        )
+        SELECT (SELECT count(*) FROM functions)=7 AND count(*)=7 AND bool_and((
+            p.proowner='sauna_cancellation_owner'::regrole
+            AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+            AND a.restricted AND NOT p.proleakproof
+            AND CASE
+                WHEN p.oid IN ('$accept_signature'::regprocedure,'$receipt_signature'::regprocedure) THEN
+                    p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','booking','application','customer','proof'] ||
+                        (CASE WHEN p.proname='accept' THEN ARRAY['expected_currency','expected_fee','expected_refund']
+                             ELSE ARRAY[]::text[] END) || ARRAY['currency','fee_minor','refund_minor','accepted_at']
+                    AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) ||
+                        ARRAY['text','bigint','bigint','timestamptz']::regtype[]::oid[]
+                    AND p.proargmodes::text=CASE WHEN p.proname='accept' THEN '{i,i,i,i,i,i,i,i,t,t,t,t}'
+                                                ELSE '{i,i,i,i,i,t,t,t,t}' END
+                    AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
+                        ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
+                        ORDER BY oid)
+                WHEN p.oid IN ('customer_cancellation.require_facility(uuid)'::regprocedure,
+                               'customer_cancellation.lock_scope(uuid)'::regprocedure,
+                               'customer_cancellation.owns_booking(uuid,uuid,uuid,bytea,timestamptz)'::regprocedure,
+                               'customer_cancellation.lock_customer(uuid,bytea)'::regprocedure,
+                               'customer_cancellation.lock_booking(uuid,uuid,uuid)'::regprocedure)
+                    THEN NOT p.prosecdef AND NOT p.proretset AND a.grantees=ARRAY[p.proowner]
+                ELSE false END) IS TRUE)
+        FROM functions p JOIN access a ON a.oid=p.oid")
+    [[ $checked == t && $(cancel_definitions) == "$original_cancellation" ]]
+}
+install_cancellation
+original_cancellation=$(cancel_definitions)
+[[ -n $original_cancellation ]]
+verify_cancellation_functions
+query sauna_cancel_install -c "SET ROLE sauna_cancellation_owner; GRANT EXECUTE ON FUNCTION $receipt_signature TO sauna_app"
+install_cancellation
+if verify_cancellation_functions; then exit 1; fi
+query sauna_cancel_install -c "SET ROLE sauna_cancellation_owner; REVOKE EXECUTE ON FUNCTION $receipt_signature FROM sauna_app"
+query sauna_admin -c 'REVOKE CREATE ON SCHEMA customer_cancellation FROM sauna_cancellation_owner'
+query postgres <<'SQL'
+REVOKE sauna_cancellation_owner FROM sauna_cancel_install;
+ALTER ROLE sauna_cancel_install NOLOGIN;
+SQL
+verify_cancellation_functions
+verify_cancellation_owner
+verify_owner
+verify_private_cancellation_tables() {
+    local checked
+    checked=$(query sauna_admin -c "
+        SELECT NOT EXISTS (
+            SELECT FROM unnest(ARRAY[
+                'sauna_app','sauna_audit_reviewer','sauna_confirmation_test','sauna_confirmation_owner',
+                'sauna_checkout_install','sauna_checkout_east','sauna_checkout_west','sauna_checkout_unused',
+                'sauna_checkout_retired','sauna_cancel_install','sauna_cancel_east','sauna_cancel_west',
+                'sauna_cancel_unused','sauna_cancel_retired'
+            ]::regrole[]) AS actor(id) CROSS JOIN unnest(ARRAY[
+                'public.cancellation_request_roles','public.reservation_cancellations','public.cancellation_refund_starts',
+                'public.cancellation_refund_results','public.cancellation_inventory_releases'
+            ]::regclass[]) AS relation(id)
+            WHERE has_schema_privilege(actor.id,'customer_cancellation','CREATE')
+               OR has_table_privilege(actor.id,relation.id,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+               OR has_any_column_privilege(actor.id,relation.id,'SELECT,INSERT,UPDATE,REFERENCES')
+        )")
+    [[ $checked == t ]]
+}
+verify_private_cancellation_tables
+query sauna_admin -c 'GRANT SELECT (request_id) ON public.reservation_cancellations TO sauna_app'
+if verify_private_cancellation_tables; then exit 1; fi
+query sauna_admin -c 'REVOKE SELECT (request_id) ON public.reservation_cancellations FROM sauna_app'
+verify_private_cancellation_tables
+[[ $(query postgres -c "SELECT count(*) FROM pg_stat_activity WHERE usename='sauna_cancel_install'") == 0 ]]
+assert_result sauna_admin "SELECT count(*) FROM pg_roles r WHERE rolname IN
+    ('sauna_cancellation_owner','sauna_cancel_install','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused','sauna_cancel_retired')
+    AND NOT (rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+    AND rolcanlogin=(rolname IN ('sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused'))
+    AND NOT has_schema_privilege(oid,'public','CREATE')
+    AND NOT has_schema_privilege(oid,'customer_cancellation','CREATE')
+    AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid=r.oid OR m.member=r.oid)" 6
+
+expect_cancel_scope_denial() {
+    expect_denial "$1" "$2"
+    grep -Fq 'ERROR:  42501: Cancellation scope unavailable' "$run_dir/confirmation-error.log"
+}
+cancel_east='02000000-0000-4000-8000-000000000001'
+cancel_west='02000000-0000-4000-8000-000000000002'
+cancellation_case() {
+    local suffix
+    suffix=$(printf '%012d' "$1")
+    site=$cancel_east
+    case "$1" in 18|20|22) site=$cancel_west ;; esac
+    booking="02000001-0000-4000-8000-$suffix"
+    customer="02000002-0000-4000-8000-$suffix"
+    request="02000003-0000-4000-8000-$suffix"
+    proof="sha256(convert_to('customer-$1','UTF8'))"
+    identifiers="'$site','$booking','$request','$customer'"
+    args="$identifiers,$proof"
+    receipt="SELECT currency,fee_minor,refund_minor FROM customer_cancellation.outcome($args)"
+    accept="SELECT currency,fee_minor,refund_minor FROM customer_cancellation.accept($args,'JPY',0,1000)"
+    kept="SELECT currency,fee_minor,refund_minor FROM customer_cancellation.accept($args,'JPY',1000,0)"
+    saved="SELECT count(*) FROM public.reservation_cancellations WHERE facility_id='$site' AND reservation_id='$booking'"
+}
+
+cancellation_case 1
+for actor in sauna_app sauna_checkout_east sauna_checkout_west sauna_checkout_unused; do
+    expect_denial "$actor" "$accept"
+    expect_denial "$actor" "$receipt"
+    expect_denial "$actor" 'SET ROLE sauna_cancel_east'
+done
+for actor in sauna_cancel_east sauna_cancel_west sauna_cancel_unused; do
+    assert_result "$actor" "SELECT current_user=session_user AND current_user='$actor' AND inet_client_addr() IS NULL
+        AND NOT has_schema_privilege('checkout_confirmation','USAGE')
+        AND NOT EXISTS (SELECT FROM pg_class AS c WHERE c.relnamespace='public'::regnamespace
+          AND c.relkind IN ('r','p','v','m','f') AND (
+            has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+            OR has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))" t
+    expect_denial "$actor" 'SET ROLE sauna_cancellation_owner'
+    expect_denial "$actor" 'SET ROLE sauna_confirmation_owner'
+    expect_denial "$actor" 'SET ROLE sauna_admin'
+    expect_denial "$actor" 'SELECT * FROM public.reservation_cancellations'
+    expect_denial "$actor" 'INSERT INTO public.reservation_cancellations DEFAULT VALUES'
+    expect_denial "$actor" 'UPDATE public.cancellation_request_roles SET enabled=true'
+    expect_denial "$actor" "SELECT customer_cancellation.require_facility('$site')"
+done
+for actor in sauna_cancel_west sauna_cancel_unused; do
+    expect_cancel_scope_denial "$actor" "$accept"
+    expect_cancel_scope_denial "$actor" "$receipt"
+done
+for level in 'REPEATABLE READ' 'SERIALIZABLE'; do
+    expect_cancel_scope_denial sauna_cancel_east "BEGIN ISOLATION LEVEL $level; $accept"
+    expect_cancel_scope_denial sauna_cancel_east "BEGIN ISOLATION LEVEL $level; $receipt"
+done
+query postgres -c 'CREATE ROLE sauna_cancel_member NOLOGIN; GRANT sauna_cancel_member TO sauna_cancel_east'
+expect_cancel_scope_denial sauna_cancel_east "$accept"
+query postgres -c 'REVOKE sauna_cancel_member FROM sauna_cancel_east; GRANT sauna_cancel_east TO sauna_cancel_member'
+expect_cancel_scope_denial sauna_cancel_east "$receipt"
+query postgres -c 'REVOKE sauna_cancel_east FROM sauna_cancel_member'
+
+assert_result sauna_cancel_east "$receipt" ''
+for offer in "NULL,0,1000" "'JPY',NULL,1000" "'JPY',0,NULL" "'USD',0,1000" "'JPY',1,999" "'JPY',0,999"; do
+    assert_result sauna_cancel_east "SELECT * FROM customer_cancellation.accept($args,$offer)" ''
+done
+for invalid in "NULL" "decode('00','hex')" "sha256(convert_to('staff-1','UTF8'))" "sha256(convert_to('customer-2','UTF8'))"; do
+    assert_result sauna_cancel_east "SELECT * FROM customer_cancellation.accept($identifiers,$invalid,'JPY',0,1000)" ''
+done
+assert_result sauna_cancel_east "SELECT * FROM customer_cancellation.accept('$site','$booking','$request',
+    '02000002-0000-4000-8000-000000000002',sha256(convert_to('customer-2','UTF8')),'JPY',0,1000)" ''
+assert_result sauna_admin "$saved" 0
+assert_result sauna_cancel_east "$accept" 'JPY|0|1000'
+assert_result sauna_cancel_east "$receipt" 'JPY|0|1000'
+assert_result sauna_cancel_east "$accept" 'JPY|0|1000'
+assert_result sauna_cancel_east "$kept" ''
+assert_result sauna_cancel_east "SELECT * FROM customer_cancellation.outcome('$site','$booking',gen_random_uuid(),'$customer',$proof)" ''
+assert_result sauna_cancel_east "SELECT * FROM customer_cancellation.outcome($identifiers,sha256(convert_to('staff-1','UTF8')))" ''
+assert_result sauna_admin "$saved" 1
+assert_result sauna_admin "SELECT i.unit_price_minor,c.first_use_at=i.starts_at FROM public.reservation_cancellations c
+    JOIN public.reservation_items i ON i.facility_id=c.facility_id AND i.id=c.first_item_id
+    WHERE c.request_id='$request'" '0|t'
+disable="UPDATE public.cancellation_request_roles SET enabled=false WHERE role_name='sauna_cancel_east'"
+enable="UPDATE public.cancellation_request_roles SET enabled=true WHERE role_name='sauna_cancel_east'"
+race sauna_admin "$disable" '' sauna_cancel_east "$receipt" cancellation_revoked
+expect_cancel_scope_denial sauna_cancel_east "$receipt"
+query sauna_admin -c "$enable"
+query sauna_admin -c "UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE token_hash=$proof"
+assert_result sauna_cancel_east "$receipt" ''
+assert_result sauna_cancel_east "$accept" ''
+
+cancellation_case 2
+race sauna_admin "$disable" '' sauna_cancel_east "$accept" cancellation_revoked
+assert_result sauna_admin "$saved" 0
+query sauna_admin -c "$enable"
+assert_result sauna_cancel_east "$accept" 'JPY|0|1000'
+
+# No saved policy, manual review, already started and no confirmation.
+for i in 3 4 7 8; do
+    cancellation_case "$i"
+    assert_result sauna_cancel_east "$accept" ''
+    assert_result sauna_cancel_east "$kept" ''
+    assert_result sauna_admin "$saved" 0
+done
+cancellation_case 5
+assert_result sauna_cancel_east "$accept" 'JPY|0|1000'
+cancellation_case 6
+assert_result sauna_cancel_east "$accept" ''
+assert_result sauna_cancel_east "$kept" 'JPY|1000|0'
+assert_result sauna_cancel_east "$receipt" 'JPY|1000|0'
+
+# Do not let a new statement after a lock wait overlook a concurrent change.
+cancellation_case 9
+race sauna_admin "INSERT INTO public.facility_cancellation_policies
+    SELECT facility_id,reservation_created_at,customer_rule,closure_rule
+    FROM public.reservation_cancellation_terms WHERE reservation_id='$booking'" '' sauna_cancel_east "$accept" ''
+assert_result sauna_admin "$saved" 0
+cancellation_case 10
+query sauna_admin -c "INSERT INTO public.checkout_event_receipts(event_id,facility_id,reservation_id,session_id,
+    event_type,paid,payment_id) SELECT 'evt_cancel_other',facility_id,reservation_id,session_id,
+    'checkout.session.completed',true,'pi_other' FROM public.checkout_attempts WHERE reservation_id='$booking'"
+assert_result sauna_cancel_east "$accept" ''
+cancellation_case 11
+query sauna_admin -c "UPDATE public.reservation_items SET quantity=quantity+1 WHERE reservation_id='$booking' AND unit_price_minor=0"
+assert_result sauna_cancel_east "$accept" ''
+cancellation_case 12
+race sauna_admin "UPDATE public.inventory_claims SET released_at=clock_timestamp() WHERE id IN
+    (SELECT x.claim_id FROM public.inventory_hold_claims x JOIN public.reservation_holds l USING (facility_id,hold_id)
+     WHERE l.reservation_id='$booking' AND x.position=1)" '' sauna_cancel_east "$accept" ''
+assert_result sauna_admin "$saved" 0
+cancellation_case 13
+race sauna_admin "UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE token_hash=$proof" '' \
+    sauna_cancel_east "$accept" ''
+assert_result sauna_admin "$saved" 0
+cancellation_case 14
+race sauna_admin "UPDATE public.passkey_credentials SET revoked_at=clock_timestamp() WHERE user_id='$customer'" '' \
+    sauna_cancel_east "$accept" ''
+assert_result sauna_admin "$saved" 0
+cancel_stop() {
+    printf '%s' "INSERT INTO public.checkout_confirmation_history
+        SELECT facility_id,reservation_id,'$1',event_id,session_id,payment_id,paid,currency,total_minor,
+               created_at,expires_at,paid_at,NULL,clock_timestamp() FROM public.checkout_confirmation_history
+        WHERE facility_id='$site' AND reservation_id='$booking' AND kind='confirmed'"
+}
+cancellation_case 15
+race sauna_admin "$(cancel_stop dispute_observed)" '' sauna_cancel_east "$accept" ''
+assert_result sauna_admin "$saved" 0
+cancellation_case 16
+race sauna_cancel_east "$accept" 'JPY|0|1000' sauna_cancel_east "$accept" 'JPY|0|1000'
+assert_result sauna_admin "$saved" 1
+query sauna_admin -c "$(cancel_stop refund_observed)"
+assert_result sauna_cancel_east "$receipt" 'JPY|0|1000'
+assert_result sauna_cancel_east "$accept" 'JPY|0|1000'
+cancellation_case 17
+alternative="SELECT * FROM customer_cancellation.accept('$site','$booking',gen_random_uuid(),'$customer',$proof,'JPY',0,1000)"
+race sauna_cancel_east "$accept" 'JPY|0|1000' sauna_cancel_east "$alternative" ''
+assert_result sauna_admin "$saved" 1
+cancellation_case 18
+expect_cancel_scope_denial sauna_cancel_east "$accept"
+assert_result sauna_cancel_west "$accept" 'JPY|0|1000'
+expect_cancel_scope_denial sauna_cancel_east "$receipt"
+assert_result sauna_cancel_west "$receipt" 'JPY|0|1000'
+
+cancellation_case 19
+first_request=$request
+first_accept=$accept
+cancellation_case 20
+other_accept="SELECT * FROM customer_cancellation.accept('$site','$booking','$first_request','$customer',$proof,'JPY',0,1000)"
+race sauna_cancel_east "$first_accept" 'JPY|0|1000' sauna_cancel_west "$other_accept" ''
+assert_result sauna_admin "$saved" 0
+
+cancellation_case 21
+first_request=$request
+first_accept=$accept
+cancellation_case 22
+other_accept="SELECT currency,fee_minor,refund_minor FROM customer_cancellation.accept(
+    '$site','$booking','$first_request','$customer',$proof,'JPY',0,1000)"
+race sauna_cancel_east "$first_accept" 'JPY|0|1000' sauna_cancel_west "$other_accept" 'JPY|0|1000' rollback
+assert_result sauna_admin "SELECT count(*) FROM public.reservation_cancellations
+    WHERE facility_id='$site' AND reservation_id='$booking' AND request_id='$first_request'" 1
+
+# Simulate a conflicting uncommitted write that did not take the request
+# advisory lock. The second INSERT reaches its unique-index wait while the
+# session is valid, then loses authorization before the first rolls back.
+wait_for_cancellation_expiry() {
+    local limit=$((SECONDS+6))
+    local expired="SELECT expires_at<=clock_timestamp() FROM public.auth_sessions WHERE token_hash=$proof"
+    assert_result sauna_admin "$expired" f
+    until [[ $(query sauna_admin -c "$expired") == t ]]; do
+        [[ $SECONDS -lt $limit ]] || exit 1
+        sleep 0.05
+    done
+}
+cancellation_case 23
+other_insert="INSERT INTO public.reservation_cancellations
+    SELECT h.facility_id,h.reservation_id,'$request',t.user_id,l.hold_id,h.kind,h.payment_id,h.currency,h.total_minor,
+           t.reservation_created_at,h.created_at,h.expires_at,h.recorded_at,t.policy_effective_at,
+           t.customer_rule,i.id,i.starts_at,clock_timestamp(),0,h.total_minor
+    FROM public.checkout_confirmation_history h
+    JOIN public.reservation_cancellation_terms t USING (facility_id,reservation_id)
+    JOIN public.reservation_holds l USING (facility_id,reservation_id,user_id)
+    JOIN public.reservation_items i USING (facility_id,reservation_id)
+    WHERE h.reservation_id='02000001-0000-4000-8000-000000000020' AND h.kind='confirmed' AND i.unit_price_minor=0"
+query sauna_admin -c "UPDATE public.auth_sessions SET expires_at=clock_timestamp()+interval '3 seconds' WHERE token_hash=$proof"
+race sauna_admin "$other_insert" '' sauna_cancel_east "$accept" '' rollback cancellation_expiry
+assert_result sauna_admin "$saved" 0
+assert_result sauna_admin "SELECT count(*) FROM public.reservation_cancellations WHERE request_id='$request'" 0
+
+cancellation_case 24
+query sauna_admin -c "INSERT INTO public.checkout_refund_evidence(facility_id,reservation_id,kind)
+    VALUES ('$site','$booking','observed')"
+assert_result sauna_cancel_east "$accept" ''
+
+# A payment recorded at the start of the same second can lack subsecond
+# precision. An earlier fractional timestamp is a genuine contradiction.
+cancellation_case 25
+assert_result sauna_cancel_east "$accept" ''
+assert_result sauna_admin "$saved" 0
+cancellation_case 26
+assert_result sauna_cancel_east "$accept" 'JPY|0|1000'
+assert_result sauna_cancel_east "$receipt" 'JPY|0|1000'
+
+assert_unrelated_receipt_does_not_lock() {
+    local result="$run_dir/cancel-no-lock.log" pid pipe backend
+    : > "$result"
+    coproc RECEIPT { query sauna_cancel_east > "$result" 2>&1; }
+    pid=$RECEIPT_PID
+    pipe=${RECEIPT[1]}
+    printf '%s\n' "BEGIN; SET LOCAL idle_in_transaction_session_timeout='15s'; SET LOCAL statement_timeout='5s';" \
+        "$1;" 'SELECT pg_backend_pid() AS backend' '\gset' '\echo backend-:backend' >&"$pipe"
+    backend=$(wait_for_backend "$result" "$pid")
+    [[ $backend =~ ^[0-9]+$ && $(cat "$result") == "backend-$backend" ]]
+    assert_result sauna_admin "SELECT 1 FROM public.auth_sessions AS s
+        JOIN public.passkey_credentials AS c ON c.user_id=s.user_id AND c.id=s.credential_id
+        WHERE s.user_id='$customer' AND s.token_hash=$proof FOR UPDATE OF s,c NOWAIT" 1
+    printf '%s\n' 'ROLLBACK;' '\q' >&"$pipe"
+    wait "$pid"
+}
+assert_unrelated_receipt_does_not_lock "SELECT * FROM customer_cancellation.outcome('$site','$booking',gen_random_uuid(),'$customer',$proof)"
+query sauna_admin -c "UPDATE public.auth_sessions SET expires_at=clock_timestamp() WHERE token_hash=$proof"
+assert_unrelated_receipt_does_not_lock "$receipt"
+cancellation_case 27
+assert_result sauna_cancel_east "$accept" ''
+assert_result sauna_admin "$saved" 0
+cancellation_case 28
+query sauna_admin -c "INSERT INTO public.checkout_refund_history(facility_id,reservation_id,previous_state,state)
+    VALUES ('$site','$booking','open','refunding')"
+assert_result sauna_cancel_east "$accept" ''
+assert_result sauna_admin "$saved" 0
+
+assert_result sauna_admin "SELECT count(*) FROM public.reservations r
+    JOIN public.reservation_holds l ON l.facility_id=r.facility_id AND l.reservation_id=r.id AND l.user_id=r.user_id
+    JOIN public.inventory_holds h ON h.facility_id=l.facility_id AND h.id=l.hold_id
+    JOIN public.checkout_attempts a ON a.facility_id=r.facility_id AND a.reservation_id=r.id
+    WHERE r.facility_id IN ('$cancel_east','$cancel_west') AND r.status='confirmed' AND l.payment_status='paid'
+      AND h.state='confirmed' AND a.state='paid_on_time'" 28
+assert_result sauna_admin "SELECT count(*) FROM public.inventory_claims
+    WHERE facility_id IN ('$cancel_east','$cancel_west') AND released_at IS NULL" 55
+for relation in cancellation_refund_starts cancellation_refund_results cancellation_inventory_releases; do
+    assert_result sauna_admin "SELECT count(*) FROM public.$relation WHERE facility_id IN ('$cancel_east','$cancel_west')" 0
+done
+printf 'Customer cancellation verified: facility access, ownership, stops, concurrent requests and post-wait expiry\n'

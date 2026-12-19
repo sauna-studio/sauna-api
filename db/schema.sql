@@ -876,3 +876,15 @@ CREATE TABLE public.cancellation_inventory_releases (
         REFERENCES public.cancellation_refund_results (facility_id, reservation_id, request_id, resolved_at),
     CONSTRAINT cancellation_release_time_valid CHECK (isfinite(released_at) AND resolved_at <= released_at)
 );
+
+-- Confirmation and cancellation logins have different authority. Neither
+-- grants access to the other operation, even for the same facility.
+CREATE TABLE public.cancellation_request_roles (
+    role_oid bigint PRIMARY KEY,
+    role_name text NOT NULL UNIQUE,
+    facility_id uuid NOT NULL REFERENCES public.facilities (id),
+    enabled boolean NOT NULL DEFAULT false,
+    CONSTRAINT cancellation_role_oid_valid CHECK (role_oid BETWEEN 1 AND 4294967295),
+    CONSTRAINT cancellation_role_name_valid CHECK (octet_length(role_name) BETWEEN 1 AND 63)
+);
+CREATE INDEX cancellation_roles_facility_idx ON public.cancellation_request_roles (facility_id);

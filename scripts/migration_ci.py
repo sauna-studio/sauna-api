@@ -132,6 +132,11 @@ CONFIRMATION_INPUTS = (
     'scripts/fixtures/confirmation_effects.sql',
 )
 
+CANCELLATION_INPUTS = (
+    'db/cancellation/001_grants.sql', 'db/cancellation/001_access.sql', 'db/cancellation/002_accept.sql',
+    'scripts/cancellation_replay.sh', 'scripts/fixtures/cancellation_requests.sql',
+)
+
 
 def validated_inputs():
     selected = [ROOT / 'db/schema.sql', ROOT / 'db/migrations/atlas.sum', ROOT / 'db/postgresql-prerequisites.json']
@@ -139,6 +144,7 @@ def validated_inputs():
     selected += sorted((ROOT / 'db/tests').glob('*.sql'))
     selected += [ROOT / 'scripts/migration_replay.sh', ROOT / 'scripts/fixtures/cancellation_history.sql']
     selected += [ROOT / relative for relative in CONFIRMATION_INPUTS]
+    selected += [ROOT / relative for relative in CANCELLATION_INPUTS]
     if not list((ROOT / 'db/tests').glob('*.sql')):
         raise RuntimeError('SQL test suites are required')
     snapshot = {}

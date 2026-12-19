@@ -26,6 +26,10 @@ sauna_worker postgres sauna_checkout_east
 sauna_worker postgres sauna_checkout_west
 sauna_worker postgres sauna_checkout_unused
 sauna_worker postgres sauna_checkout_install
+sauna_cancellation postgres sauna_cancel_east
+sauna_cancellation postgres sauna_cancel_west
+sauna_cancellation postgres sauna_cancel_unused
+sauna_cancellation postgres sauna_cancel_install
 CONF
 cat > "$cluster/pg_hba.conf" <<'CONF'
 local sauna_audit_sandbox sauna_audit_reviewer peer map=sauna_audit
@@ -34,6 +38,8 @@ local sauna_atlas_replay sauna_confirmation_test peer map=sauna_confirmation
 local all sauna_confirmation_test reject
 local sauna_atlas_replay sauna_checkout_east,sauna_checkout_west,sauna_checkout_unused,sauna_checkout_install peer map=sauna_worker
 local all sauna_checkout_east,sauna_checkout_west,sauna_checkout_unused,sauna_checkout_install reject
+local sauna_atlas_replay sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused,sauna_cancel_install peer map=sauna_cancellation
+local all sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused,sauna_cancel_install reject
 local all all peer map=sauna_ci
 host all all 0.0.0.0/0 reject
 host all all ::0/0 reject
@@ -196,6 +202,8 @@ REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) ON 
 GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;
 REVOKE ALL ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_request_roles FROM PUBLIC, sauna_app;
+REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.cancellation_request_roles FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, kind, event_id, session_id, payment_id, paid, currency, total_minor, created_at, expires_at, paid_at, reservation_status, recorded_at) ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.reservation_cancellations FROM PUBLIC, sauna_app;
@@ -234,6 +242,7 @@ grep -Fq 'pg_hba.conf rejects connection' "$run_dir/confirmation-denial.log"
 [[ -s "$run_dir/db/tests/016_confirmation_permissions.sql" && -s "$run_dir/db/tests/017_confirmation_history.sql" ]]
 [[ -s "$run_dir/db/tests/018_reservation_cancellation_terms.sql" ]]
 [[ -s "$run_dir/db/tests/019_cancellation_permissions.sql" ]]
+[[ -s "$run_dir/db/tests/020_cancellation_roles.sql" ]]
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 count=0
 for file in "$run_dir"/db/tests/*.sql; do
