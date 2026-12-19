@@ -146,6 +146,12 @@ CANCELLATION_INPUTS = (
 )
 
 
+ASSERTION_INPUTS = (
+    'db/assertion/001_grants.sql', 'db/assertion/002_verification.sql',
+    'db/assertion/003_verify.sql', 'scripts/assertion_replay.sh',
+)
+
+
 def validated_inputs():
     selected = [ROOT / 'db/schema.sql', ROOT / 'db/migrations/atlas.sum', ROOT / 'db/postgresql-prerequisites.json']
     selected += sorted((ROOT / 'db/migrations').glob('*.sql'))
@@ -155,6 +161,7 @@ def validated_inputs():
                  ROOT / 'db/upgrade/transfer_refund_bindings.sql']
     selected += [ROOT / relative for relative in CONFIRMATION_INPUTS]
     selected += [ROOT / relative for relative in CANCELLATION_INPUTS]
+    selected += [ROOT / relative for relative in ASSERTION_INPUTS]
     if not list((ROOT / 'db/tests').glob('*.sql')):
         raise RuntimeError('SQL test suites are required')
     snapshot = {}

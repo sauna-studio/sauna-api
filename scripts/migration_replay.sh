@@ -20,6 +20,8 @@ initdb --pgdata="$cluster" --username=postgres --auth-local=peer --auth-host=rej
 cat > "$cluster/pg_ident.conf" <<'CONF'
 sauna_ci postgres sauna_admin
 sauna_ci postgres sauna_app
+sauna_assertion_test postgres sauna_assertion
+sauna_assertion_test postgres sauna_assertion_install
 sauna_audit postgres sauna_audit_reviewer
 sauna_confirmation postgres sauna_confirmation_test
 sauna_worker postgres sauna_checkout_east
@@ -42,6 +44,8 @@ CONF
 cat > "$cluster/pg_hba.conf" <<'CONF'
 local sauna_audit_sandbox sauna_audit_reviewer peer map=sauna_audit
 local all sauna_audit_reviewer reject
+local sauna_atlas_replay sauna_assertion,sauna_assertion_install peer map=sauna_assertion_test
+local all sauna_assertion,sauna_assertion_install reject
 local sauna_atlas_replay sauna_confirmation_test peer map=sauna_confirmation
 local all sauna_confirmation_test reject
 local sauna_atlas_replay sauna_checkout_east,sauna_checkout_west,sauna_checkout_unused,sauna_checkout_install peer map=sauna_worker
@@ -327,6 +331,9 @@ SQL
 [[ $(psql_cmd sauna_admin sauna_atlas_replay -c 'SELECT (SELECT count(*) FROM public.facilities)+(SELECT count(*) FROM public.users)') == 0 ]]
 # The next fixtures commit synthetic data for visibility across different logins.
 /bin/bash "$run_dir/scripts/confirmation_replay.sh" "$run_dir"
+assertion_sql=$(cat "$run_dir/db/assertion/003_verify.sql")
+assertion_verified=$(psql_cmd sauna_admin sauna_atlas_replay --command="$assertion_sql")
+[[ $assertion_verified == t ]]
 # Run the actual retention SQL against three synthetic events after checking ownership refusal.
 retention_file="$run_dir/audit-retention-apply.sql"
 expect_retention_refusal() {

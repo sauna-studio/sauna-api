@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import cancellation_database
 import migration_ci as ci
 
 
@@ -34,6 +35,10 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             'scripts/fixtures/refund_upgrade.sql': 'SELECT 18;',
             'db/upgrade/transfer_refund_bindings.sql': 'SELECT 19;',
             'scripts/refund_upgrade_replay.sh': '#!/bin/bash\nexit 0\n',
+            'db/assertion/001_grants.sql': 'SELECT 24;',
+            'db/assertion/002_verification.sql': 'SELECT 25;',
+            'db/assertion/003_verify.sql': 'SELECT 26;',
+            'scripts/assertion_replay.sh': '#!/bin/bash\nexit 0\n',
             'db/cancellation/001_grants.sql': 'SELECT 10;',
             'db/cancellation/001_access.sql': 'SELECT 11;',
             'db/cancellation/002_accept.sql': 'SELECT 12;',
@@ -123,7 +128,9 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             root = Path(temporary)
             self.fixture(root)
             directories = ['db/confirmation', 'db/cancellation', 'db/upgrade', 'scripts/fixtures']
-            for path in sorted(p for d in directories for p in (root / d).glob('*.sql')):
+            inputs = [p for d in directories for p in (root / d).glob('*.sql')]
+            inputs.extend(root / name for name in ci.ASSERTION_INPUTS)
+            for path in sorted(inputs):
                 with self.subTest(path=path):
                     contents = path.read_bytes()
                     path.unlink()
@@ -134,25 +141,47 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                     path.unlink()
                     path.write_bytes(contents)
 
+    def test_each_assertion_input_must_be_tracked(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.fixture(root)
+            for name in ci.ASSERTION_INPUTS:
+                def check_tracked(args):
+                    if args == ['git', 'ls-files', '--error-unmatch', '--', name]:
+                        raise RuntimeError('untracked input')
+                    return ''
+
+                with self.subTest(path=name), patch.object(ci, 'ROOT', root), patch.object(
+                    ci, 'command', side_effect=check_tracked
+                ), self.assertRaisesRegex(RuntimeError, 'untracked input'):
+                    ci.validated_inputs()
+
     def test_snapshot_excludes_git_local_secrets_and_unrelated_entries(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.fixture(root)
             for name in ['.git/config', '.local/secrets/never-read', 'db/migrations/unrelated.txt',
                          'db/confirmation/unreviewed.sql', 'db/cancellation/unreviewed.sql',
-                         'scripts/fixtures/unreviewed.sql']:
+                         'scripts/fixtures/unreviewed.sql', 'db/assertion/unreviewed.sql']:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('NOT AN INPUT')
             with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
                 snapshot = ci.validated_inputs()
-            self.assertEqual(len(snapshot), 37)
+            self.assertEqual(len(snapshot), 41)
+            self.assertTrue(set(ci.ASSERTION_INPUTS).isdisjoint(ci.CONFIRMATION_INPUTS + ci.CANCELLATION_INPUTS))
+            self.assertTrue(set(ci.ASSERTION_INPUTS).isdisjoint(cancellation_database.INPUTS))
+            for name in ci.ASSERTION_INPUTS:
+                (root / name).write_text('CHANGED AFTER SNAPSHOT')
             self.assertNotIn('scripts/fixtures/cancellation_history.sql', ci.CONFIRMATION_INPUTS)
             self.assertTrue(set(ci.CANCELLATION_INPUTS).isdisjoint(ci.CONFIRMATION_INPUTS))
             staged = root / 'stage'
             ci.stage_inputs(staged, snapshot)
+            for name in ci.ASSERTION_INPUTS:
+                self.assertEqual((staged / name).read_bytes(), snapshot[name])
             self.assertEqual(sorted(str(p.relative_to(staged)) for p in staged.rglob('*') if p.is_file()), [
                 'audit-retention-apply.sql', 'audit-retention-marker.sql', 'audit-retention-preview.sql',
+                'db/assertion/001_grants.sql', 'db/assertion/002_verification.sql', 'db/assertion/003_verify.sql',
                 'db/cancellation/001_access.sql', 'db/cancellation/001_grants.sql', 'db/cancellation/002_accept.sql',
                 'db/cancellation/002_allocations.sql',
                 'db/cancellation/003_release.sql', 'db/cancellation/003_release_grants.sql',
@@ -165,7 +194,8 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 'db/schema.sql', 'db/tests/001_fixture.sql', 'db/upgrade/refund_binding_state.sql',
                 'db/upgrade/transfer_refund_bindings.sql',
                 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
-                'replay.sh', 'scripts/cancellation_replay.sh', 'scripts/confirmation_replay.sh', 'scripts/dispatch_replay.sh',
+                'replay.sh', 'scripts/assertion_replay.sh', 'scripts/cancellation_replay.sh',
+                'scripts/confirmation_replay.sh', 'scripts/dispatch_replay.sh',
                 'scripts/fixtures/cancellation_allocations.sql', 'scripts/fixtures/cancellation_history.sql',
                 'scripts/fixtures/cancellation_requests.sql',
                 'scripts/fixtures/confirmation_candidates.sql', 'scripts/fixtures/confirmation_effects.sql',

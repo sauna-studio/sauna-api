@@ -13,6 +13,7 @@ public struct ServiceAPI: APIProtocol {
     let cartQuoteLifetimeSeconds: Int?
     let inventoryHoldLifetimeSeconds: Int?
     let checkoutGateway: (any CheckoutGateway)?
+    let cancellationConnection: CustomerCancellationConnection?
 
     /// The availability override is dependency injection for tests, not a public route or environment switch.
     public init(isAvailable: Bool = true, authenticationClient: PostgresClient? = nil,
@@ -25,12 +26,14 @@ public struct ServiceAPI: APIProtocol {
     // #24 keeps checkout unavailable in the executable until a real payment gateway is verified.
     package init(isAvailable: Bool = true, authenticationClient: PostgresClient? = nil,
                  cartQuoteLifetimeSeconds: Int? = nil, inventoryHoldLifetimeSeconds: Int? = nil,
-                 checkoutGateway: (any CheckoutGateway)?) {
+                 checkoutGateway: (any CheckoutGateway)?,
+                 cancellationConnection: CustomerCancellationConnection? = nil) {
         self.isAvailable = isAvailable
         self.authenticationClient = authenticationClient
         self.cartQuoteLifetimeSeconds = cartQuoteLifetimeSeconds
         self.inventoryHoldLifetimeSeconds = inventoryHoldLifetimeSeconds
         self.checkoutGateway = checkoutGateway
+        self.cancellationConnection = cancellationConnection
     }
 
     public func getHealth(_ input: Operations.GetHealth.Input) async throws -> Operations.GetHealth.Output {
