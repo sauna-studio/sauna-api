@@ -10,6 +10,7 @@ INPUTS = ('db/confirmation/002_allocations.sql', 'db/cancellation/001_grants.sql
           'db/cancellation/003_release_grants.sql', 'db/cancellation/003_release.sql',
           'db/cancellation/004_dispatch_grants.sql',
           'db/cancellation/004_dispatch.sql', 'db/cancellation/005_receipt.sql',
+          'db/cancellation/006_reservations.sql',
           'scripts/fixtures/cancellation_requests.sql')
 
 BOOTSTRAP = r'''set -eu
@@ -123,6 +124,7 @@ query sauna_cancel_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_cancellat
     $(cat "$run_dir/db/cancellation/001_access.sql")
     $(cat "$run_dir/db/cancellation/002_allocations.sql")
     $(cat "$run_dir/db/cancellation/002_accept.sql")
+    $(cat "$run_dir/db/cancellation/006_reservations.sql")
     GRANT EXECUTE ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid),
         customer_cancellation.payment_clear(uuid,uuid,text,boolean),
         customer_cancellation.booking_basis(uuid,uuid,uuid,boolean),
@@ -130,7 +132,8 @@ query sauna_cancel_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_cancellat
         customer_cancellation.claims_match(uuid,uuid,uuid,uuid) TO sauna_dispatch_owner,sauna_release_owner;
     GRANT EXECUTE ON FUNCTION customer_cancellation.preview(uuid,uuid,uuid,bytea),
         customer_cancellation.accept(uuid,uuid,uuid,uuid,bytea,text,bigint,bigint),
-        customer_cancellation.outcome(uuid,uuid,uuid,uuid,bytea) TO sauna_cancel_east;
+        customer_cancellation.outcome(uuid,uuid,uuid,uuid,bytea),
+        customer_cancellation.reservations(uuid,uuid,bytea,uuid,uuid,integer) TO sauna_cancel_east;
     COMMIT;" > "$run_dir/install.log" 2>&1
 query sauna_dispatch_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_dispatch_owner;
     $(cat "$run_dir/db/cancellation/004_dispatch.sql")
@@ -211,6 +214,18 @@ SQL
 [[ $(query sauna_admin "$database" -c "SELECT count(*)=1 AND bool_and(
     role_oid='sauna_cancel_east'::regrole::oid::bigint AND role_name='sauna_cancel_east'
     AND facility_id='02000000-0000-4000-8000-000000000001' AND enabled)
+    AND NOT has_any_column_privilege('sauna_cancellation_owner','public.cancellation_refund_targets','SELECT,INSERT,UPDATE')
+    AND NOT has_any_column_privilege('sauna_cancellation_owner','public.refund_bindings','SELECT,INSERT,UPDATE')
+    AND NOT EXISTS (
+        SELECT FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid
+        WHERE t.relnamespace='public'::regnamespace AND a.attnum>0 AND NOT a.attisdropped
+          AND t.relname IN ('cancellation_refund_dispatches','cancellation_refund_results','cancellation_refund_stops')
+          AND (has_column_privilege('sauna_cancellation_owner',t.oid,a.attnum,'INSERT,UPDATE,REFERENCES')
+            OR has_column_privilege('sauna_cancellation_owner',t.oid,a.attnum,'SELECT')<>(
+                a.attname IN ('facility_id','reservation_id') OR CASE t.relname
+                    WHEN 'cancellation_refund_dispatches' THEN a.attname IN ('request_id','authorized_at')
+                    WHEN 'cancellation_refund_results' THEN a.attname IN ('request_id','result','resolved_at')
+                    ELSE a.attname='reason' END)))
     AND NOT EXISTS (SELECT FROM public.reservation_cancellations)
     AND NOT EXISTS (SELECT FROM public.cancellation_claim_snapshots)
     AND NOT EXISTS (SELECT FROM public.cancellation_refund_starts)
@@ -292,7 +307,7 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
             CROSS JOIN (VALUES ('SELECT'),('UPDATE'),('INSERT')) AS g(priv)
             WHERE a.attnum>0 AND NOT a.attisdropped AND has_column_privilege(t.oid,a.attnum,g.priv)
         ), functions AS (
-            SELECT p.*,p.proname IN ('preview','accept','outcome') AS entry
+            SELECT p.*,p.proname IN ('preview','accept','outcome','reservations') AS entry
             FROM pg_proc p WHERE pronamespace='customer_cancellation'::regnamespace
         ), dispatch AS (
             SELECT p.*,p.proname IN ('prepare','authorize_once','stop','receipt','record_verified') AS entry
@@ -311,7 +326,7 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
             OR has_any_column_privilege(oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
           AND NOT EXISTS (TABLE actual EXCEPT TABLE expected)
           AND NOT EXISTS (TABLE expected EXCEPT TABLE actual)
-          AND (SELECT count(*)=13 AND count(*) FILTER (WHERE entry)=3
+          AND (SELECT count(*)=17 AND count(*) FILTER (WHERE entry)=4
               AND bool_and(proowner='sauna_cancellation_owner'::regrole
               AND proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
               AND has_function_privilege('sauna_dispatch_owner',oid,'EXECUTE')=

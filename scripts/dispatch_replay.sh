@@ -107,11 +107,13 @@ verify_dispatch_privacy() {
                 'public.cancellation_refund_dispatches','public.cancellation_refund_stops'
             ]::regclass[]) AS t(id)
             WHERE u.rolname LIKE 'sauna_%' AND u.rolname NOT IN
-                ('sauna_admin','sauna_dispatch_owner','sauna_confirmation_owner','sauna_release_owner')
+                ('sauna_admin','sauna_dispatch_owner','sauna_confirmation_owner',
+                 'sauna_release_owner','sauna_cancellation_owner')
               AND (has_table_privilege(u.oid,t.id,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
                 OR has_any_column_privilege(u.oid,t.id,'SELECT,INSERT,UPDATE,REFERENCES'))
         )")
-    [[ $checked == t ]] && verify_cancellation_owner sauna_release_owner
+    [[ $checked == t ]] && verify_cancellation_owner sauna_release_owner &&
+        verify_cancellation_owner sauna_cancellation_owner
 }
 install_dispatch
 original_dispatch=$(dispatch_definitions)
@@ -131,6 +133,11 @@ verify_dispatch_privacy
 query sauna_admin -c 'GRANT SELECT (request_id) ON public.cancellation_refund_dispatches TO sauna_app'
 if verify_dispatch_privacy; then exit 1; fi
 query sauna_admin -c 'REVOKE SELECT (request_id) ON public.cancellation_refund_dispatches FROM sauna_app'
+query sauna_admin -c 'GRANT SELECT (charge_digest) ON public.cancellation_refund_dispatches TO sauna_cancellation_owner'
+if verify_dispatch_privacy; then exit 1; fi
+query sauna_admin -c 'REVOKE SELECT (charge_digest,authorized_at) ON public.cancellation_refund_dispatches FROM sauna_cancellation_owner'
+if verify_dispatch_privacy; then exit 1; fi
+query sauna_admin -c 'GRANT SELECT (authorized_at) ON public.cancellation_refund_dispatches TO sauna_cancellation_owner'
 verify_dispatch_privacy
 verify_cancellation_owner sauna_dispatch_owner
 query sauna_admin -c 'GRANT UPDATE (released_at) ON public.inventory_claims TO sauna_dispatch_owner'

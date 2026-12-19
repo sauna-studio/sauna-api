@@ -27,6 +27,14 @@ verify_cancellation_owner() {
     case "$account" in
     sauna_cancellation_owner)
         specific="
+            ('reservation_items','product_name_snapshot',NULL,NULL),
+            ('checkout_attempts','refund_started_at',NULL,NULL),
+            ('checkout_refund_evidence','kind',NULL,NULL),
+            ('checkout_completion_observations','facility_id reservation_id',NULL,NULL),
+            ('checkout_refund_history','previous_state state',NULL,NULL),
+            ('cancellation_refund_dispatches','facility_id reservation_id request_id authorized_at',NULL,NULL),
+            ('cancellation_refund_results','facility_id reservation_id request_id result resolved_at',NULL,NULL),
+            ('cancellation_refund_stops','facility_id reservation_id reason',NULL,NULL),
             ('cancellation_request_roles','role_oid role_name facility_id enabled','role_oid',NULL),
             ('auth_sessions','token_hash user_id credential_id origin created_at expires_at revoked_at','revoked_at',NULL),
             ('passkey_credentials','id user_id created_at revoked_at','revoked_at',NULL),
@@ -123,18 +131,20 @@ cancel_target='uuid,uuid,uuid,uuid,bytea'
 preview_signature="customer_cancellation.preview(uuid,uuid,uuid,bytea)"
 accept_signature="customer_cancellation.accept($cancel_target,text,bigint,bigint)"
 receipt_signature="customer_cancellation.outcome($cancel_target)"
+history_signature="customer_cancellation.reservations(uuid,uuid,bytea,uuid,uuid,integer)"
 install_cancellation() {
     query sauna_cancel_install -c "BEGIN;
         SET LOCAL ROLE sauna_cancellation_owner;
         $(cat "$run_dir/db/cancellation/001_access.sql")
         $(cat "$run_dir/db/cancellation/002_allocations.sql")
         $(cat "$run_dir/db/cancellation/002_accept.sql")
+        $(cat "$run_dir/db/cancellation/006_reservations.sql")
         GRANT EXECUTE ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid),
             customer_cancellation.payment_clear(uuid,uuid,text,boolean),
             customer_cancellation.booking_basis(uuid,uuid,uuid,boolean),
             customer_cancellation.current_claims(uuid,uuid,uuid,uuid),
             customer_cancellation.claims_match(uuid,uuid,uuid,uuid) TO sauna_release_owner,sauna_dispatch_owner;
-        GRANT EXECUTE ON FUNCTION $preview_signature,$accept_signature,$receipt_signature
+        GRANT EXECUTE ON FUNCTION $preview_signature,$accept_signature,$receipt_signature,$history_signature
             TO sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused;
         COMMIT;"
 }
@@ -153,11 +163,47 @@ verify_cancellation_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=13 AND count(*)=13 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=17 AND count(*)=17 AND bool_and((
             p.proowner='sauna_cancellation_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND a.restricted AND NOT p.proleakproof
             AND CASE
+                WHEN p.oid='customer_cancellation.reservations(uuid,uuid,bytea,uuid,uuid,integer)'::regprocedure THEN
+                    p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','customer','proof','booking','anchor','page_size'] ||
+                        ARRAY['booking_id','hold_id','booked_at','expires_at','currency','total_minor','reservation_state',
+                              'payment_state','refund_state','needs_review','checkout_action','cancellation_action','has_more','item_position',
+                              'product_id','product_name','starts_at','ends_at','quantity','unit_price_minor']
+                    AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) ||
+                        ARRAY['uuid','uuid','timestamptz','timestamptz','text','bigint','text','text','text','boolean',
+                              'text','text','boolean','integer','uuid','text','timestamptz','timestamptz','integer','bigint']::regtype[]::oid[]
+                    AND p.proargmodes::text='{i,i,i,i,i,i,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t}'
+                    AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
+                        ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
+                        ORDER BY oid)
+                WHEN p.oid='customer_cancellation.history_rows(uuid,uuid,bytea,uuid,uuid,integer,timestamptz)'::regprocedure THEN
+                    NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','customer','proof','booking','anchor','page_size','instant'] ||
+                        ARRAY['booking_id','hold_id','booked_at','expires_at','currency','total_minor','reservation_state',
+                              'payment_state','refund_state','needs_review','checkout_action','cancellation_action','has_more','item_position',
+                              'product_id','product_name','starts_at','ends_at','quantity','unit_price_minor']
+                    AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) ||
+                        ARRAY['uuid','uuid','timestamptz','timestamptz','text','bigint','text','text','text','boolean',
+                              'text','text','boolean','integer','uuid','text','timestamptz','timestamptz','integer','bigint']::regtype[]::oid[]
+                    AND p.proargmodes::text='{i,i,i,i,i,i,i,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t}'
+                    AND a.grantees=ARRAY[p.proowner]
+                WHEN p.oid='customer_cancellation.history_lines(uuid,uuid,uuid,bigint)'::regprocedure THEN
+                    NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','booking','quote','expected_total'] ||
+                        ARRAY['item_position',
+                              'product_id','product_name','starts_at','ends_at','quantity','unit_price_minor']
+                    AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) ||
+                        ARRAY['integer','uuid','text','timestamptz','timestamptz','integer','bigint']::regtype[]::oid[]
+                    AND p.proargmodes::text='{i,i,i,i,t,t,t,t,t,t,t}'
+                    AND a.grantees=ARRAY[p.proowner]
+                WHEN p.oid='customer_cancellation.history_customer(uuid,bytea,timestamptz)'::regprocedure THEN
+                    NOT p.prosecdef AND p.provolatile='s' AND NOT p.proretset AND a.grantees=ARRAY[p.proowner]
+                    AND p.prorettype='boolean'::regtype
                 WHEN p.oid='$preview_signature'::regprocedure THEN
                     p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
                     AND p.proargnames=ARRAY['requested','booking','customer','proof',
@@ -213,6 +259,10 @@ query sauna_cancel_install -c "SET ROLE sauna_cancellation_owner; GRANT EXECUTE 
 install_cancellation
 if verify_cancellation_functions; then exit 1; fi
 query sauna_cancel_install -c "SET ROLE sauna_cancellation_owner; REVOKE EXECUTE ON FUNCTION $receipt_signature FROM sauna_app"
+query sauna_cancel_install -c "SET ROLE sauna_cancellation_owner; GRANT EXECUTE ON FUNCTION $history_signature TO sauna_app"
+if verify_cancellation_functions; then exit 1; fi
+query sauna_cancel_install -c "SET ROLE sauna_cancellation_owner; REVOKE EXECUTE ON FUNCTION $history_signature FROM sauna_app"
+verify_cancellation_functions
 query sauna_admin -c 'REVOKE CREATE ON SCHEMA customer_cancellation FROM sauna_cancellation_owner'
 
 cancel_east='02000000-0000-4000-8000-000000000001'
