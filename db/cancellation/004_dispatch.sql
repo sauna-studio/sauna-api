@@ -91,7 +91,12 @@ SET search_path = pg_catalog, pg_temp AS $eligible$
       AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops x WHERE x.facility_id=requested AND x.reservation_id=booking)
       AND EXISTS (SELECT FROM public.cancellation_refund_dispatches x
                   WHERE x.facility_id=requested AND x.reservation_id=booking)=dispatched
-      AND NOT EXISTS (SELECT FROM public.refund_bindings x WHERE x.facility_id=requested AND x.reservation_id=booking)
+      -- Only a dispatched refund can already have its own pending ID.
+      -- The caller must compare the observed ID before recording success.
+      AND NOT EXISTS (SELECT FROM public.refund_bindings x
+                      WHERE x.facility_id=requested AND x.reservation_id=booking
+                        AND (NOT dispatched OR x.request_id IS DISTINCT FROM application
+                             OR x.payment_id<>a.payment_id OR x.paid_at<>a.paid_at OR x.expires_at<>a.expires_at))
       AND NOT EXISTS (SELECT FROM public.cancellation_refund_results x WHERE x.facility_id=requested AND x.reservation_id=booking)
       AND NOT EXISTS (SELECT FROM public.cancellation_inventory_releases x WHERE x.facility_id=requested AND x.reservation_id=booking);
 $eligible$;

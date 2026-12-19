@@ -182,7 +182,7 @@ for role in sauna_cancel_east sauna_app; do
             OR has_any_column_privilege(oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
           AND NOT EXISTS (TABLE actual EXCEPT TABLE expected)
           AND NOT EXISTS (TABLE expected EXCEPT TABLE actual)
-          AND (SELECT count(*)=10 AND count(*) FILTER (WHERE entry)=2
+          AND (SELECT count(*)=11 AND count(*) FILTER (WHERE entry)=2
               AND bool_and(proowner='sauna_cancellation_owner'::regrole
               AND proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
               AND prosecdef=entry AND has_function_privilege(oid,'EXECUTE')=(entry AND current_user='sauna_cancel_east')

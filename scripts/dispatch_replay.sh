@@ -38,11 +38,14 @@ done
 dispatch_prepare='cancellation_refund.prepare(uuid,uuid,uuid)'
 dispatch_stop='cancellation_refund.stop(uuid,uuid,uuid,uuid,text,text)'
 dispatch_authorize='cancellation_refund.authorize_once(uuid,uuid,uuid,uuid,bigint,uuid,text,text,text,bigint,bigint,bigint,bigint,bytea)'
+dispatch_receipt='cancellation_refund.receipt(uuid,uuid,uuid,uuid)'
+dispatch_record='cancellation_refund.record_verified(uuid,uuid,uuid,uuid,text,bytea,text,bigint,text,text)'
 install_dispatch() {
     query sauna_dispatch_install -c "BEGIN;
         SET LOCAL ROLE sauna_dispatch_owner;
         $(cat "$run_dir/db/cancellation/004_dispatch.sql")
-        GRANT EXECUTE ON FUNCTION $dispatch_prepare,$dispatch_stop,$dispatch_authorize
+        $(cat "$run_dir/db/cancellation/005_receipt.sql")
+        GRANT EXECUTE ON FUNCTION $dispatch_prepare,$dispatch_stop,$dispatch_authorize,$dispatch_receipt,$dispatch_record
             TO sauna_dispatch_east,sauna_dispatch_west,sauna_dispatch_unused;
         COMMIT;"
 }
@@ -60,12 +63,13 @@ verify_dispatch_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=8 AND count(*)=8 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=10 AND count(*)=10 AND bool_and((
             p.proowner='sauna_dispatch_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND a.restricted AND NOT p.proleakproof
             AND CASE
                 WHEN p.oid IN ('$dispatch_prepare'::regprocedure,'$dispatch_stop'::regprocedure,
+                               '$dispatch_receipt'::regprocedure,'$dispatch_record'::regprocedure,
                                '$dispatch_authorize'::regprocedure) THEN
                     p.prosecdef AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
                     AND CASE WHEN p.oid='$dispatch_prepare'::regprocedure
@@ -76,6 +80,14 @@ verify_dispatch_functions() {
                         AND p.proallargtypes=ARRAY['uuid','uuid','uuid','uuid','bigint','uuid','text','text','text',
                             'bigint','bigint','bigint','bigint','bytea','boolean']::regtype[]::oid[]
                         AND p.proargmodes::text='{i,i,i,t,t,t,t,t,t,t,t,t,t,t,t}'
+                        WHEN p.oid='$dispatch_receipt'::regprocedure THEN
+                            p.proretset AND p.prorettype='record'::regtype
+                            AND p.proargnames=ARRAY['requested','booking','application','expected_key',
+                                                   'refund_id','resolved_us','stopped']
+                            AND p.proallargtypes=ARRAY['uuid','uuid','uuid','uuid','text','bigint','boolean']::regtype[]::oid[]
+                            AND p.proargmodes::text='{i,i,i,i,t,t,t}'
+                        WHEN p.oid='$dispatch_record'::regprocedure THEN
+                            NOT p.proretset AND p.prorettype='text'::regtype
                         ELSE NOT p.proretset AND p.prorettype='boolean'::regtype END
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_dispatch_owner','sauna_dispatch_east','sauna_dispatch_west','sauna_dispatch_unused')

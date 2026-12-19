@@ -740,6 +740,8 @@ source "$run_dir/scripts/cancellation_replay.sh"
 source "$run_dir/scripts/release_replay.sh"
 # shellcheck source=scripts/dispatch_replay.sh
 source "$run_dir/scripts/dispatch_replay.sh"
+# shellcheck source=scripts/receipt_replay.sh
+source "$run_dir/scripts/receipt_replay.sh"
 # shellcheck source=scripts/policy_replay.sh
 source "$run_dir/scripts/policy_replay.sh"
 (

@@ -41,9 +41,10 @@ BEGIN
         SELECT oid,rolname,CASE WHEN rolname='sauna_cancel_west' THEN west ELSE east END,true
         FROM pg_roles WHERE rolname IN ('sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused');
     -- Cases 29 and 30 are changed by the socket-only allocation replay.
-    FOR i IN 1..(CASE current_database() WHEN 'sauna_atlas_replay' THEN 30 ELSE 28 END) LOOP
+    -- Cases 31-44 exercise the receipt writer across two facilities.
+    FOR i IN 1..(CASE current_database() WHEN 'sauna_atlas_replay' THEN 44 ELSE 28 END) LOOP
         n := lpad(i::text,12,'0');
-        site := CASE WHEN i IN (18,20,22) THEN west ELSE east END;
+        site := CASE WHEN i IN (18,20,22,36,38) THEN west ELSE east END;
         booking := ('02000001-0000-4000-8000-'||n)::uuid;
         customer := ('02000002-0000-4000-8000-'||n)::uuid;
         held := gen_random_uuid();
