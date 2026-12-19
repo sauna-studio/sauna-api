@@ -51,7 +51,9 @@ trusted baseのguard moduleをGitから取り出して実行し、既存migratio
 
 ローカルはnetwork none、host portなし、read-only rootfs、一時tmpfs、public inputのread-only mountだけを使う。UUID名/所有labelを確認して自分のcontainerだけをcleanupする。GitHub Actionsは標準のjob containerを使い、job network自体をnoneにしているとは主張しない。DBは同じsocket-only制限を使い、postgres実行環境からGitHub/PG/Atlasの継承環境を除外する。公式Atlas Community1.3.0はOS/arch別の固定SHA256を照合してから実行する。
 
-検証内容は空DBへのapply、二度目のrevision journal byte同一、schema.sqlとの差分なし、実driftの検出とcolumn保持、明示したcanary除去後の差分なし、制限された実app接続による13件のSQL suite。fixtureはROLLBACKされる。正本・既存migrationは変更しない。ローカルでCIのLinux amd64 job全体を実行したとは扱わず、その結果はPRの実CIで確認する。
+検証内容は空DBへのapply、二度目のrevision journal byte同一、schema.sqlとの差分なし、実driftの検出とcolumn保持、明示したcanary除去後の差分なし、制限された実app接続による [db/tests](../db/tests) の全SQL試験。fixtureはROLLBACKされる。正本・既存migrationは変更しない。ローカルでCIのLinux amd64 job全体を実行したとは扱わず、その結果はPRの実CIで確認する。
+
+[返金履歴の試験](../db/tests/014_checkout_refund_history.sql) では施設と予約の組み合わせ、遷移、重複、成功と失敗の競合を検査する。アプリには施設、予約、変更前後の状態の4列への追加だけを許可し、時刻の指定、閲覧、更新、削除を拒否する。権限の設定は一つの取引で完了させる。Swift 統合試験の使い捨て DB では、結果の確認と片付けのために閲覧と削除も許可する。
 
 CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだけfetched origin/main）、manual実行の必須base_shaから選ぶ。完全SHA・commit存在・HEADのancestor・過去migrationの存在を検証し、HEAD自身への暗黙fallbackは設けない。manual入力もレビュー済みmain履歴のSHAを指定する。
 

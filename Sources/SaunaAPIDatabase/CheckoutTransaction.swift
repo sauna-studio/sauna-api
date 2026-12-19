@@ -127,6 +127,14 @@ struct CheckoutTransaction: Sendable {
         }
     }
 
+    func appendRefundHistory(_ state: String, for attempt: CheckoutAttempt) async throws {
+        // A recovered session is already open in this transaction while
+        // the in-memory attempt still says creating. Read the locked row.
+        try await apply(InventoryQueries.appendCheckoutRefundHistory(nextState: state, facilityID: facilityID,
+            reservationID: reservationID, userID: attempt.userID, createKey: attempt.order.createKey,
+            refundKey: attempt.row.refundKey))
+    }
+
     func release(_ attempt: CheckoutAttempt) async throws {
         try await apply(InventoryQueries.expireCheckoutBooking(facilityID: facilityID,
             reservationID: reservationID, userID: attempt.userID))

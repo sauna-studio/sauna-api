@@ -485,6 +485,27 @@ struct CheckoutHTTPTests {
         }
     }
 
+    @Test func latePaymentRecoveredAfterCreationUsesThePersistedOpenState() async throws {
+        let gateway = CheckoutStub(.lostResponse)
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            checkFailure(try await f.checkout(client, booking), .serviceUnavailable)
+            try await f.checkCheckout(booking, state: "creating")
+            let deadline = try booking.deadline
+            await gateway.allowRecovery()
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            let store = CheckoutReconciliationStore(client: f.base.pool, facilityID: f.facility,
+                                                    gateway: gateway, clock: { deadline })
+            let batch = try await store.reconcile()
+            #expect(batch.failed == 0)
+            #expect(await gateway.recoveries == 1)
+            #expect(await gateway.refundCount == 1)
+            try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refunded"])
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+            try await f.checkKeys(booking, gateway: gateway)
+        }
+    }
+
     @Test func recoveredSessionFromAnotherFacilityCannotBeExpired() async throws {
         try await withOpenCheckout { f, booking, original, _, _ in
             let gateway = CheckoutStub(.lostResponse, sessionID: original.sessionID)
@@ -659,6 +680,7 @@ struct CheckoutHTTPTests {
             #expect(await gateway.refundCount == 1)
             try await f.checkReceipts(booking, count: 3)
             try await f.checkCheckout(booking, state: "refunded", released: true)
+            try await f.checkRefundHistory(booking, ["payment_unresolved -> refunding", "refunding -> refunded"])
         }
     }
 
@@ -803,6 +825,7 @@ struct CheckoutHTTPTests {
             await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: nil))
             try await reconcile(deadline)
             try await f.checkCheckout(booking, state: "payment_unresolved")
+            try await f.checkRefundHistory(booking, [])
             await gateway.setSession(.expiredUnpaid)
             try await reconcile(deadline)
             try await f.checkCheckout(booking, state: "payment_unresolved")
@@ -911,6 +934,7 @@ struct CheckoutHTTPTests {
             let sameKey = Set(keys).count == 1
             #expect(sameKey)
             try await f.checkCheckout(booking, state: "refunded", released: true)
+            try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refunded"])
         }
     }
 
@@ -919,6 +943,7 @@ struct CheckoutHTTPTests {
             await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
             await gateway.whenRefunding {
                 try await f.checkCheckout(booking, state: "refunding")
+                try await f.checkRefundHistory(booking, ["open -> refunding"])
                 try await reconcile(deadline.addingTimeInterval(1))
                 try await f.checkCheckout(booking, state: "refunded", released: true)
             }
@@ -928,6 +953,7 @@ struct CheckoutHTTPTests {
             let sameKey = Set(keys).count == 1
             #expect(sameKey)
             try await f.checkCheckout(booking, state: "refunded", released: true)
+            try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refunded"])
         }
     }
 
@@ -938,11 +964,15 @@ struct CheckoutHTTPTests {
             await gateway.setRefund(.pending)
             try await reconcile(paidAt)
             try await f.checkCheckout(booking, state: "refund_pending")
+            try await reconcile(paidAt.addingTimeInterval(30))
+            try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refund_pending"])
             await gateway.setRefund(.succeeded)
             try await reconcile(paidAt.addingTimeInterval(60))
             #expect(await gateway.refundCount == 1)
-            #expect(await gateway.refundLookups == 1)
+            #expect(await gateway.refundLookups == 2)
             try await f.checkCheckout(booking, state: "refunded", released: true)
+            try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refund_pending",
+                                                     "refund_pending -> refunded"])
         }
     }
 
@@ -1099,6 +1129,8 @@ struct CheckoutHTTPTests {
                 #expect(await gateway.refundLookups == 2)
                 #expect(await gateway.refundCount == 1)
                 try await f.checkCheckout(booking, state: state, released: released)
+                try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refund_pending",
+                                                         "refund_pending -> \(state)"])
             }
         }
     }
@@ -1112,6 +1144,7 @@ struct CheckoutHTTPTests {
                 try await reconcile(deadline.addingTimeInterval(60))
                 #expect(await gateway.refundCount == 1)
                 try await f.checkCheckout(booking, state: "refund_failed")
+                try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refund_failed"])
                 let rows = try await f.base.pool.query("""
                     SELECT refund_id IS NULL FROM public.checkout_attempts
                     WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)

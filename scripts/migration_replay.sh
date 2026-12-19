@@ -126,6 +126,7 @@ grep -q inventory_claim_no_overlap "$run_dir/exclusion-drift.sql"
 psql_cmd sauna_admin sauna_atlas_replay -c "ALTER TABLE public.inventory_claims ADD CONSTRAINT inventory_claim_no_overlap $exclusion_definition" > /dev/null
 check_diff
 psql_cmd sauna_admin sauna_atlas_replay <<'SQL' > /dev/null
+BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, sauna_app;
 GRANT USAGE ON SCHEMA public TO sauna_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO sauna_app;
@@ -143,9 +144,13 @@ GRANT UPDATE (state, session_id, payment_id, paid_at, refund_id, refund_started_
 REVOKE ALL ON public.checkout_event_receipts FROM PUBLIC, sauna_app;
 GRANT SELECT ON public.checkout_event_receipts TO sauna_app;
 GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id) ON public.checkout_event_receipts TO sauna_app;
+REVOKE ALL ON public.checkout_refund_history FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) ON public.checkout_refund_history FROM PUBLIC, sauna_app;
+GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON public.workspace_employment_revocation_audit TO sauna_app;
+COMMIT;
 SQL
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 count=0
