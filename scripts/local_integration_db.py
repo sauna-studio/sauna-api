@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PORT = 55433
 PORT_WAIT_SECONDS = 35
 LABEL = 'studio.sauna.integration-db'
+RESTRICTED_DATABASE = 'sauna_employment_worker_test'
 
 BOOTSTRAP = r'''set -eu
 umask 077
@@ -47,7 +48,7 @@ run_dir=$1
 listen=$2
 audit=$3
 case "$audit" in
-  restricted) database=sauna_employment_worker_test ;;
+  restricted) database=__RESTRICTED_DATABASE__ ;;
   fixture) database=sauna_atlas_replay ;;
   *) exit 1 ;;
 esac
@@ -155,7 +156,7 @@ fi
 [[ $(psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 --tuples-only --no-align --command="$verify_sql") == 1 ]]
 touch /tmp/sauna-integration-ready
 while sleep 30; do :; done
-'''
+'''.replace('__RESTRICTED_DATABASE__', RESTRICTED_DATABASE)
 
 
 def command(args, timeout=30):
@@ -442,7 +443,8 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
                     raise RuntimeError('Guest clock change was not confirmed')
             env = os.environ.copy()
             env.update(PGHOST='127.0.0.1', PGPORT=str(PORT), PGUSER='sauna_app',
-                       PGDATABASE='sauna_employment_worker_test' if restrict_employment_audit else 'sauna_atlas_replay', PGPASSWORD_FILE=str(password))
+                       PGDATABASE=RESTRICTED_DATABASE if restrict_employment_audit else 'sauna_atlas_replay',
+                       PGPASSWORD_FILE=str(password))
             args = ['xcrun', 'swift', 'test', '--force-resolved-versions']
             if scratch:
                 args += ['--scratch-path', scratch]

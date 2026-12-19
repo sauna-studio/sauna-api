@@ -81,18 +81,22 @@ def verify_database(container, response):
     challenge = uuid.UUID(match[1])
     sql = f"""
     SELECT current_setting('server_version_num')::int / 10000,
-           current_setting('listen_addresses'),
+           current_setting('listen_addresses'), current_database(),
+           NOT has_table_privilege('sauna_app', 'public.webauthn_challenges', 'DELETE')
+           AND NOT has_table_privilege('sauna_app', 'public.passkey_credentials', 'DELETE')
+           AND NOT has_table_privilege('sauna_app', 'public.workspace_employment_revocation_audit', 'DELETE')
+           AND NOT has_any_column_privilege('sauna_app', 'public.workspace_employment_revocation_audit', 'SELECT'),
            (SELECT count(*) FROM public.webauthn_challenges WHERE id = '{challenge}'),
            (SELECT count(*) FROM public.passkey_registration_intents WHERE challenge_id = '{challenge}');
     """
     result = fixture.command([
         'container', 'exec', '--user', 'postgres', container, '/bin/bash', '-ec',
         'for path in /tmp/sauna-integration.*/socket; do '
-        'exec psql -h "$path" -U postgres -d sauna_atlas_replay -At -v ON_ERROR_STOP=1 -c "$1"; done',
-        'sauna-sql', sql,
+        'exec psql --no-password --no-psqlrc -h "$path" -U sauna_admin -d "$1" -At -v ON_ERROR_STOP=1 -c "$2"; done',
+        'sauna-sql', fixture.RESTRICTED_DATABASE, sql,
     ])
-    if result.strip() != '18|127.0.0.1|1|1':
-        raise RuntimeError('PostgreSQL 18 did not confirm both rows on loopback')
+    if result.strip() != f'18|127.0.0.1|{fixture.RESTRICTED_DATABASE}|t|1|1':
+        raise RuntimeError('PostgreSQL 18 did not confirm loopback, restricted grants and both registration rows')
 
 
 def network_options(network, collector_ip):
@@ -159,7 +163,7 @@ def verify(api_image, network, collector_ip):
                 '--mount', f'type=bind,source={runtime},target=/runtime,readonly',
                 '--mount', f'type=bind,source={credential},target=/approved,readonly',
                 '--entrypoint', '/bin/sh', fixture.migration_ci.IMAGE,
-                '-c', fixture.BOOTSTRAP, 'sauna-db', '127.0.0.1',
+                '-c', fixture.BOOTSTRAP, 'sauna-db', '127.0.0.1', 'restricted',
             ], timeout=90)
             wait_for(
                 lambda: subprocess.run([
@@ -171,7 +175,7 @@ def verify(api_image, network, collector_ip):
             process = subprocess.Popen([
                 'container', 'exec', '--user', '0:0',
                 '-e', 'SAUNA_LOCAL_AUTH=1', '-e', 'BIND_HOST=127.0.0.1', '-e', 'PORT=8080',
-                '-e', 'PGHOST=127.0.0.1', '-e', 'PGPORT=5432', '-e', 'PGDATABASE=sauna_atlas_replay',
+                '-e', 'PGHOST=127.0.0.1', '-e', 'PGPORT=5432', '-e', 'PGDATABASE=' + fixture.RESTRICTED_DATABASE,
                 '-e', 'PGPASSWORD_FILE=/tmp/sauna-api-password', *api_export,
                 container, '/bin/sh', '-ec', API_START,
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -184,7 +188,7 @@ def verify(api_image, network, collector_ip):
             ])
             if process.wait(timeout=15) != 0:
                 raise RuntimeError('Linux API did not exit cleanly on SIGTERM')
-            print('Linux API: HTTP 200, PostgreSQL 18 loopback with both registration rows, SIGTERM exit 0.')
+            print('Linux API: HTTP 200, restricted PostgreSQL 18 loopback with both registration rows, SIGTERM exit 0.')
         finally:
             try:
                 fixture.cleanup(container, owner)
