@@ -45,8 +45,11 @@ struct StripeResponse: Sendable, CustomStringConvertible, CustomDebugStringConve
     var description: String { "StripeResponse(<redacted>)" }
     var debugDescription: String { description }
 
-    func decode<T: Decodable>(_ type: T.Type) throws -> T {
+    func decode<T: Decodable>(_ type: T.Type, unsignedIntegersAt paths: [[String]] = []) throws -> T {
         do {
+            if !paths.isEmpty {
+                try rejectDuplicateJSONProperties(body, unsignedIntegersAt: paths)
+            }
             let value = try JSONDecoder().decode(type, from: body)
             try Task.checkCancellation()
             return value

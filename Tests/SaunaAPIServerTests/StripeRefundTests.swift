@@ -10,6 +10,29 @@ struct StripeRefundTests {
     private let detail = "/v1/refunds/re_Ksample?expand%5B0%5D=charge"
     private let target = sampleRefund()
 
+    private actor Observations {
+        var count = 0
+        func record() { count += 1 }
+    }
+
+    private func requirePreflightReads(_ fixture: StripeRefundFixture) async {
+        let requests = await fixture.requests
+        let exact = requests.map(\.path) == [list, session, intent] &&
+            requests.allSatisfy { $0.method == .get && $0.body.isEmpty }
+        #expect(exact)
+    }
+
+    @Test func aPendingRefundOnTheLatestChargeBlocksANewSubmission() async throws {
+        let transport = StripeRefundFixture([.body(.empty), .body(.session), .body(.intentWithPendingRefund)])
+        let observations = Observations()
+        await expectUnavailable {
+            _ = try await transport.gateway().findRefund(for: target) { await observations.record() }
+        }
+        let count = await observations.count
+        #expect(count == 1)
+        await requirePreflightReads(transport)
+    }
+
     private func submit(_ fixture: StripeRefundFixture) async throws -> CheckoutRefund {
         let lookup = try await fixture.gateway().findRefund(for: target, onRefund: {})
         guard case .unrefunded(_, let send) = lookup else { throw StripeRefundFixture.Failure.unexpected }
@@ -66,6 +89,10 @@ struct StripeRefundTests {
     @Test func evenManualRefundsRequireAnObservationBeforeFurtherProcessing() async throws {
         for reply in [Reply.body(.list("pending"), replacing: "\"metadata\":", with: "\"other\":"),
                       .body(.list("pending"), replacing: "\"has_more\":false", with: "\"has_more\":true"),
+                      .body(.list("pending"), replacing: #""data":["#, with: #""data":[null,{"id":1},"#),
+                      .body(.list("pending"), replacing: #""data":["#, with: #""data":[{"amount":1.5},"#),
+                      .body(.list("pending"), replacing: #""data":["#, with: #""data":[{"amount":null},"#),
+                      .body(.list("pending"), replacing: #""has_more":false"#, with: #""has_more":"unknown""#),
                       .body(.multiple)] {
             let fixture = StripeRefundFixture([reply])
             await #expect(throws: InventoryError.conflict) {
@@ -90,6 +117,17 @@ struct StripeRefundTests {
             let read = requests.map(\.path) == [list, detail] && requests.allSatisfy { $0.method == .get }
             #expect(read)
         }
+    }
+
+    @Test func aRefundIDInAPostReplyIsObservedBeforeCheckingTheAmount() async throws {
+        let fixture = StripeRefundFixture(StripeRefundFixture.preflight + [
+            .body(.refund("succeeded"), replacing: #""amount":3200"#, with: #""amount":3200.0"#),
+        ])
+        let observations = Observations()
+        let lookup = try await fixture.gateway().findRefund(for: target) { await observations.record() }
+        guard case .unrefunded(_, let send) = lookup else { Issue.record("Expected preflight"); return }
+        await expectUnavailable { _ = try await send() }
+        #expect(await observations.count == 1)
     }
 
     @Test func ambiguousPartialAndForeignRefundsDoNotAuthorizeSubmission() async throws {
@@ -145,6 +183,10 @@ struct StripeRefundTests {
             ("\"livemode\":false", "\"livemode\":true"), ("\"paid\":true", "\"paid\":false"),
             ("\"captured\":true", "\"captured\":false"), ("\"disputed\":false", "\"disputed\":true"),
             ("\"succeeded\"", "\"processing\""), ("\"latest_charge\":", "\"latest_charge\":\"ch_Ksample\",\"other\":"),
+            (#""currency":"jpy","amount_captured""#, #""currency":"usd","amount_captured""#),
+            (#""disputed":false,"amount":3200"#, #""disputed":false,"amount":3000"#),
+            ("\"amount\":3200,\n \"currency\":\"jpy\",\"amount_captured\":3200",
+             "\"amount\":3000,\n \"currency\":\"jpy\",\"amount_captured\":3000"),
         ] {
             let fixture = StripeRefundFixture([.body(.empty), .body(.session), .body(.intent, replacing: old, with: new)])
             await expectUnavailable { _ = try await fixture.gateway().findRefund(for: target, onRefund: {}) }
@@ -191,5 +233,74 @@ struct StripeRefundTests {
         #expect(await fixture.requests.isEmpty)
         await #expect(throws: CancellationError.self) { _ = try await gateway.findRefund(for: target, onRefund: {}) }
         #expect(await fixture.requests.count == 3)
+    }
+
+    private func embedded(_ page: String, refunded: Int = 0) -> Reply {
+        .body(.intent, replacing: #""amount_refunded":0"#, with: "\"amount_refunded\":\(refunded),\"refunds\":" + page)
+    }
+
+    private let embeddedEmpty = """
+    {"object":"list","url":"/v1/charges/ch_Ksample/refunds","has_more":false,"data":[]}
+    """
+
+    @Test func malformedEmbeddedListsCannotAuthorizeSubmissionOrInventAnObservation() async throws {
+        let invalid: [Reply] = [
+            embedded("null"), embedded("{}"), embedded("[]"),
+            embedded(embeddedEmpty.replacing("false", with: "true")),
+            embedded(embeddedEmpty.replacing("ch_Ksample", with: "ch_other")),
+            embedded(embeddedEmpty.replacing("has_more", with: "unknown")),
+            embedded(embeddedEmpty.replacing("list", with: "charge")),
+            embedded(embeddedEmpty.replacing("[]", with: "[{}]")),
+            .body(.intentWithPendingRefund, replacing: "re_Ksample", with: "unknown"),
+            .body(.intentWithPendingRefund, replacing: #""charge":"ch_Ksample""#, with: #""charge":"ch_other""#),
+            .body(.intentWithPendingRefund, replacing: #""object":"refund""#, with: #""object":"refund","livemode":true"#),
+            .body(.intentWithPendingRefund, replacing: #""payment_intent":"pi_Ksample","metadata""#,
+                  with: #""payment_intent":"pi_other","metadata""#),
+            .body(.intentWithPendingRefund, replacing: #""livemode":false"#, with: #""livemode":true"#),
+            .body(.intentWithPendingRefund, replacing: #""refunds":"#, with: #""refunds":null,"refunds":"#),
+        ]
+        for reply in invalid {
+            let fixture = StripeRefundFixture([.body(.empty), .body(.session), reply])
+            await expectUnavailable {
+                _ = try await fixture.gateway().findRefund(for: target) { throw InventoryError.conflict }
+            }
+            await requirePreflightReads(fixture)
+        }
+    }
+
+    @Test func positiveEvidencePrecedesCaptureChecksAndAnyIncompleteRefundDetails() async throws {
+        for reply in [
+            embedded("null", refunded: 10),
+            embedded("{}", refunded: 1),
+            Reply.body(.intentWithPendingRefund, replacing: #""has_more":false"#, with: #""has_more":true"#),
+            .body(.intentWithPendingRefund, replacing: #""has_more":false"#, with: #""has_more":"unknown""#),
+            .body(.intentWithPendingRefund, replacing: #""data":["#, with: #""data":[null,{"id":1},"#),
+            .body(.intentWithPendingRefund, replacing: #""metadata""#, with: #""unrelated""#),
+            .body(.intentWithPendingRefund, replacing: #""captured":true"#, with: #""captured":false"#),
+        ] {
+            let fixture = StripeRefundFixture([.body(.empty), .body(.session), reply])
+            await #expect(throws: InventoryError.conflict) {
+                _ = try await fixture.gateway().findRefund(for: target) { throw InventoryError.conflict }
+            }
+            await requirePreflightReads(fixture)
+        }
+    }
+
+    @Test func anExplicitEmptyListAndTheExistingFullRefundCanBeReconciled() async throws {
+        let entry = """
+        {"object":"refund","id":"re_Ksample","payment_intent":"pi_Ksample","charge":"ch_Ksample"}
+        """
+        let page = embeddedEmpty.replacing("[]", with: "[" + entry + "]")
+        let completed = Reply.body(.refund("succeeded"), replacing: #""refunded":true"#,
+                                   with: "\"refunded\":true,\"refunds\":" + page)
+        let transport = StripeRefundFixture([.body(.empty), .body(.session), embedded(embeddedEmpty), completed,
+                                            .body(.list("succeeded")), completed])
+        let submitted = try await submit(transport)
+        #expect(submitted.state == .succeeded)
+        let lookup = try await transport.gateway().findRefund(for: target, onRefund: {})
+        guard case .found(let existing) = lookup else { Issue.record("Expected the original refund"); return }
+        #expect(existing.state == .succeeded)
+        let count = await transport.requests.filter { $0.method == .post }.count
+        #expect(count == 1)
     }
 }

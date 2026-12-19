@@ -11,6 +11,7 @@ func sampleRefund(session: String = "cs_test_sample", payment: String = "pi_Ksam
 actor StripeRefundFixture: StripeTransport {
     enum Payload: Sendable {
         case empty, session, intent, list(String), multiple, refund(String)
+        case intentWithPendingRefund
     }
     enum Reply: Sendable {
         case body(Payload, replacing: String = "", with: String = "", disputed: Bool = false)
@@ -64,7 +65,7 @@ actor StripeRefundFixture: StripeTransport {
             switch payload {
             case .empty: body = page("")
             case .session: body = await session.sessionBody(.paid)
-            case .intent:
+            case .intent, .intentWithPendingRefund:
                 if let onIntent {
                     self.onIntent = nil
                     try await onIntent()
@@ -74,6 +75,13 @@ actor StripeRefundFixture: StripeTransport {
                  "amount":3200,"currency":"jpy","amount_received":3200,"amount_capturable":0,
                  "latest_charge":\(charge(false))}
                 """
+                if case .intentWithPendingRefund = payload {
+                    let refunds = """
+                    {"object":"list","url":"/v1/charges/\(chargeID)/refunds","has_more":false,
+                     "data":[\(refund("pending", expanded: false))]}
+                    """
+                    body = body.replacing(#""refunded":false"#, with: "\"refunded\":false,\"refunds\":" + refunds)
+                }
             case .list(let status): body = page(refund(status, expanded: false))
             case .multiple: body = page([refund("pending", expanded: false), refund("succeeded", expanded: false)].joined(separator: ","))
             case .refund(let status): body = refund(status, expanded: true)

@@ -91,8 +91,10 @@ extension CheckoutHTTPTests {
 
     @Test func aPartialRefundBlocksLaterSubmissionEvenWhenTheNextSearchIsStale() async throws {
         for first in [[StripeRefundFixture.Reply.body(.list("pending"), replacing: "3200", with: "1000")],
+                      [.body(.list("pending"), replacing: #""data":["#, with: #""data":[{"amount":1.5},"#)],
                       [.body(.list("pending"), replacing: "\"metadata\":", with: "\"other\":")],
                       [.body(.multiple)],
+                      [.body(.empty), .body(.session), .body(.intentWithPendingRefund)],
                       [.body(.list("pending")), .lost],
                       [.body(.empty), .body(.session),
                        .body(.intent, replacing: "\"amount_refunded\":0", with: "\"amount_refunded\":1000",
@@ -116,14 +118,17 @@ extension CheckoutHTTPTests {
     }
 
     @Test func aPartialPostReplySurvivesAStaleEmptyList() async throws {
-        let first = StripeRefundFixture.preflight + [
+        for reply in [
             .body(.refund("succeeded"), replacing: "\"amount_refunded\":3200", with: "\"amount_refunded\":1000"),
-        ]
-        try await withLatePayment(first + StripeRefundFixture.preflight) { f, booking, stripe, deadline, reconcile in
-            await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
-            try await reconcile(deadline)
-            #expect(await stripe.requests.filter { $0.method == .post }.count == 1)
-            try await f.checkCheckout(booking, state: "refunding")
+            .body(.refund("succeeded"), replacing: #""amount":3200"#, with: #""amount":3200.0"#),
+        ] as [StripeRefundFixture.Reply] {
+            let responses = StripeRefundFixture.preflight + [reply] + StripeRefundFixture.preflight
+            try await withLatePayment(responses) { f, booking, stripe, deadline, reconcile in
+                await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
+                try await reconcile(deadline)
+                #expect(await stripe.requests.filter { $0.method == .post }.count == 1)
+                try await f.checkCheckout(booking, state: "refunding")
+            }
         }
     }
 
