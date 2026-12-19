@@ -44,23 +44,32 @@ struct CheckoutCoordinator: Sendable {
 
     private func reconcileSession(_ attempt: CheckoutAttempt, target: Target, now: Date) async throws {
         var snapshot: CheckoutSnapshot
+        try Task.checkCancellation()
         if let id = attempt.row.sessionID {
+            guard CheckoutAttempt.validID(id, prefix: "cs_test_") else { throw InventoryError.unavailable }
             snapshot = try await gateway.retrieve(sessionID: id)
         } else {
             // Recovery must not create another payable session after expiry.
-            guard let recovered = try await gateway.recover(attempt.order) else { return }
+            let recovered = try await gateway.recover(attempt.order)
+            try Task.checkCancellation()
+            guard let recovered else { return }
             snapshot = recovered
         }
+        try Task.checkCancellation()
         try attempt.verify(snapshot)
         if case .open = snapshot.state, now >= attempt.order.expiresAt, attempt.row.state != "payment_unresolved" {
+            guard try await prepareExpiry(snapshot, for: attempt, target: target) else { return }
+            try Task.checkCancellation()
             do {
                 try await gateway.expire(sessionID: snapshot.sessionID)
             } catch {
                 // Expire can fail because a payment won the race. Only the
                 // subsequent provider read can establish the outcome.
-                try Task.checkCancellation()
+                if error is CancellationError { throw error }
             }
+            try Task.checkCancellation()
             let final = try await gateway.retrieve(sessionID: snapshot.sessionID)
+            try Task.checkCancellation()
             guard final.sessionID == snapshot.sessionID else { throw InventoryError.unavailable }
             try attempt.verify(final)
             snapshot = final
@@ -69,13 +78,15 @@ struct CheckoutCoordinator: Sendable {
         let refund: CheckoutAttempt? = try await target.transaction { store in
             guard let latest = try await store.current(),
                   ["open", "creating", "payment_unresolved"].contains(latest.row.state) else { return nil }
-            try latest.verify(verified)
+            try latest.verifySession(verified, for: attempt)
             try await store.recordSession(verified, for: latest)
             switch verified.state {
             case .open, .unknown:
                 return nil
             case .expiredUnpaid:
                 guard latest.row.state != "payment_unresolved", now >= latest.order.expiresAt else { return nil }
+                let checkedAt = try await target.sampleTime(store)
+                guard checkedAt >= latest.order.expiresAt else { return nil }
                 try await store.apply(InventoryQueries.markCheckoutExpired(facilityID: target.facilityID,
                     reservationID: target.reservationID, createKey: latest.order.createKey, sessionID: verified.sessionID))
                 try await store.release(latest)
@@ -102,6 +113,24 @@ struct CheckoutCoordinator: Sendable {
         if let refund { try await reconcileRefund(refund, target: target, now: now) }
     }
 
+    private func prepareExpiry(_ snapshot: CheckoutSnapshot, for attempt: CheckoutAttempt,
+                               target: Target) async throws -> Bool {
+        do {
+            return try await target.transaction { store in
+                guard let latest = try await store.current(),
+                      latest.row.state == "creating" || latest.row.state == "open" else { return false }
+                try latest.verifySession(snapshot, for: attempt)
+                // A recovered session must pass the unique ID constraint
+                // before a request can expire it at the provider.
+                try await store.recordSession(snapshot, for: latest)
+                let checkedAt = try await target.sampleTime(store)
+                return checkedAt >= latest.order.expiresAt
+            }
+        } catch is PSQLError {
+            throw InventoryError.unavailable
+        }
+    }
+
     private func reconcileRefund(_ attempt: CheckoutAttempt, target: Target, now: Date) async throws {
         guard let sessionID = attempt.row.sessionID, CheckoutAttempt.validID(sessionID, prefix: "cs_test_"),
               let paymentID = attempt.row.paymentID, CheckoutAttempt.validID(paymentID, prefix: "pi_"),
@@ -109,6 +138,7 @@ struct CheckoutCoordinator: Sendable {
             throw InventoryError.unavailable
         }
         let result: CheckoutRefund
+        try Task.checkCancellation()
         if let refundID = attempt.row.refundID {
             guard CheckoutAttempt.validID(refundID, prefix: "re_") else { throw InventoryError.unavailable }
             result = try await gateway.retrieveRefund(refundID: refundID)
@@ -193,6 +223,14 @@ struct CheckoutCoordinator: Sendable {
 }
 
 private extension CheckoutAttempt {
+    func verifySession(_ snapshot: CheckoutSnapshot, for original: CheckoutAttempt) throws {
+        guard userID == original.userID, holdID == original.holdID,
+              original.row.sessionID == nil || row.sessionID == original.row.sessionID else {
+            throw InventoryError.unavailable
+        }
+        try verify(snapshot)
+    }
+
     func verifyRefundTarget(_ other: CheckoutAttempt) throws {
         guard order == other.order, userID == other.userID, holdID == other.holdID,
               row.sessionID == other.row.sessionID, row.paymentID == other.row.paymentID,
