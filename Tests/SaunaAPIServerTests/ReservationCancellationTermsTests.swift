@@ -7,7 +7,7 @@ import Testing
 @testable import SaunaAPIDatabase
 import SaunaAPIIdentity
 
-private extension CartFixture {
+extension CartFixture {
     func checkTerms(_ booking: ReservationResponse, customer: String?, closure: String?, count: Int = 1) async throws {
         let rows = try await base.pool.query("""
             SELECT t.customer_rule,t.closure_rule,t.policy_effective_at IS NOT NULL,
@@ -32,7 +32,8 @@ private extension CartFixture {
 
 @Suite(.serialized, .enabled(if: isolatedPasskeyDatabase, "Requires isolated PostgreSQL fixture database"))
 struct ReservationCancellationTermsTests {
-    @Test func concurrentReservationsSeeThePolicyCommittedWhileBothWaitedForTheFacility() async throws {
+    @Test(arguments: ["full_refund", "manual_review"])
+    func concurrentReservationsSeeThePolicyCommittedWhileBothWaitedForTheFacility(closure: String) async throws {
         try await withCart(holdLifetime: 180, setup: .ahc()) { f, client in
             let hold = try await f.hold(client)
             try await f.execute("""
@@ -42,19 +43,19 @@ struct ReservationCancellationTermsTests {
                 """)
             let publish: PostgresQuery = """
                 INSERT INTO public.facility_cancellation_policies VALUES
-                    (\(f.facility),statement_timestamp(),'at_least_24_hours_before','full_refund')
+                    (\(f.facility),statement_timestamp(),'at_least_24_hours_before',\(closure))
                 """
             let responses = try await f.raceBehindFacilityLock(beforeUnlock: publish,
                 { try await f.reserve(client, hold.holdID) }, { try await f.reserve(client, hold.holdID) })
             let bookings = try responses.map(decodeReservation)
             try #require(bookings.count == 2)
             #expect(bookings[0] == bookings[1])
-            try await f.checkTerms(bookings[0], customer: "at_least_24_hours_before", closure: "full_refund")
+            try await f.checkTerms(bookings[0], customer: "at_least_24_hours_before", closure: closure)
             try await f.checkAggregate(hold.holdID, hold: "pending_payment", reservation: "pending_payment",
                                        payment: "not_started")
             let cancelled = try await f.cancel(client, hold.holdID)
             #expect(cancelled.status == .noContent)
-            try await f.checkTerms(bookings[0], customer: "at_least_24_hours_before", closure: "full_refund")
+            try await f.checkTerms(bookings[0], customer: "at_least_24_hours_before", closure: closure)
         }
     }
 

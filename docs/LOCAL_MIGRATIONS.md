@@ -114,6 +114,26 @@ python scripts/local_integration_db.py --confirmation-worker
 
 [SQL 試験](../db/tests/018_reservation_cancellation_terms.sql) は使い捨て DB に管理者が固定の合成規定を用意し、通常のアプリ接続で制約と列権限を検証する。Swift 統合試験の一般の使い捨て環境だけに、規定の追加・削除、保存行の削除、旧予約の同時刻ページングを再現するための作成時刻更新を許可する。
 
+### 施設にMVPの取消規定を発行する
+
+[#205](https://github.com/sauna-studio/sauna-api/issues/205) の [発行用 SQL](../db/cancellation/publish_mvp_policy.sql) は、[MVP の規定](CANCELLATION_PRICING.md) を対象施設の新規予約に適用する。利用者都合は `at_least_24_hours_before`、施設都合は `manual_review` に固定する。マイグレーションやサーバーの起動時には実行しない。
+
+1. 環境と接続先、対象 DB 名、対象施設の UUID を個別に確認する。所有者の専用接続を新しく開き、既存の接続・認証設定を使う。以下は適用先が承認されているときの書式で、接続情報や秘密値をコマンドに含めない。
+2. 非スーパーユーザーの `sauna_admin` 本人で、他ロールとの相互の所属、作成・複製・RLS 回避の権限がなく、DB と対象4表を所有することが条件となる。現行のローカル開発 DB の初期管理者はスーパーユーザーのため対象外。ロールや認証設定を変更して実行しない。
+3. `psql` の新規セッションから、2変数を毎回両方指定する。施設 ID はハイフン付きの小文字表記を使う。
+
+```sh
+psql -X -w --single-transaction --set=ON_ERROR_STOP=1 \
+  --set=policy_database='<確認したDB名>' --set=policy_facility='<確認した施設UUID>' \
+  --file=db/cancellation/publish_mvp_policy.sql
+```
+
+入力は取引の終了時に破棄する一時表に渡す。分離レベルは READ COMMITTED に限定し、施設行をロックする前後で所有者と権限を検査する。同じ規定が最新なら再実行しても追記しない。別の版で置き換えた後の再実行、未来の版、既存予約や版と重なる発効時刻は拒否する。発効時刻は待機後の DB 時刻で決める。待機中に確定した予約を含め、過去の予約や保存行は変更しない。
+
+コミットの結果が不明な場合は、確認した施設の `facility_cancellation_policies` を発効時刻の降順で読み、最新の両規定と過去の版を確認する。別の版が発行済みなら判断を仰ぎ、発効時刻の変更や過去の規定の削除はしない。
+
+[使い捨て DB の試験](../scripts/policy_replay.sh) で、対象の省略や誤り、別のログイン、施設のロック待機中の権限変更、二重実行、先行取り消し、同一マイクロ秒の予約、発行の失敗、後発の版の保護を検証する。Swift でも施設ロック待機後の保存、無料明細を含む最初の利用開始、24時間ちょうどと前後1マイクロ秒を検証する。
+
 ## 確定後の取消履歴
 
 [#188](https://github.com/sauna-studio/sauna-api/issues/188) は [ADR-0046](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0046-confirmed-cancellation-history.md) に沿って顧客本人からの全体取消を記録する4表を追加する。既存予約への補完は行わない。確定入金、予約と仮押さえの確定状態、期限後入金の返金履歴は保持する。

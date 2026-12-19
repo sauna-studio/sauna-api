@@ -572,6 +572,10 @@ race() {
         [[ $database == sauna_atlas_replay && $4 == sauna_dispatch_west ]]
         query postgres -c 'GRANT sauna_dispatch_extra TO sauna_dispatch_west'
     fi
+    if [[ ${8:-} == policy_membership ]]; then
+        [[ $database == sauna_atlas_replay && $4 == sauna_admin ]]
+        query postgres -c 'GRANT sauna_policy_extra TO sauna_admin'
+    fi
     if [[ ${8:-} == refund_advisory ]]; then
         assert_result sauna_admin "SELECT count(*) FROM pg_locks WHERE pid=$second_backend AND NOT granted
             AND locktype='advisory' AND $first_backend=ANY(pg_blocking_pids(pid))" 1
@@ -597,6 +601,13 @@ race() {
     elif [[ $6 == cancellation_revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Cancellation scope unavailable' "$second_file"
+    elif [[ $6 == policy_revoked || $6 == policy_overlap ]]; then
+        if wait "$second_process"; then exit 1; fi
+        if [[ $6 == policy_revoked ]]; then
+            grep -Fq 'ERROR:  P0205: Unexpected policy owner' "$second_file"
+        else
+            grep -Fq 'ERROR:  P0205: Policy overlaps an existing reservation' "$second_file"
+        fi
     elif [[ $6 == dispatch_revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Refund scope unavailable' "$second_file"
@@ -729,6 +740,8 @@ source "$run_dir/scripts/cancellation_replay.sh"
 source "$run_dir/scripts/release_replay.sh"
 # shellcheck source=scripts/dispatch_replay.sh
 source "$run_dir/scripts/dispatch_replay.sh"
+# shellcheck source=scripts/policy_replay.sh
+source "$run_dir/scripts/policy_replay.sh"
 (
     database=sauna_ci_refund_upgrade
     # shellcheck source=scripts/refund_upgrade_replay.sh

@@ -42,6 +42,25 @@ struct CancellationPricingTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func mvpDeadlineIncludesTheFreeVisitAndNeverDecidesAClosure(freeFirst: Bool) throws {
+        let policy = CancellationPolicy(facilityID: facility, customer: .atLeast24HoursBefore,
+                                        facilityClosure: .manualReview)
+        let later = start.addingTimeInterval(86_400)
+        let lines = freeFirst
+            ? [item(price: 0), item(1, at: later)]
+            : [item(at: later), item(1, price: 0)]
+        let saved = try snapshot(policy, items: lines, count: 2)
+        let cutoff = start.addingTimeInterval(-86_400)
+        for delta in [-0.000001, 0, 0.000001] {
+            let instant = cutoff.addingTimeInterval(delta)
+            let estimate = try saved.estimate(payment: payment(), reason: .customer, requestedAt: instant)
+            #expect(estimate == .calculated(currency: "JPY", feeMinor: delta > 0 ? 3_200 : 0,
+                                            refundMinor: delta > 0 ? 0 : 3_200))
+            #expect(try saved.estimate(payment: payment(), reason: .facilityClosure, requestedAt: instant) == .needsReview)
+        }
+    }
+
     @Test func exactlyTwentyFourHoursIsRefundableAndSavingNewRulesCannotMoveTheCutoff() throws {
         var policy = CancellationPolicy(facilityID: facility, customer: .atLeast24HoursBefore, facilityClosure: .fullRefund)
         let saved = try snapshot(policy)

@@ -138,6 +138,7 @@ CANCELLATION_INPUTS = (
     'db/cancellation/002_allocations.sql', 'db/cancellation/002_accept.sql',
     'db/cancellation/003_release_grants.sql', 'db/cancellation/003_release.sql', 'scripts/release_replay.sh',
     'db/cancellation/004_dispatch_grants.sql', 'db/cancellation/004_dispatch.sql', 'scripts/dispatch_replay.sh',
+    'db/cancellation/publish_mvp_policy.sql', 'scripts/policy_replay.sh',
     'scripts/cancellation_replay.sh', 'scripts/fixtures/cancellation_requests.sql',
     'scripts/fixtures/cancellation_allocations.sql',
 )

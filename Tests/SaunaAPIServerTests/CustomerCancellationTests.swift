@@ -32,7 +32,7 @@ private extension CartFixture {
 
 @Suite(.serialized, .enabled(if: isolatedPasskeyDatabase, "Requires isolated PostgreSQL fixture database"))
 struct CustomerCancellationTests {
-    private func confirmed(rule: String? = "before_start", freeStay: Bool = false,
+    private func confirmed(rule: String? = "before_start", closure: String = "full_refund", freeStay: Bool = false,
         expectedPositions: Int = 2, expectedTerms: Int = 1,
         _ test: @escaping @Sendable (CartFixture, ReservationResponse, CheckoutStub) async throws -> Void
     ) async throws {
@@ -41,7 +41,7 @@ struct CustomerCancellationTests {
             if let rule {
                 try await f.execute("""
                     INSERT INTO public.facility_cancellation_policies VALUES
-                      (\(f.facility),'2001-01-01T00:00Z',\(rule),'full_refund')
+                      (\(f.facility),'2001-01-01T00:00Z',\(rule),\(closure))
                     """)
             }
             if freeStay {
@@ -254,6 +254,16 @@ extension CustomerCancellationTests {
             }
             #expect(try await f.estimate(booking, using: backdate) == .needsReview)
             #expect(try await f.estimate(booking) == .needsReview)
+        }
+    }
+
+    @Test func aSavedMVPBookingKeepsManualClosureReviewSeparateFromTheCustomerEstimate() async throws {
+        try await confirmed(rule: "at_least_24_hours_before", closure: "manual_review", freeStay: true) { f, booking, _ in
+            try await f.checkTerms(booking, customer: "at_least_24_hours_before", closure: "manual_review")
+            let total = try #require(Int64(booking.totalMinor))
+            #expect(total == 1_200)
+            #expect(try await f.estimate(booking) == .calculated(currency: "JPY", feeMinor: 0, refundMinor: total))
+            try await f.checkTerms(booking, customer: "at_least_24_hours_before", closure: "manual_review")
         }
     }
 
