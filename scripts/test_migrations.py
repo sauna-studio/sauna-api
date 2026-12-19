@@ -11,6 +11,10 @@ import local_migrations as migrations
 import local_postgres as db
 
 
+RECOVERY_FILE = '20261219123305_recovered_checkout_event.sql'
+RECOVERY_SQL = """-- Modify "checkout_event_receipts" table
+ALTER TABLE "checkout_event_receipts" ADD CONSTRAINT "checkout_recovery_paid" CHECK ((NOT recovered) OR paid), ADD COLUMN "recovered" boolean NOT NULL DEFAULT false;
+"""
 CHECKOUT_FILE = '20261219100012_verified_checkout_confirmation.sql'
 CHECKOUT_SQL = """-- Modify "checkout_attempts" table
 ALTER TABLE "checkout_attempts" DROP CONSTRAINT "checkout_release_valid", ADD CONSTRAINT "checkout_release_valid" CHECK ((reservation_status = 'pending_payment'::text) OR ((reservation_status = 'confirmed'::text) AND (state = 'paid_on_time'::text)) OR ((reservation_status = 'expired'::text) AND (state = ANY (ARRAY['expired'::text, 'refunded'::text]))));
@@ -42,6 +46,52 @@ class MigrationPolicyTests(unittest.TestCase):
     def test_invalid_sql_fails_closed(self):
         with self.assertRaises(RuntimeError):
             self.run_guard('this is not valid SQL;')
+
+    def test_reviewed_recovery_preserves_prior_check_and_history(self):
+        self.assertEqual(self.run_guard(RECOVERY_SQL, filename=RECOVERY_FILE), 1)
+        self.assertEqual(self.run_guard(RECOVERY_SQL, old=RECOVERY_SQL, filename=RECOVERY_FILE), 1)
+        with self.assertRaisesRegex(RuntimeError, 'modified or removed'):
+            self.run_guard(RECOVERY_SQL, old='CREATE TABLE old (id int);', filename=RECOVERY_FILE)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / CHECKOUT_FILE).write_text(CHECKOUT_SQL)
+            (directory / RECOVERY_FILE).write_text(RECOVERY_SQL)
+            listed = f'db/migrations/{CHECKOUT_FILE}\n'
+            with patch.object(migrations.subprocess, 'check_output', side_effect=[listed, CHECKOUT_SQL.encode()]):
+                self.assertEqual(migrations.guard(directory=directory), 2)
+            later = '20261219123306_later.sql'
+            (directory / later).write_text('CREATE TABLE later (id int);')
+            effects = [listed + f'db/migrations/{later}\n', CHECKOUT_SQL.encode(), (directory / later).read_bytes()]
+            with patch.object(migrations.subprocess, 'check_output', side_effect=effects), \
+                    self.assertRaisesRegex(RuntimeError, 'follow the trusted base'):
+                migrations.guard(directory=directory)
+
+    def test_recovery_accepts_only_the_reviewed_name_version_and_bytes(self):
+        for filename, sql in [
+            ('20261219123305_other.sql', RECOVERY_SQL),
+            ('20261219123305_other.sql', 'CREATE TABLE other (id int);'),
+            ('20261219123306_recovered_checkout_event.sql', RECOVERY_SQL),
+            (CHECKOUT_FILE, RECOVERY_SQL),
+            (RECOVERY_FILE, CHECKOUT_SQL),
+            ('20261219123306_other.sql', 'ALTER TABLE other ADD COLUMN recovered boolean;'),
+        ]:
+            with self.subTest(filename=filename, sql=sql), self.assertRaises(RuntimeError):
+                self.run_guard(sql, filename=filename)
+        for modified in [
+            RECOVERY_SQL.replace('checkout_event_receipts', 'checkout_attempts'),
+            RECOVERY_SQL.replace('DEFAULT false', 'DEFAULT true'),
+            RECOVERY_SQL.replace(' NOT NULL', ''),
+            RECOVERY_SQL.replace(' OR paid', ' OR NOT paid'),
+            RECOVERY_SQL.replace('paid),', 'paid) NOT VALID,'),
+            RECOVERY_SQL.replace('ADD CONSTRAINT "checkout_recovery_paid" CHECK ((NOT recovered) OR paid), ', ''),
+            RECOVERY_SQL + 'CREATE TABLE other (id int);',
+            RECOVERY_SQL + 'DROP TABLE checkout_attempts;',
+            RECOVERY_SQL + '\n',
+            RECOVERY_SQL.rstrip(),
+            'CREATE TABLE other (id int);',
+        ]:
+            with self.subTest(sql=modified), self.assertRaises(RuntimeError):
+                self.run_guard(modified, filename=RECOVERY_FILE)
 
     def test_reviewed_checkout_replacement_accepted_as_new_and_unchanged(self):
         self.assertEqual(self.run_guard(CHECKOUT_SQL, filename=CHECKOUT_FILE), 1)
