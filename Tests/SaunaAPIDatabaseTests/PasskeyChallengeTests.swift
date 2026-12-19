@@ -88,9 +88,18 @@ struct PasskeyChallengeTests {
         try await withChallengeTransaction { connection in
             let store = PasskeyChallengeStore(connection: connection, relyingParty: .customer)
             let binding = PasskeyFlowBinding.generate()
-            let wrongRP = try await store.issue(purpose: .registration, binding: binding)
-            _ = try await connection.query("UPDATE public.webauthn_challenges SET rp_id='attacker.invalid' WHERE id=\(wrongRP.id)", logger: challengeLogger).collect()
-            await challengeDenied { try await store.consume(id: wrongRP.id, purpose: .registration, binding: binding) }
+            let issued = try await store.issue(purpose: .registration, binding: binding)
+            let other = UUID()
+            let inserted = try await connection.query("""
+                INSERT INTO public.webauthn_challenges
+                  (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at)
+                SELECT \(other), challenge, binding_hash, 'attacker.invalid', origin, purpose, created_at, expires_at
+                FROM public.webauthn_challenges WHERE id=\(issued.id)
+                RETURNING 1
+                """, logger: challengeLogger).collect()
+            try #require(inserted.count == 1)
+            await challengeDenied { try await store.consume(id: other, purpose: .registration, binding: binding) }
+            _ = try await store.consume(id: issued.id, purpose: .registration, binding: binding)
             let expired = try await store.issue(purpose: .authentication, binding: binding, ttlMilliseconds: 50)
             _ = try await connection.query("SELECT pg_sleep(0.1)", logger: challengeLogger).collect()
             await challengeDenied { try await store.consume(id: expired.id, purpose: .authentication, binding: binding) }

@@ -102,6 +102,16 @@ REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_a
 REVOKE UPDATE,DELETE ON public.reservation_item_positions FROM sauna_app;
 REVOKE INSERT,UPDATE,DELETE ON public.reservation_holds FROM sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status) ON public.reservation_holds TO sauna_app;
+REVOKE ALL ON public.webauthn_challenges FROM PUBLIC, sauna_app;
+REVOKE ALL (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at, consumed_at) ON public.webauthn_challenges FROM PUBLIC, sauna_app;
+GRANT SELECT (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at, consumed_at) ON public.webauthn_challenges TO sauna_app;
+GRANT INSERT (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at) ON public.webauthn_challenges TO sauna_app;
+GRANT UPDATE (consumed_at) ON public.webauthn_challenges TO sauna_app;
+REVOKE ALL ON public.passkey_credentials FROM PUBLIC, sauna_app;
+REVOKE ALL (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, is_backed_up, created_at, last_used_at, revoked_at) ON public.passkey_credentials FROM PUBLIC, sauna_app;
+GRANT SELECT (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, created_at, last_used_at, revoked_at) ON public.passkey_credentials TO sauna_app;
+GRANT INSERT (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, is_backed_up) ON public.passkey_credentials TO sauna_app;
+GRANT UPDATE (sign_count, is_backed_up, last_used_at, revoked_at) ON public.passkey_credentials TO sauna_app;
 REVOKE INSERT,UPDATE,DELETE ON public.checkout_attempts FROM sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, reservation_status, create_key, refund_key, currency, total_minor, expires_at, created_at) ON public.checkout_attempts TO sauna_app;
 GRANT UPDATE (state, session_id, payment_id, paid_at, refund_id, refund_started_at) ON public.checkout_attempts TO sauna_app;
@@ -126,6 +136,7 @@ SQL
 if [[ "$audit" == fixture ]]; then
     psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 \
       --command='GRANT SELECT, DELETE ON public.workspace_employment_revocation_audit TO sauna_app;
+                 GRANT DELETE ON public.webauthn_challenges, public.passkey_credentials TO sauna_app;
                  GRANT DELETE ON public.cart_quotes, public.cart_quote_items TO sauna_app;
                  GRANT UPDATE (issued_at, expires_at) ON public.cart_quotes TO sauna_app;
                  GRANT DELETE ON public.inventory_holds, public.inventory_hold_claims TO sauna_app;

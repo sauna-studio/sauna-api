@@ -136,6 +136,8 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertNotIn('public.checkout_completion_observations', crud_grant)
         self.assertNotIn('public.checkout_refund_evidence', crud_grant)
         self.assertNotIn('public.checkout_refund_history', crud_grant)
+        self.assertNotIn('public.webauthn_challenges', crud_grant)
+        self.assertNotIn('public.passkey_credentials', crud_grant)
         self.assertIn('REVOKE ALL ON public.checkout_attempts FROM PUBLIC, sauna_app;', sql)
         self.assertIn('GRANT SELECT ON public.checkout_attempts TO sauna_app;', sql)
         self.assertIn('GRANT INSERT (facility_id, reservation_id, user_id, reservation_status, create_key, refund_key, currency, total_minor, expires_at, created_at) ON public.checkout_attempts TO sauna_app;', sql)
@@ -144,6 +146,34 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertIn(f'GRANT INSERT (claim_token, facility_id, user_id) ON {audit_table} TO sauna_app;', sql)
         self.assertNotIn('GRANT CREATE', sql)
         self.assertNotIn('TRUNCATE', sql)
+
+    def test_passkey_permissions_match_the_identity_queries_in_all_three_setups(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        challenge = 'id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at'
+        credential = 'id, user_id, user_handle, public_key_cose, sign_count, backup_eligible'
+        timestamps = 'created_at, last_used_at, revoked_at'
+        privileges = {
+            'webauthn_challenges': (f'{challenge}, consumed_at', f'{challenge}, consumed_at',
+                                    challenge, 'consumed_at'),
+            'passkey_credentials': (f'{credential}, is_backed_up, {timestamps}', f'{credential}, {timestamps}',
+                                    f'{credential}, is_backed_up', 'sign_count, is_backed_up, last_used_at, revoked_at'),
+        }
+        for table, (columns, read, insert, update) in privileges.items():
+            expected = [
+                f'REVOKE ALL ON public.{table} FROM PUBLIC, sauna_app;',
+                f'REVOKE ALL ({columns}) ON public.{table} FROM PUBLIC, sauna_app;',
+                f'GRANT SELECT ({read}) ON public.{table} TO sauna_app;',
+                f'GRANT INSERT ({insert}) ON public.{table} TO sauna_app;',
+                f'GRANT UPDATE ({update}) ON public.{table} TO sauna_app;',
+            ]
+            for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+                with self.subTest(table=table, name=name):
+                    self.assertEqual([line.strip() for line in script.splitlines() if table in line], expected)
+            self.assertEqual([line.strip() for line in fixture.splitlines() if table in line],
+                             ['GRANT DELETE ON public.webauthn_challenges, public.passkey_credentials TO sauna_app;'])
 
     def test_only_the_key_of_a_completion_observation_can_be_written_or_read(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:

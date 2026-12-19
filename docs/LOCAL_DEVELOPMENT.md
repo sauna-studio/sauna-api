@@ -85,12 +85,14 @@ container network delete "$collector_name"
 
 ```sh
 swift build --force-resolved-versions
-PGPASSWORD_FILE="$PWD/.local/secrets/postgres-app-password" swift test --force-resolved-versions
+env -u PGPASSWORD_FILE swift test --force-resolved-versions
+.venv/bin/python scripts/local_integration_db.py
+.venv/bin/python scripts/local_integration_db.py --restrict-employment-audit
 .venv/bin/python scripts/validate_openapi.py
 .venv/bin/python -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-ContainerfileのLinuxテスト工程にはDBパスワードを渡さないため、実DBが必要なテストはホストで実行します。Linux APIの実行時の接続は、上記の同一VMスモークで別途検証します。
+DB を使う Swift 試験では、上記の2回の `local_integration_db.py` がそれぞれ専用ポート 55433 で新しい VM を起動します。データの後始末に必要な権限は[通常の試験用 VM](LOCAL_MIGRATIONS.md) に限って追加します。既存の 55432 には試験データを入れません。Containerfile の Linux テスト工程には DB パスワードを渡さず、Linux API の実行時の接続は上記の同一 VM で別途検証します。
 
 ## 施設境界の次の設計
 

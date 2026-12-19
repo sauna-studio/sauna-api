@@ -26,6 +26,19 @@ clientDataの未知propertyは[WebAuthn Level 3 CollectedClientData](https://www
 
 外部libraryは最新ユーザー指示に従い、[上流WebAuthn PR128](https://github.com/brokenhandsio/swift-webauthn/pull/128/)のマージcommitを直接固定し、SQL packagesを採用する。直接のCBOR利用もbrokenhandsio/swift-cborのproduct `CBOR`、安定tag0.3.0へ統一する。入力全体を消費するdecoderへmaximumDepth16と重複map key拒否を明示し、既存の狭いframing制限も維持する。旧SwiftCBOR/上流PR120由来forkの検証は履歴として保持し、新グラフの検証に流用しない。PostgresNIOのclosed-channel query promise修正は[専用fork PR1](https://github.com/sauna-studio/postgres-nio/pull/1)で検証・merge済みで、[上流DRAFT PR698](https://github.com/vapor/postgres-nio/pull/698)へ最小差分を提出している。上流での採用済み修正とは表現しない。最終的な依存revisionの根拠はPackage.swift / Package.resolvedとADRに記録する。[以前の隔離評価](WEBAUTHN_EVALUATION.md)はその時点の履歴であり、最終依存による検証の代替にしない。
 
+## Passkey の保存とアプリの DB 権限
+
+[#145](https://github.com/sauna-studio/sauna-api/issues/145) では、[認証 SQL](../db/queries/auth.sql) が使用する列に合わせて、ローカルのアプリ用ロール `sauna_app` に参照・追加・更新を許可する。秘密鍵はサーバーに渡さない。署名検証のために取得する公開鍵は認証処理の内部で使い、認証情報の一覧には含めない。
+
+| テーブル | 参照 | 追加 | 更新 |
+| --- | --- | --- | --- |
+| `webauthn_challenges` | 現行の9列 | 消費時刻以外の8列 | 消費時刻のみ |
+| `passkey_credentials` | `is_backed_up` を除く9列 | ID、所有者、利用者ハンドル、公開鍵、署名カウンター、バックアップ関連の2列 | カウンター、バックアップ状態、最終利用時刻、失効時刻 |
+
+公開鍵と所有者、バックアップ適格性、チャレンジの内容、RP・origin、用途、期限は更新できない。どちらのテーブルも通常のロールに削除を許可しない。保持試験と後片付けが必要な [使い捨て VM](LOCAL_MIGRATIONS.md) でのみ削除を追加する。
+
+この制限は列単位で、同じ DB ロールを使う処理同士の読み取りを分離しない。直接 SQL を発行できる主体による別の行の追加、許可列の値の巻き戻しも防げない。発行と一度だけの消費、署名・UV、所有者、カウンターの単調性、管理操作の再認証は引き続き認証サービスと条件付きの SQL で検査する。
+
 ## Challenge・session lifecycle
 
 CSPRNGで32-byte公開nonceと独立した32-byte browser-flow bindingを生成する。bindingはcanonical base64url、DBにはSHA-256 digestのみを保存する。purpose、RP/origin、binding digest、未消費状態、DB時刻の期限を同一statementで検査する。row lock取得後にclock_timestamp()を取得し、lock待機による期限超過も拒否する。TTLは1ms〜5分。challenge消費は署名検証・後続transactionの前にautocommitし、失敗時に再利用可能へ戻さない。
@@ -64,14 +77,22 @@ allowCredentials/excludeCredentialsはbrowser hintでありserver認可の代替
 DBはApple containerを使う。既存の承認済みprivate credentialを表示・上書きせず再利用する。別のAPI keyや本番鍵が必要になればユーザー確認まで依存作業を止める。
 
 ```sh
-# 既存DB・稼働サービスを再初期化しない。初回の使い捨てDB準備だけLOCAL_MIGRATIONS.mdを参照。
-# local_migrations.py test はreplay schemaをresetするため、利用中のsauna_atlas_replayでは実行しない。
 swift build --force-resolved-versions
-PGDATABASE=sauna_atlas_replay PGPASSWORD_FILE="$PWD/.local/secrets/postgres-app-password" swift test --force-resolved-versions
+env -u PGPASSWORD_FILE swift test --force-resolved-versions
+.venv/bin/python scripts/local_integration_db.py
+.venv/bin/python scripts/local_integration_db.py --restrict-employment-audit
 .venv/bin/python scripts/validate_identity_boundary.py
 .venv/bin/python scripts/validate_openapi.py
 .venv/bin/python -m unittest discover -s scripts -p 'test_*.py'
+```
 
+DB を使う試験は [隔離 VM の手順](LOCAL_MIGRATIONS.md) で実行する。認証の統合試験にはループバックの専用ポート 55433 に新しい `sauna_atlas_replay` を用意し、試験データの後始末に必要な削除権限を追加する。監査試験用の `sauna_employment_worker_test` は別の VM で起動する。既存の 55432 や共有 DB へ試験データを投入しない。`.build` を共有するコマンドは順番に実行する。
+
+### 認証 API の単独起動
+
+既に許可されたローカル開発 DB が必要な場合に限り、対象のスキーマと稼働状況を確認して起動する。単独起動の接続設定を試験へ引き継がない。
+
+```sh
 # Apple containerのDBへ、hostで認証APIを明示的に起動
 SAUNA_LOCAL_AUTH=1 BIND_HOST=127.0.0.1 PORT=8080 PGDATABASE=sauna_atlas_replay \
   PGPASSWORD_FILE="$PWD/.local/secrets/postgres-app-password" \
@@ -82,7 +103,7 @@ SAUNA_LOCAL_AUTH=1 BIND_HOST=127.0.0.1 PORT=8080 PGDATABASE=sauna_atlas_replay \
 
 Webは各repositoryのBun lockfileを使い、`bun run build`後`bun run start`でそれぞれ5173/5174へloopback bindする。`/auth`をlocalhostで開く。`bun run test:auth`は別設定のPlaywright仮想認証器テストで、実API/DBが必要であり、trace/video/screenshot/HAR/storageStateを保存しない。実行結果は[検証記録](LOCAL_VALIDATION.md)を確認する。
 
-ローカルDB設定は sauna_local、sauna_atlas_replay と監査試験用 sauna_employment_worker_test を許可する。認証の統合試験は使い捨ての sauna_atlas_replay を選ぶ。test中にmigrationのreplay resetを並行実行しない。追加認証testは一時user/challengeを追跡し、session・credential等を依存順に削除する。強制終了で残ったsynthetic行は所有する正確なfixture IDを照合して個別に除去する。利用中のreplay DBをresetして掃除しない。共有.buildを使うbuild/test/identity境界scriptは並行実行しない。
+ローカル DB 設定は `sauna_local`、`sauna_atlas_replay`、`sauna_employment_worker_test` を許可する。利用中の DB を試験や後始末のために初期化しない。
 
 ## 残る制限
 
