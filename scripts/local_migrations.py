@@ -25,7 +25,7 @@ QUOTE_TABLES = ('cart_quotes', 'cart_quote_items')
 RESERVATION_LINKS = ('reservation_holds', 'reservation_item_positions')
 CHECKOUT_TABLES = ('checkout_attempts', 'checkout_completion_observations', 'checkout_event_receipts',
                    'checkout_refund_evidence', 'checkout_refund_history')
-PASSKEY_TABLES = ('webauthn_challenges', 'passkey_credentials')
+PASSKEY_TABLES = ('webauthn_challenges', 'passkey_credentials', 'passkey_request_windows')
 TABLES = PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CHECKOUT_TABLES + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
 
 
@@ -136,6 +136,11 @@ REVOKE ALL (payment_status) ON public.reservation_holds FROM PUBLIC, sauna_app;
 GRANT SELECT, INSERT ON public.reservation_item_positions TO sauna_app;
 GRANT SELECT ON public.reservation_holds TO sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status) ON public.reservation_holds TO sauna_app;
+REVOKE ALL ON public.passkey_request_windows FROM PUBLIC, sauna_app;
+REVOKE ALL (profile, started_at, attempts) ON public.passkey_request_windows FROM PUBLIC, sauna_app;
+GRANT SELECT (profile, started_at, attempts) ON public.passkey_request_windows TO sauna_app;
+GRANT INSERT (profile) ON public.passkey_request_windows TO sauna_app;
+GRANT UPDATE (started_at, attempts) ON public.passkey_request_windows TO sauna_app;
 REVOKE ALL ON public.webauthn_challenges FROM PUBLIC, sauna_app;
 REVOKE ALL (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at, consumed_at) ON public.webauthn_challenges FROM PUBLIC, sauna_app;
 GRANT SELECT (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at, consumed_at) ON public.webauthn_challenges TO sauna_app;

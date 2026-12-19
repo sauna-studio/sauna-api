@@ -1,6 +1,7 @@
 import Foundation
 import HTTPTypes
 import OpenAPIRuntime
+import SaunaAPIContract
 import SaunaAPIIdentity
 import Synchronization
 
@@ -88,7 +89,17 @@ actor AuthRequestLimiter {
 /// cookie parameters (Issue #51). No cookie/token values enter exception descriptions/logs.
 struct AuthTransportMiddleware: ServerMiddleware {
   let limiter: AuthRequestLimiter
-  init(limiter: AuthRequestLimiter = .init()) { self.limiter = limiter }
+  let passkeyLimiter: PasskeyRequestLimiter?
+  init(limiter: AuthRequestLimiter = .init(), passkeyLimiter: PasskeyRequestLimiter? = nil) {
+    self.limiter = limiter
+    self.passkeyLimiter = passkeyLimiter
+  }
+
+  private static let passkeyAttempts = [
+    Operations.BeginPasskeyRegistration.id, Operations.FinishPasskeyRegistration.id,
+    Operations.BeginPasskeyAuthentication.id, Operations.FinishPasskeyAuthentication.id,
+  ]
+
   func intercept(
     _ request: HTTPRequest, body: HTTPBody?, metadata: ServerRequestMetadata, operationID: String,
     next:
@@ -124,6 +135,15 @@ struct AuthTransportMiddleware: ServerMiddleware {
         throw AuthHTTPFailure(status: .forbidden)
       }
       guard await limiter.allow(origin) else { throw AuthHTTPFailure(status: .tooManyRequests) }
+      if let passkeyLimiter, Self.passkeyAttempts.contains(operationID) {
+        let allowed: Bool
+        do {
+          allowed = try await passkeyLimiter.admit(party)
+        } catch {
+          return AuthHTTPFailure(status: .serviceUnavailable).response()
+        }
+        guard allowed else { throw AuthHTTPFailure(status: .tooManyRequests) }
+      }
       if let site = request.headerFields[HTTPField.Name("Sec-Fetch-Site")!], site != "same-origin",
         site != "none"
       {

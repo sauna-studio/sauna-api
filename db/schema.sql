@@ -512,6 +512,15 @@ CREATE TABLE public.checkout_refund_history (
 CREATE UNIQUE INDEX checkout_history_one_outcome_idx ON public.checkout_refund_history (facility_id, reservation_id)
     WHERE state IN ('refunded','refund_failed');
 
+CREATE TABLE public.passkey_request_windows (
+    profile text PRIMARY KEY,
+    started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    attempts integer NOT NULL DEFAULT 0,
+    CONSTRAINT passkey_window_profile_valid CHECK (profile IN ('customer', 'staff')),
+    CONSTRAINT passkey_window_time_valid CHECK (isfinite(started_at)),
+    CONSTRAINT passkey_window_attempts_valid CHECK (attempts BETWEEN 0 AND 240)
+);
+
 -- Public WebAuthn challenge state, not a credential or authenticated session.
 -- The browser's independent flow secret is stored only as a SHA-256 digest.
 CREATE TABLE public.webauthn_challenges (

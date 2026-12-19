@@ -49,6 +49,17 @@ HTTPはexact Origin、重複cookie、JSON形式、128KiB body上限を検査し�
 
 DB操作には10秒のoperation deadlineを設け、取消対象のleased connectionを閉じてからpoolへ返す。共有poolのrun taskをrequestごとに取り消さない。timeout・取消後のpool回復は実DB回帰で確認する。`LocalDatabase.withClient`の診断用lifetimeと、常駐HTTP serverのpool lifetimeは分けている。
 
+## 複数サーバーでの試行回数の共有
+
+[#150](https://github.com/sauna-studio/sauna-api/issues/150) では、認証を有効にした API が同じ PostgreSQL を使う場合、初回登録とログインの開始・完了を合算して制限する。許可済み origin を確認し、従来のプロセス単位の上限を適用した後で、顧客用とスタッフ用に分けた共有枠を調べる。セッションの確認、Passkey 管理、公開商品、決済通知にはこの共有枠を使わない。
+
+- `passkey_request_windows` には `customer` と `staff` の2種類だけを認める。IP、origin の入力値、利用者や認証情報は保存しない。各枠の最初の試行から60秒に240回まで許可する。境界を過ぎた後の最初の試行で新しい期間を開始する。
+- 先に行を用意してロックし、取得後の文で DB 時刻を1回だけ読み取る。上限に達した場合は開始時刻・回数を変更せず 429。ロック取得に1秒以上かかった場合など、判定ができないときは 503 とし、認証には進めない。独立した取引で加算を確定してから Cookie・本文や署名を調べるため、検証失敗でも計数は残る。
+- アプリ権限は3列の参照、種類だけを指定する追加、開始時刻・回数だけの更新に絞る。行削除や種類の上書きはできない。直接 SQL を実行できる主体による開始時刻・回数の改変を防ぐ仕組みは含まない。
+- 利用者同士で同じ枠を共有するため、他の利用者の試行が集中すると正当な要求も拒否される。固定期間の境界付近の集中、実運用での個別制限や負荷試験は [#12](https://github.com/sauna-studio/sauna-api/issues/12) に残る。
+
+試験には `.venv/bin/python scripts/local_integration_db.py --filter AuthenticationHTTPTests` を使う。固定した試行数を設定する前に、使い捨て DB の目印、DB 名、ロールを同じ取引で検査する。既存 DB に新テーブルを導入する操作は含まない。古いスキーマで共有判定ができない場合は 503 になる。
+
 ## 初回登録・ログインのチャレンジを削除する条件
 
 [ADR 0035](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0035-passkey-challenge-retention.md) に従い、チャレンジの利用期限は最大5分のままとし、利用期限から24時間保持する。消費の有無は削除条件に使わない。判定は PostgreSQL のトランザクション開始時刻を基準とする。削除時にも DB 時刻で24時間の経過を確認する。
@@ -107,6 +118,6 @@ Webは各repositoryのBun lockfileを使い、`bun run build`後`bun run start`�
 
 ## 残る制限
 
-全credential喪失時の本人回復、所有RP/Apple設定を伴う実ネイティブPasskey接続、既存DBでの期限切れ行の自動削除、Workspace社員確認、Workspace検証を伴う本番の施設HTTP認可、本番設定、分散rate limitは未実装。staff originで認証できることは社員・施設管理者の認可を意味せず、本番の管理操作は公開していない。ローカルのsynthetic membershipによる施設HTTP境界は[LOCAL_FACILITY_HTTP.md](LOCAL_FACILITY_HTTP.md)を参照する。本番の RP ID と origin の確認は [Issue #10](https://github.com/sauna-studio/sauna-api/issues/10) に残る。
+全credential喪失時の本人回復、所有RP/Apple設定を伴う実ネイティブPasskey接続、既存DBでの期限切れ行の自動削除、Workspace社員確認、Workspace検証を伴う本番の施設HTTP認可、本番設定、実環境の負荷に合わせた試行制限は未実装。staff originで認証できることは社員・施設管理者の認可を意味せず、本番の管理操作は公開していない。ローカルのsynthetic membershipによる施設HTTP境界は[LOCAL_FACILITY_HTTP.md](LOCAL_FACILITY_HTTP.md)を参照する。本番の RP ID と origin の確認は [Issue #10](https://github.com/sauna-studio/sauna-api/issues/10) に残る。
 
 ユーザーはローカル仮想認証器の一時鍵とローカルsession token生成を承認済み。実アカウント・実顧客データは使用しない。TablePro/Safari MCPは接続できておらず、実DBはPostgresNIO/psql/Atlas、build/testはSwift CLI、DBはApple containerを用いる。実Safari/iOS Passkeyは未検証。最終依存でのfull tests、ブラウザー結合、Linux/CI、GitHub Codex最新HEADの成否は別々に記録し、未実行・skip・未着を成功扱いしない。

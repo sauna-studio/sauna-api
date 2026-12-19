@@ -103,6 +103,11 @@ REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_a
 REVOKE UPDATE,DELETE ON public.reservation_item_positions FROM sauna_app;
 REVOKE INSERT,UPDATE,DELETE ON public.reservation_holds FROM sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status) ON public.reservation_holds TO sauna_app;
+REVOKE ALL ON public.passkey_request_windows FROM PUBLIC, sauna_app;
+REVOKE ALL (profile, started_at, attempts) ON public.passkey_request_windows FROM PUBLIC, sauna_app;
+GRANT SELECT (profile, started_at, attempts) ON public.passkey_request_windows TO sauna_app;
+GRANT INSERT (profile) ON public.passkey_request_windows TO sauna_app;
+GRANT UPDATE (started_at, attempts) ON public.passkey_request_windows TO sauna_app;
 REVOKE ALL ON public.webauthn_challenges FROM PUBLIC, sauna_app;
 REVOKE ALL (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at, consumed_at) ON public.webauthn_challenges FROM PUBLIC, sauna_app;
 GRANT SELECT (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at, consumed_at) ON public.webauthn_challenges TO sauna_app;
