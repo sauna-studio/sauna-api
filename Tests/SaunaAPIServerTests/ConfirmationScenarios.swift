@@ -70,18 +70,25 @@ struct ConfirmationScenarios {
         }
     }
 
-    private func attempt(_ candidate: Candidate, on store: Store, intent: Reply = .body(.intent),
-                         refunds: Reply = .body(.empty), disputes: Reply = .body(.disputes(false)),
-                         paid: Int64 = 1_577_836_800_000_000) async throws -> Outcome {
+    static func responses(_ candidate: CheckoutConfirmationCandidate,
+                          intent: StripeRefundFixture.Reply = .body(.intent),
+                          refunds: StripeRefundFixture.Reply = .body(.empty),
+                          disputes: StripeRefundFixture.Reply = .body(.disputes(false))) -> StripeRefundFixture {
         let order = CheckoutOrder(facilityID: candidate.facilityID, reservationID: candidate.reservationID,
             currency: candidate.currency, totalMinor: candidate.totalMinor,
             expiresAt: Date(timeIntervalSince1970: Double(candidate.expiresMicroseconds / 1_000_000)),
             createKey: candidate.createKey)
         let target = CheckoutRefundTarget(order: order, sessionID: candidate.sessionID,
                                           paymentID: candidate.paymentID, key: UUID())
-        let transport = StripeRefundFixture([
+        return StripeRefundFixture([
             .body(.event(candidate.eventID, candidate.eventType)), .body(.session), intent, refunds, disputes,
         ], target: target, created: candidate.createdMicroseconds / 1_000_000)
+    }
+
+    private func attempt(_ candidate: Candidate, on store: Store, intent: Reply = .body(.intent),
+                         refunds: Reply = .body(.empty), disputes: Reply = .body(.disputes(false)),
+                         paid: Int64 = 1_577_836_800_000_000) async throws -> Outcome {
+        let transport = Self.responses(candidate, intent: intent, refunds: refunds, disputes: disputes)
         // The pool is deliberately limited to a single connection. A lease
         // held across the external lookup would prevent this read.
         await transport.whenFetchingIntent { _ = try await store.candidates(limit: 1) }
@@ -226,5 +233,7 @@ struct ConfirmationScenarios {
               remaining.contains(where: { $0.eventID == "evt_effect_4" }) else {
             throw LocalDatabaseError.unavailable
         }
+        try await ConfirmationSweep(store: store, peer: peer, unassigned: unassigned).verify(
+            start: target(7, alternate: true), retry: target(4))
     }
 }
