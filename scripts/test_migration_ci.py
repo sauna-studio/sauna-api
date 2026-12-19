@@ -39,6 +39,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             'db/assertion/002_verification.sql': 'SELECT 25;',
             'db/assertion/003_verify.sql': 'SELECT 26;',
             'scripts/assertion_replay.sh': '#!/bin/bash\nexit 0\n',
+            'scripts/workspace_link_replay.sh': '#!/bin/bash\nexit 0\n',
             'db/cancellation/001_grants.sql': 'SELECT 10;',
             'db/cancellation/001_access.sql': 'SELECT 11;',
             'db/cancellation/002_accept.sql': 'SELECT 12;',
@@ -168,7 +169,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 path.write_text('NOT AN INPUT')
             with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
                 snapshot = ci.validated_inputs()
-            self.assertEqual(len(snapshot), 41)
+            self.assertEqual(len(snapshot), 42)
             self.assertTrue(set(ci.ASSERTION_INPUTS).isdisjoint(ci.CONFIRMATION_INPUTS + ci.CANCELLATION_INPUTS))
             self.assertTrue(set(ci.ASSERTION_INPUTS).isdisjoint(cancellation_database.INPUTS))
             for name in ci.ASSERTION_INPUTS:
@@ -201,7 +202,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 'scripts/fixtures/confirmation_candidates.sql', 'scripts/fixtures/confirmation_effects.sql',
                 'scripts/fixtures/refund_upgrade.sql', 'scripts/policy_replay.sh',
                 'scripts/receipt_replay.sh', 'scripts/refund_upgrade_replay.sh',
-                'scripts/refunded_release_replay.sh', 'scripts/release_replay.sh'])
+                'scripts/refunded_release_replay.sh', 'scripts/release_replay.sh', 'scripts/workspace_link_replay.sh'])
             # Later source edits cannot change already validated snapshot bytes.
             (root / 'db/schema.sql').write_text('CHANGED AFTER SNAPSHOT')
             self.assertEqual((staged / 'db/schema.sql').read_text(), 'CREATE TABLE fixture(id int);')

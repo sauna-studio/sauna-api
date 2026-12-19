@@ -16,3 +16,10 @@ GRANT SELECT (token_hash, user_id, credential_id, origin, created_at, expires_at
 GRANT SELECT (id, user_id, session_hash, rp_id, origin, expires_at, authorized_at),
     UPDATE (authorization_credential_id, authorized_at, registration_challenge)
     ON public.passkey_management_intents TO sauna_assertion;
+
+GRANT SELECT (intent_id, user_id, session_hash, rp_id, origin, challenge, created_at, expires_at)
+    ON public.workspace_link_intents TO sauna_assertion;
+GRANT SELECT (intent_id, user_id, created_at, expires_at, consumed_at)
+    ON public.workspace_link_consumptions TO sauna_assertion;
+GRANT SELECT (intent_id), INSERT (intent_id, user_id, consumed_at, expires_at, credential_id, authorized_at)
+    ON public.workspace_link_authorizations TO sauna_assertion;

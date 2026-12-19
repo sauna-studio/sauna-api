@@ -12,10 +12,28 @@ WITH principals AS (
     ('sauna_assertion', 'auth_sessions', 'token_hash user_id credential_id origin created_at expires_at revoked_at',
         'token_hash user_id credential_id origin created_at expires_at', 'revoked_at'),
     ('sauna_assertion', 'passkey_management_intents', 'id user_id session_hash rp_id origin expires_at authorized_at',
-        '', 'authorization_credential_id authorized_at registration_challenge')
+        '', 'authorization_credential_id authorized_at registration_challenge'),
+    ('sauna_app', 'workspace_link_intents',
+        'intent_id user_id session_hash rp_id origin created_at expires_at',
+        'intent_id user_id session_hash rp_id origin challenge created_at expires_at', ''),
+    ('sauna_app', 'workspace_link_consumptions', 'intent_id', 'intent_id user_id created_at expires_at consumed_at', ''),
+    ('sauna_app', 'workspace_link_authorizations', 'intent_id user_id expires_at credential_id authorized_at', '', ''),
+    ('sauna_app', 'workspace_link_handoffs', 'intent_id', 'intent_id user_id authorized_at expires_at handed_off_at', ''),
+    ('sauna_assertion', 'workspace_link_intents',
+        'intent_id user_id session_hash rp_id origin challenge created_at expires_at', '', ''),
+    ('sauna_assertion', 'workspace_link_consumptions', 'intent_id user_id created_at expires_at consumed_at', '', ''),
+    ('sauna_assertion', 'workspace_link_authorizations', 'intent_id',
+        'intent_id user_id consumed_at expires_at credential_id authorized_at', '')
 ), relations AS (
-    SELECT c.oid, c.relname FROM pg_catalog.pg_class AS c
+    SELECT c.oid, c.relname, c.relkind, c.relowner, c.relacl FROM pg_catalog.pg_class AS c
     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p','v','m','f')
+), link_tables AS (
+    SELECT * FROM relations WHERE relname IN (SELECT relation FROM allowed WHERE actor = 'sauna_app')
+), checked AS (
+    SELECT r.oid AS actor, r.rolname, c.oid AS relation, c.relname
+    FROM principals AS r CROSS JOIN relations AS c
+    UNION ALL
+    SELECT 'sauna_app'::regrole::oid, 'sauna_app'::name, oid, relname FROM link_tables
 ), api(signature, result, exposed) AS (
     VALUES
     ('passkey_assertion.require_verifier()'::regprocedure, 'void', false),
@@ -53,21 +71,41 @@ SELECT
         WHERE (p.pronamespace IN (SELECT oid FROM business) OR p.pronamespace = 'public'::regnamespace)
             AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
     )
+    AND (SELECT count(*) = 4 AND bool_and(relkind = 'r' AND relowner = 'sauna_admin'::regrole) FROM link_tables)
+    AND has_schema_privilege('sauna_app','public','USAGE')
+    AND NOT has_schema_privilege('sauna_app','public','CREATE,USAGE WITH GRANT OPTION')
     AND NOT EXISTS (
-        SELECT 1 FROM principals AS r CROSS JOIN relations AS c
-        WHERE has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN')
+        SELECT 1 FROM link_tables AS c CROSS JOIN LATERAL aclexplode(c.relacl) AS e
+        WHERE e.grantee <> c.relowner
     )
     AND NOT EXISTS (
-        SELECT 1 FROM principals AS r CROSS JOIN relations AS c
-        JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-        LEFT JOIN allowed AS g ON g.actor = r.rolname AND g.relation = c.relname
-        WHERE has_column_privilege(r.oid,c.oid,a.attnum,'SELECT') IS DISTINCT FROM
+        SELECT 1 FROM link_tables AS c JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid
+        CROSS JOIN LATERAL aclexplode(a.attacl) AS e
+        WHERE e.grantee <> c.relowner AND (e.is_grantable OR e.grantee NOT IN ('sauna_app'::regrole, 'sauna_assertion'::regrole))
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM allowed AS g
+        CROSS JOIN LATERAL unnest(string_to_array(concat_ws(' ',g.readable,g.insertable,g.writable),' ')) AS required(col)
+        WHERE required.col <> '' AND NOT EXISTS (
+            SELECT 1 FROM relations AS c JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid
+            WHERE c.relname = g.relation AND a.attname = required.col AND a.attnum > 0 AND NOT a.attisdropped
+        )
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM checked AS r
+        WHERE has_table_privilege(r.actor,r.relation,'SELECT,INSERT,UPDATE,DELETE,REFERENCES,TRIGGER,TRUNCATE,MAINTAIN')
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM checked AS r
+        JOIN pg_catalog.pg_attribute AS a ON a.attrelid = r.relation AND a.attnum > 0 AND NOT a.attisdropped
+        LEFT JOIN allowed AS g ON g.actor = r.rolname AND g.relation = r.relname
+        WHERE has_column_privilege(r.actor,r.relation,a.attnum,'SELECT') IS DISTINCT FROM
                   (a.attname = ANY(string_to_array(coalesce(g.readable,''),' ')))
-           OR has_column_privilege(r.oid,c.oid,a.attnum,'INSERT') IS DISTINCT FROM
+           OR has_column_privilege(r.actor,r.relation,a.attnum,'INSERT') IS DISTINCT FROM
                   (a.attname = ANY(string_to_array(coalesce(g.insertable,''),' ')))
-           OR has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE') IS DISTINCT FROM
+           OR has_column_privilege(r.actor,r.relation,a.attnum,'UPDATE') IS DISTINCT FROM
                   (a.attname = ANY(string_to_array(coalesce(g.writable,''),' ')))
-           OR has_column_privilege(r.oid,c.oid,a.attnum,
+           OR has_column_privilege(r.actor,r.relation,a.attnum,
                   'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION')
     )
     AND (SELECT count(*) = 3 AND bool_and(

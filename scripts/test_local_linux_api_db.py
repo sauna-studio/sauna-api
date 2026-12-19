@@ -28,7 +28,8 @@ class LinuxProbeTests(unittest.TestCase):
             if 'sauna-db' in args:
                 source = next(x for x in args if 'target=/input,' in x).split('source=')[1].split(',')[0]
                 self.assertIn(f'restricted) database={self.database}; [[ -z $run_id ]] ;;', (Path(source) / 'start.sh').read_text())
-                self.assertFalse((Path(source) / '002_verification.sql').exists())
+                for name in fixture.migration_ci.ASSERTION_INPUTS:
+                    self.assertEqual(list(Path(source).rglob(Path(name).name)), [])
             if 'sauna-sql' in args:
                 self.assertEqual([arg for arg in popen.call_args.args[0] if arg.startswith('PGDATABASE=')],
                                  ['PGDATABASE=' + self.database])
@@ -43,8 +44,9 @@ class LinuxProbeTests(unittest.TestCase):
             substitute(probe.platform, 'system', return_value='Darwin')
             substitute(probe.platform, 'machine', return_value='arm64')
             substitute(probe, 'validate_api_image')
-            substitute(fixture.migration_ci, 'validated_inputs',
-                       return_value={'db/schema.sql': b'', 'db/postgresql-prerequisites.json': b''})
+            snapshot = {name: b'synthetic' for name in fixture.migration_ci.ASSERTION_INPUTS}
+            snapshot.update({'db/schema.sql': b'', 'db/postgresql-prerequisites.json': b''})
+            substitute(fixture.migration_ci, 'validated_inputs', return_value=snapshot)
             substitute(fixture, 'validate_schema')
             substitute(fixture.prerequisites, 'validate_manifest')
             substitute(fixture, 'approved_password', return_value=object())
@@ -83,6 +85,12 @@ class LinuxProbeTests(unittest.TestCase):
                 self.assertIn('-c "$2"', check[-4])
                 self.assertIn(f"FROM public.webauthn_challenges WHERE id = '{self.challenge_id}'", check[-1])
                 self.assertIn(f"FROM public.passkey_registration_intents WHERE challenge_id = '{self.challenge_id}'", check[-1])
+                self.assertIn("NOT has_column_privilege('sauna_app', 'public.workspace_link_intents', 'challenge', 'SELECT')", check[-1])
+                self.assertIn("NOT has_any_column_privilege('sauna_app', 'public.workspace_link_authorizations', 'INSERT')", check[-1])
+                for name in ('intents', 'consumptions', 'authorizations', 'handoffs'):
+                    self.assertIn(f"'public.workspace_link_{name}'", check[-1])
+                self.assertIn("has_table_privilege('sauna_app', rel, 'DELETE,TRUNCATE')", check[-1])
+                self.assertIn("has_any_column_privilege('sauna_app', rel, 'UPDATE')", check[-1])
                 self.assertNotIn('PGPASSWORD', ' '.join(check))
 
     def test_missing_malformed_or_unsuccessful_registration_never_dispatches_sql(self):

@@ -354,6 +354,33 @@ class MigrationPolicyTests(unittest.TestCase):
                 'GRANT DELETE ON public.webauthn_challenges, public.passkey_credentials TO sauna_app;']
             self.assertEqual([line.strip() for line in fixture.splitlines() if table in line], cleanup)
 
+    def test_workspace_link_history_is_append_only_and_verification_is_separate(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        names = ('workspace_link_intents', 'workspace_link_consumptions',
+                 'workspace_link_authorizations', 'workspace_link_handoffs')
+        self.assertEqual(migrations.WORKSPACE_LINK_TABLES, names)
+        base = 'intent_id, user_id, session_hash, rp_id, origin, '
+        when = 'created_at, expires_at'
+        columns = ((base + 'challenge, ' + when, base + when),
+                   (f'intent_id, user_id, {when}, consumed_at', 'intent_id'),
+                   ('intent_id, user_id, consumed_at, expires_at, credential_id, authorized_at',
+                    'intent_id, user_id, expires_at, credential_id, authorized_at'),
+                   ('intent_id, user_id, authorized_at, expires_at, handed_off_at', 'intent_id'))
+        expected = []
+        for table, (all_columns, read) in zip(names, columns, strict=True):
+            expected.extend([f'REVOKE ALL ON public.{table} FROM PUBLIC, sauna_app;',
+                             f'REVOKE ALL ({all_columns}) ON public.{table} FROM PUBLIC, sauna_app;',
+                             f'GRANT SELECT ({read}) ON public.{table} TO sauna_app;'])
+            if table != 'workspace_link_authorizations':
+                expected.append(f'GRANT INSERT ({all_columns}) ON public.{table} TO sauna_app;')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                self.assertEqual([line.strip() for line in script.splitlines() if 'public.workspace_link_' in line], expected)
+        self.assertNotIn('workspace_link_', fixture)
+
     def test_only_the_key_of_a_completion_observation_can_be_written_or_read(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
             migrations.grant_app()

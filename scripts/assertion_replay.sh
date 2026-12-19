@@ -91,6 +91,25 @@ check_extra_grant 'SELECT ON public.passkey_credentials' sauna_app
 check_extra_grant 'UPDATE (sign_count) ON public.passkey_credentials' PUBLIC
 check_extra_grant 'SELECT (public_key_cose) ON public.passkey_credentials' sauna_checkout_east
 check_extra_grant 'SELECT ON public.passkey_credentials' sauna_checkout_east
+check_extra_grant 'CREATE ON SCHEMA public' sauna_app
+check_extra_grant 'SELECT (challenge) ON public.workspace_link_intents' sauna_app
+check_extra_grant 'INSERT (credential_id) ON public.workspace_link_authorizations' sauna_app
+check_extra_grant 'SELECT (credential_id) ON public.workspace_link_authorizations' sauna_assertion
+check_extra_grant 'INSERT (intent_id) ON public.workspace_link_handoffs' sauna_assertion
+check_extra_grant 'SELECT (intent_id) ON public.workspace_link_consumptions' PUBLIC
+check_extra_grant 'SELECT (user_id) ON public.workspace_link_authorizations' sauna_checkout_east
+check_extra_grant 'SELECT ON public.workspace_link_handoffs' sauna_checkout_east
+assert_result sauna_admin "BEGIN; GRANT SELECT (intent_id) ON public.workspace_link_handoffs TO sauna_app WITH GRANT OPTION;
+    $verify ROLLBACK;" f
+for missing in 'USAGE ON SCHEMA public FROM PUBLIC, sauna_app' \
+    'INSERT (challenge) ON public.workspace_link_intents FROM sauna_app' \
+    'SELECT (challenge) ON public.workspace_link_intents FROM sauna_assertion' \
+    'INSERT (credential_id) ON public.workspace_link_authorizations FROM sauna_assertion' \
+    'SELECT (intent_id) ON public.workspace_link_authorizations FROM sauna_assertion' \
+    'SELECT (credential_id) ON public.workspace_link_authorizations FROM sauna_app'; do
+    assert_result sauna_admin "BEGIN; REVOKE $missing; $verify ROLLBACK;" f
+done
+assert_result sauna_admin "$verify" t
 assert_result sauna_admin "SELECT count(*) FROM pg_roles AS r WHERE rolname='sauna_assertion_install'
     AND NOT (rolcanlogin OR rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
     AND NOT has_schema_privilege(oid,'public','CREATE')
@@ -149,6 +168,9 @@ assert_result sauna_assertion "SELECT count(*) FROM passkey_assertion.lock_crede
 assert_result sauna_assertion "SELECT count(*) FROM passkey_assertion.lock_credential(NULL,$id_a)" 0
 assert_result sauna_assertion "SELECT count(*) FROM passkey_assertion.lock_credential('$user_a',NULL)" 0
 assert_result sauna_assertion "SELECT count(*) FROM passkey_assertion.lock_credential('$user_a',decode('ff','hex'))" 0
+
+# shellcheck source=scripts/workspace_link_replay.sh
+source "$run_dir/scripts/workspace_link_replay.sh"
 
 lock_user="SELECT 1 FROM public.passkey_accounts WHERE user_id='$user_a' FOR UPDATE"
 lock_key="SELECT 1 FROM public.passkey_credentials WHERE id=$id_a FOR UPDATE"

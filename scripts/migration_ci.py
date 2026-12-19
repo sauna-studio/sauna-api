@@ -150,7 +150,7 @@ ASSERTION_SQL = (
     'db/assertion/001_grants.sql', 'db/assertion/002_verification.sql',
     'db/assertion/003_verify.sql',
 )
-ASSERTION_INPUTS = ASSERTION_SQL + ('scripts/assertion_replay.sh',)
+ASSERTION_INPUTS = ASSERTION_SQL + ('scripts/assertion_replay.sh', 'scripts/workspace_link_replay.sh')
 
 
 def validated_inputs():

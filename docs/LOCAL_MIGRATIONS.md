@@ -88,6 +88,23 @@ CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだ�
 - 通常ロールには登録に必要な INSERT を残す。`003_authentication.sql` は公開鍵の SELECT 権限がないことを確認する。ソケット試験では旧構成の列権限を意図的に付与してから撤回し、導入後の権限を検査する。
 - [署名検証の設定](LOCAL_IDENTITY.md#署名の検証と専用接続)を既存 DB へ適用する際は、双方のロール、関数と権限、専用の資格情報、対応する API を同時に切り替える計画が必要になる。`local_migrations.py apply` は通常ロールの公開鍵読取を撤回するが、専用接続を用意しない。`verify` 単独では権限を検査しない。旧 API のまま権限を変更すると署名検証が失敗する。既存 DB への導入、永続的な資格情報の発行、本番環境は今回の検証範囲に含めていない。
 
+## Workspace 紐付け開始前の再認証
+
+[#230](https://github.com/sauna-studio/sauna-api/issues/230) は、[ADR-0053](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0053-workspace-link-authorization.md) の4段階の履歴を追加する。[前進 migration](../db/migrations/20261219180947_workspace_link_intents.sql) ではスタッフ用セッションの利用者とハッシュ、利用元を複合外部キーで照合できるようにする。既存の社員やセッションから申請を推測して作らない。
+
+| 表 | 追加するログイン | 前段階との対応 |
+| --- | --- | --- |
+| `workspace_link_intents` | `sauna_app` | スタッフ用の利用元と本人のセッションを照合する。チャレンジは32バイトで重複不可。 |
+| `workspace_link_consumptions` | `sauna_app` | 発行時刻と期限を保持し、署名検証前に消費する。 |
+| `workspace_link_authorizations` | `sauna_assertion` | 消費時刻と期限に加え、認可に使う鍵の所有者を照合する。 |
+| `workspace_link_handoffs` | `sauna_app` | 認可時刻と期限を引き継ぎ、後続処理への引き渡しを記録する。 |
+
+すべての段階で申請 ID は主キーであり、同じ利用者と有限の時刻を要求する。発行から最長5分間だけ利用できる。期限ちょうど、前段階より早い記録、時刻や期限の差し替えを拒否する。どちらの接続にもこの4表の更新・削除・切り詰めを許可しない。通常側で生成したチャレンジを DB から読み直せるのは署名側で、署名側から引き渡しはできない。参照権は列単位であり、申請の本人・消費済みかどうかの絞り込み、現在時刻とセッション・鍵の失効、署名と UV は別途 [#232](https://github.com/sauna-studio/sauna-api/issues/232) の認証処理で検査する。
+
+[通常権限の SQL](../db/tests/021_workspace_link_intents.sql) はロールバックする。[両接続の試験](../scripts/workspace_link_replay.sh) は署名用ロールの設置後にソケット接続だけで実行する。各段階で2接続が同じ主キーを挿入するときに、後続が実際に待機したことを PostgreSQL で確認する。先行側のコミットとロールバックで結果を分け、別の接続で件数と保存時刻を照合する。セッションや施設ロール、所属の再確認対象が増えないことも検査する。
+
+この段階では申請と Google 側の情報は紐付かない。申請の期限切れや親の失効で行は自動削除されず、履歴から参照されている認証情報やセッションの物理削除は制限される。既存環境へ適用する前に保持・削除の手順、ロールごとの列権限、複合索引の追加に伴う待機と切替順を確認する。
+
 ## 施設ごとの入金確定候補と結果の反映
 
 [#160](https://github.com/sauna-studio/sauna-api/issues/160) の施設とロールの対応表は Atlas の対象とし、通常アプリに権限を与えない。表の作成だけでは候補取得は有効にならない。[試験スクリプト](../scripts/confirmation_replay.sh)が、通常の SQL 試験のロールバックを確認した後に同じ使い捨てクラスタで別接続の検査を行う。2施設を使う[合成データ](../scripts/fixtures/confirmation_candidates.sql)は接続をまたいで観測するためにコミットし、クラスタとともに破棄する。

@@ -85,6 +85,13 @@ def verify_database(container, response):
            NOT has_table_privilege('sauna_app', 'public.webauthn_challenges', 'DELETE')
            AND NOT has_table_privilege('sauna_app', 'public.passkey_credentials', 'DELETE')
            AND NOT has_column_privilege('sauna_app', 'public.passkey_credentials', 'public_key_cose', 'SELECT')
+           AND NOT has_column_privilege('sauna_app', 'public.workspace_link_intents', 'challenge', 'SELECT')
+           AND NOT has_any_column_privilege('sauna_app', 'public.workspace_link_authorizations', 'INSERT')
+           AND NOT EXISTS (
+               SELECT 1 FROM unnest(ARRAY['public.workspace_link_intents', 'public.workspace_link_consumptions',
+                   'public.workspace_link_authorizations', 'public.workspace_link_handoffs']::regclass[]) AS input(rel)
+               WHERE has_table_privilege('sauna_app', rel, 'DELETE,TRUNCATE')
+                  OR has_any_column_privilege('sauna_app', rel, 'UPDATE'))
            AND NOT has_table_privilege('sauna_app', 'public.workspace_employment_revocation_audit', 'DELETE')
            AND NOT has_any_column_privilege('sauna_app', 'public.workspace_employment_revocation_audit', 'SELECT'),
            (SELECT count(*) FROM public.webauthn_challenges WHERE id = '{challenge}'),
