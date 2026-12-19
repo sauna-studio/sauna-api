@@ -60,16 +60,19 @@ public protocol PasskeyVerifying: Sendable {
     func verifyAssertion(credentialJSON: Data, challenge: Data, storedCredential: StoredPasskeyCredential) throws -> VerifiedPasskeyAssertion
 }
 
-/// Local RP policy. Production RP/origins require a separate reviewed configuration.
 public struct LivePasskeyVerifier: PasskeyVerifying {
     private let manager: WebAuthnManager
     private let origin: String
     public init(origin: String) throws {
-        guard ["http://localhost:5173", "http://localhost:5174"].contains(origin) else {
+        guard let party = LocalPasskeyRelyingParty(matchingOrigin: origin) else {
             throw PasskeyVerificationError.invalidInput
         }
-        self.origin = origin
-        self.manager = WebAuthnManager(configuration: .init(relyingPartyID: "localhost", relyingPartyName: "Sauna Studio", relyingPartyOrigin: origin))
+        self.init(scope: party.scope)
+    }
+
+    init(scope: PasskeyRelyingParty) {
+        self.origin = scope.origin
+        self.manager = WebAuthnManager(configuration: .init(relyingPartyID: scope.id, relyingPartyName: "Sauna Studio", relyingPartyOrigin: scope.origin))
     }
 
     public func registrationOptions(challenge: Data, userHandle: Data) throws -> PublicKeyCredentialCreationOptions {
@@ -170,7 +173,7 @@ public struct LivePasskeyVerifier: PasskeyVerifying {
         guard data.count <= 16_384 else { throw PasskeyVerificationError.rejected }
         try rejectDuplicateJSONProperties(data)
         let client = try JSONDecoder().decode(ClientData.self, from: data)
-        guard client.type == type, client.origin == origin, try canonicalBase64URL(client.challenge) == challenge,
+        guard client.type == type, client.origin.utf8.elementsEqual(origin.utf8), try canonicalBase64URL(client.challenge) == challenge,
               client.crossOrigin != true else { throw PasskeyVerificationError.rejected }
     }
 

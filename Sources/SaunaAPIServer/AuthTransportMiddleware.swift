@@ -44,7 +44,12 @@ struct AuthRequestContext: Sendable, CustomStringConvertible {
   let csrfToken: String?
   let responseCookie = AuthResponseCookie()
   var description: String { "AuthRequestContext(<redacted>)" }
-  var profile: String { relyingParty.origin.hasSuffix(":5173") ? "customer" : "staff" }
+  var profile: String {
+    switch relyingParty {
+    case .customer: "customer"
+    case .staff: "staff"
+    }
+  }
   var flowName: String { "__Host-sauna-\(profile)-flow" }
   var sessionName: String { "__Host-sauna-\(profile)-session" }
   func binding() throws -> PasskeyFlowBinding {
@@ -109,16 +114,13 @@ struct AuthTransportMiddleware: ServerMiddleware {
       let origins = request.headerFields.filter { $0.name == .origin }
       guard origins.count == 1 else { throw AuthHTTPFailure(status: .forbidden) }
       let origin = origins[0].value
-      let party: LocalPasskeyRelyingParty
-      switch origin {
-      case "http://localhost:5173": party = .customer
-      case "http://localhost:5174": party = .staff
-      default: throw AuthHTTPFailure(status: .forbidden)
+      guard let party = LocalPasskeyRelyingParty(matchingOrigin: origin) else {
+        throw AuthHTTPFailure(status: .forbidden)
       }
       if customerCart && party != .customer {
         throw AuthHTTPFailure(status: .forbidden)
       }
-      if operationID.hasPrefix("staff"), origin != "http://localhost:5174" {
+      if operationID.hasPrefix("staff"), party != .staff {
         throw AuthHTTPFailure(status: .forbidden)
       }
       guard await limiter.allow(origin) else { throw AuthHTTPFailure(status: .tooManyRequests) }

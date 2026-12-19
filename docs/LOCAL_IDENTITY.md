@@ -10,6 +10,12 @@
 
 RPは`localhost`、originはcustomer=`http://localhost:5173` / staff=`http://localhost:5174`に固定する。Webはlocalhostで開き、APIの接続先だけをloopback `127.0.0.1:8080`にする。production RP/originは未対応である。
 
+HTTP は Origin をこの2値とバイト単位で照合する。選んだプロファイルから Cookie 名を決め、同じ RP ID と origin の組をチャレンジの発行・消費、WebAuthn のオプション生成、登録と署名の検証に使う。RP ID を共有する2つのサイトでも、もう一方の origin での応答は拒否する。スタッフ用サイトでの署名は、社員の所属や施設権限を証明しない。
+
+[#137](https://github.com/sauna-studio/sauna-api/issues/137) の内部検証では、合成 RP `sauna.test`、顧客用 `https://book.sauna.test`、スタッフ用 `https://staff.sauna.test` を使用する。候補の構文は小文字 ASCII のホストとポートを省いた HTTPS に限定し、2つの origin は互いに異なり、ホストが RP ID と同じかそのサブドメインであることを求める。要求の origin をサブドメインの前方・後方一致で許可しない。
+
+これは [WebAuthn の RP ID 要件](https://www.w3.org/TR/webauthn-3/#rp-id) と [origin の検査](https://www.w3.org/TR/webauthn-3/#sctn-validating-origin) のうち、構文と値の対応を検証する範囲である。公開サフィックスの判定、ドメインの所有確認、実端末での登録は含まない。候補を環境変数や HTTP から指定する手段はなく、アカウント登録、セッション発行、鍵管理の対象も広げない。実環境への適用条件は [#10](https://github.com/sauna-studio/sauna-api/issues/10) に残る。
+
 - 登録optionsはdiscoverable credentialとUVを必須とし、ES256/P-256、attestation noneのみを受け付ける。
 - userIDと32-byte userHandleをserverで生成し、登録intentへ対応付ける。登録は新規accountのみを作り、sessionを発行しない。既存accountへのcredential追加は、後述する再認証付き管理経路だけで受け付ける。
 - 登録ではcanonical id/rawId、attested credential ID、COSE key、RP hash、UP/UV、backup flags、clientData type/challenge/originを検査する。assertionは保存済み公開鍵による署名、userHandle、counter、backup eligibilityを検査する。
