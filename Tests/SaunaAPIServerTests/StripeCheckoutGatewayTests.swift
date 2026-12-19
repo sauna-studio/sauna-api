@@ -101,7 +101,7 @@ actor StripeSessionFixture: StripeTransport {
         return Data(body.replacing(original, with: replacement).utf8)
     }
 
-    func sessionBody(_ kind: Status) -> String {
+    func sessionBody(_ kind: Status, created: Int64 = 2_000_000_000, amount: Int64 = 3200) -> String {
         let status = switch kind {
         case .open: "open"
         case .expired: "expired"
@@ -114,7 +114,7 @@ actor StripeSessionFixture: StripeTransport {
          "ui_mode":"hosted_page","allowed_payment_method_types":["card"],"payment_method_types":["card"],
          "adaptive_pricing":{"enabled":false},"after_expiration":null,"recovered_from":null,
          "client_reference_id":"\(reference)","success_url":"\(Self.page)","cancel_url":"\(Self.page)",
-         "created":2000000000,"expires_at":2000086400,"amount_total":3200,"currency":"jpy",
+         "created":\(created),"expires_at":\(created + 86_400),"amount_total":\(amount),"currency":"jpy",
          "payment_status":"\(kind == .paid ? "paid" : "unpaid")","payment_intent":\(intent),
          "status":"\(status)","url":\(link)}
         """

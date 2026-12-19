@@ -142,7 +142,7 @@ struct ConfirmationWorkerDatabaseTests {
         }
     }
 
-    @Test func dedicatedLoginCanOnlyReadAssignedCandidates() async throws {
+    @Test func dedicatedLoginChecksCandidatesAndAppliesVerifiedPayments() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["SAUNA_CONFIRMATION_TEST_PASSWORD_FILE"], env["PGPASSWORD_FILE"] == nil,
               let run = env["SAUNA_CONFIRMATION_TEST_RUN"], UUID(uuidString: run)?.uuidString.lowercased() == run else {
@@ -150,15 +150,19 @@ struct ConfirmationWorkerDatabaseTests {
         }
         do {
             let client = try Self.client(path: path)
+            let peer = try Self.client(path: path)
             try await withThrowingTaskGroup(of: Bool.self) { tasks in
                 tasks.addTask { await client.run(); return false }
+                tasks.addTask { await peer.run(); return false }
                 tasks.addTask {
                     try await client.withConnection { connection in try await Self.verifyAccess(connection, run: run) }
+                    try await peer.withConnection { connection in try await Self.verifyAccess(connection, run: run) }
                     try await Self.verifyPages(client)
+                    try await ConfirmationScenarios(client: client, peer: peer, east: Self.east, west: Self.west, run: run).verify()
                     return true
                 }
                 tasks.addTask {
-                    try await Task.sleep(for: .seconds(20))
+                    try await Task.sleep(for: .seconds(30))
                     throw LocalDatabaseError.unavailable
                 }
                 defer { tasks.cancelAll() }

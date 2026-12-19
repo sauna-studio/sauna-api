@@ -44,7 +44,7 @@ host all all ::0/0 reject
 CONF
 start_cluster() {
     pg_ctl --pgdata="$cluster" --log="$run_dir/server.log" --wait start \
-        --options="-c listen_addresses='$1' -c unix_socket_directories='$socket' -c unix_socket_permissions=0700 -c password_encryption=scram-sha-256 -c log_statement=none -c log_min_error_statement=panic -c log_error_verbosity=terse -c sauna.disposable_confirmation=on -c sauna.confirmation_run='$owner'" > /dev/null
+        --options="-c listen_addresses='$1' -c unix_socket_directories='$socket' -c unix_socket_permissions=0700 -c password_encryption=scram-sha-256 -c log_statement=none -c log_min_error_statement=panic -c log_error_verbosity=terse -c track_functions=pl -c sauna.disposable_confirmation=on -c sauna.confirmation_run='$owner'" > /dev/null
 }
 query() {
     psql --no-password --no-psqlrc --host="$socket" --username="$1" --dbname="$2" \

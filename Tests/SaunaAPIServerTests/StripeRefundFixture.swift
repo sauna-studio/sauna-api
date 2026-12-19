@@ -25,15 +25,19 @@ actor StripeRefundFixture: StripeTransport {
     let target: CheckoutRefundTarget
     let refundID: String
     let chargeID: String
+    private let created, amount: Int64
     private let reference: String
     private let checkoutReference: String
     private let session: StripeSessionFixture
     private var onIntent: (@Sendable () async throws -> Void)?
     private(set) var requests: [StripeRequest] = []
 
-    init(_ replies: [Reply], target: CheckoutRefundTarget = sampleRefund(), refundID: String = "re_Ksample") {
+    init(_ replies: [Reply], target: CheckoutRefundTarget = sampleRefund(), refundID: String = "re_Ksample",
+         created: Int64 = 2_000_000_000) {
         self.replies = replies
         self.target = target
+        self.created = created
+        amount = target.order.totalMinor
         self.refundID = refundID
         self.chargeID = "ch_" + target.paymentID.dropFirst(3)
         let order = target.order
@@ -68,7 +72,7 @@ actor StripeRefundFixture: StripeTransport {
             switch payload {
             case .event(let id, let type):
                 let event = CheckoutEventFixture(eventID: id, sessionID: target.sessionID, kind: type,
-                                                 paymentID: target.paymentID)
+                                                 paymentID: target.paymentID, amount: String(amount))
                 body = event.json.replacing("\"mode\":\"payment\"",
                     with: "\"mode\":\"payment\",\"client_reference_id\":\"\(checkoutReference)\"")
             case .disputes(let present):
@@ -79,7 +83,7 @@ actor StripeRefundFixture: StripeTransport {
                 {"object":"list","url":"/v1/disputes","has_more":false,"data":[\(present ? entry : "")]}
                 """
             case .empty: body = page("")
-            case .session: body = await session.sessionBody(.paid)
+            case .session: body = await session.sessionBody(.paid, created: created, amount: amount)
             case .intent, .intentWithPendingRefund:
                 if let onIntent {
                     self.onIntent = nil
@@ -87,7 +91,7 @@ actor StripeRefundFixture: StripeTransport {
                 }
                 body = """
                 {"object":"payment_intent","id":"\(target.paymentID)","status":"succeeded","livemode":false,
-                 "amount":3200,"currency":"jpy","amount_received":3200,"amount_capturable":0,
+                 "amount":\(amount),"currency":"jpy","amount_received":\(amount),"amount_capturable":0,
                  "latest_charge":\(charge(false))}
                 """
                 if case .intentWithPendingRefund = payload {
@@ -122,15 +126,15 @@ actor StripeRefundFixture: StripeTransport {
     private func charge(_ full: Bool) -> String {
         """
         {"object":"charge","id":"\(chargeID)","livemode":false,"payment_intent":"\(target.paymentID)",
-         "status":"succeeded","paid":true,"captured":true,"disputed":false,"amount":3200,
-         "currency":"jpy","amount_captured":3200,"amount_refunded":\(full ? 3200 : 0),"refunded":\(full)}
+         "status":"succeeded","paid":true,"captured":true,"disputed":false,"amount":\(amount),
+         "currency":"jpy","amount_captured":\(amount),"amount_refunded":\(full ? amount : 0),"refunded":\(full)}
         """
     }
 
     private func refund(_ status: String, expanded: Bool) -> String {
         let linkedCharge = expanded ? charge(status == "succeeded") : "\"\(chargeID)\""
         return """
-        {"object":"refund","id":"\(refundID)","status":"\(status)","amount":3200,"currency":"jpy",
+        {"object":"refund","id":"\(refundID)","status":"\(status)","amount":\(amount),"currency":"jpy",
          "payment_intent":"\(target.paymentID)","metadata":{"sauna_refund":"\(reference)"},
          "charge":\(linkedCharge)}
         """
