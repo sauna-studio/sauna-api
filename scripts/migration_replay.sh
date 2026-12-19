@@ -17,8 +17,21 @@ mkdir -m 700 "$socket"
 initdb --pgdata="$cluster" --username=postgres --auth-local=peer --auth-host=reject > "$run_dir/init.log" 2>&1
 # Peer retains kernel identity checks. These exact mappings exercise SQL role
 # separation; they do not pretend that one OS user becomes multiple isolated users.
-printf 'sauna_ci postgres sauna_admin\nsauna_ci postgres sauna_app\nsauna_audit postgres sauna_audit_reviewer\n' > "$cluster/pg_ident.conf"
-printf 'local sauna_audit_sandbox sauna_audit_reviewer peer map=sauna_audit\nlocal all sauna_audit_reviewer reject\nlocal all all peer map=sauna_ci\nhost all all 0.0.0.0/0 reject\nhost all all ::0/0 reject\n' > "$cluster/pg_hba.conf"
+cat > "$cluster/pg_ident.conf" <<'CONF'
+sauna_ci postgres sauna_admin
+sauna_ci postgres sauna_app
+sauna_audit postgres sauna_audit_reviewer
+sauna_confirmation postgres sauna_confirmation_test
+CONF
+cat > "$cluster/pg_hba.conf" <<'CONF'
+local sauna_audit_sandbox sauna_audit_reviewer peer map=sauna_audit
+local all sauna_audit_reviewer reject
+local sauna_atlas_replay sauna_confirmation_test peer map=sauna_confirmation
+local all sauna_confirmation_test reject
+local all all peer map=sauna_ci
+host all all 0.0.0.0/0 reject
+host all all ::0/0 reject
+CONF
 # The bootstrap superuser is needed only to create this disposable cluster's roles.
 sed -i '1i local all postgres peer' "$cluster/pg_hba.conf"
 started=0
@@ -35,6 +48,7 @@ psql_cmd postgres postgres <<'SQL' > /dev/null
 CREATE ROLE sauna_admin LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE sauna_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE ROLE sauna_audit_reviewer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE sauna_confirmation_test LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 CREATE DATABASE sauna_atlas_replay OWNER sauna_admin;
 CREATE DATABASE sauna_ci_dev OWNER sauna_admin;
 CREATE DATABASE sauna_audit_sandbox OWNER sauna_admin;
@@ -168,11 +182,34 @@ GRANT SELECT (facility_id, reservation_id, kind, charge_digest), INSERT (facilit
 REVOKE ALL ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;
+REVOKE ALL ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, kind, event_id, session_id, payment_id, paid, currency, total_minor, created_at, expires_at, paid_at, reservation_status, recorded_at) ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON public.workspace_employment_revocation_audit TO sauna_app;
 COMMIT;
 SQL
+# Only this rollback fixture seeds and mutates synthetic parents. These grants
+# do not describe the privileges of a deployed confirmation worker.
+psql_cmd sauna_admin sauna_atlas_replay <<'SQL' > /dev/null
+BEGIN;
+GRANT USAGE ON SCHEMA public TO sauna_confirmation_test;
+GRANT INSERT (id) ON public.users TO sauna_confirmation_test;
+GRANT INSERT (id, name, time_zone) ON public.facilities TO sauna_confirmation_test;
+GRANT INSERT ON public.cart_quotes TO sauna_confirmation_test;
+GRANT INSERT (facility_id, id, user_id, quote_id, request_id, created_at, expires_at, state) ON public.inventory_holds TO sauna_confirmation_test;
+GRANT INSERT (facility_id, id, user_id, status, currency, total_minor), SELECT (facility_id, id), UPDATE (status, currency, total_minor) ON public.reservations TO sauna_confirmation_test;
+GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status, payment_status) ON public.reservation_holds TO sauna_confirmation_test;
+GRANT INSERT (facility_id, reservation_id, user_id, reservation_status, create_key, refund_key, currency, total_minor, expires_at, created_at, state, session_id, payment_id, paid_at), SELECT (facility_id, reservation_id), UPDATE (payment_id, paid_at) ON public.checkout_attempts TO sauna_confirmation_test;
+GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id) ON public.checkout_event_receipts TO sauna_confirmation_test;
+GRANT INSERT (facility_id, reservation_id, kind, event_id, session_id, payment_id, currency, total_minor, created_at, expires_at, paid_at, reservation_status) ON public.checkout_confirmation_history TO sauna_confirmation_test;
+COMMIT;
+SQL
+if psql_cmd sauna_confirmation_test sauna_ci_dev -c 'SELECT current_user' > "$run_dir/confirmation-denial.log" 2>&1; then
+    exit 1
+fi
+grep -Fq 'pg_hba.conf rejects connection' "$run_dir/confirmation-denial.log"
+[[ -s "$run_dir/db/tests/016_confirmation_permissions.sql" && -s "$run_dir/db/tests/017_confirmation_history.sql" ]]
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 count=0
 for file in "$run_dir"/db/tests/*.sql; do
@@ -181,7 +218,11 @@ for file in "$run_dir"/db/tests/*.sql; do
         # Only this rollback fixture needs to write the read-only availability inputs.
         psql_cmd sauna_admin sauna_atlas_replay -c "GRANT INSERT,UPDATE ON $availability_tables TO sauna_app; GRANT UPDATE ON public.inventory_hold_expirations TO sauna_app" > /dev/null
     fi
-    psql_cmd sauna_app sauna_atlas_replay --file="$file" > "$run_dir/app-test.log" 2>&1
+    if [[ ${file##*/} == 017_confirmation_history.sql ]]; then
+        psql_cmd sauna_confirmation_test sauna_atlas_replay --file="$file" > "$run_dir/confirmation-test.log" 2>&1
+    else
+        psql_cmd sauna_app sauna_atlas_replay --file="$file" > "$run_dir/app-test.log" 2>&1
+    fi
     if [[ ${file##*/} == 008_availability.sql ]]; then
         psql_cmd sauna_admin sauna_atlas_replay -c "REVOKE INSERT,UPDATE ON $availability_tables FROM sauna_app; REVOKE UPDATE ON public.inventory_hold_expirations FROM sauna_app" > /dev/null
     fi
@@ -283,7 +324,7 @@ audit_remaining() {
 coproc AUDIT_LOCK {
     psql_cmd sauna_admin sauna_audit_sandbox --quiet > "$run_dir/audit-lock.log" 2>&1
 }
-audit_lock_pid=$AUDIT_LOCK_PID
+audit_holder_pid=$AUDIT_LOCK_PID
 audit_lock_input=${AUDIT_LOCK[1]}
 cat >&"$audit_lock_input" <<'SQL'
 BEGIN;
@@ -295,12 +336,12 @@ ORDER BY revoked_at, claim_token LIMIT 1 FOR UPDATE \gset
 SQL
 audit_lock_deadline=$((SECONDS + 5))
 until grep -Fxq audit-lock-acquired "$run_dir/audit-lock.log"; do
-    [[ $SECONDS -lt $audit_lock_deadline ]] && kill -0 "$audit_lock_pid" 2>/dev/null || exit 1
+    [[ $SECONDS -lt $audit_lock_deadline ]] && kill -0 "$audit_holder_pid" 2>/dev/null || exit 1
     sleep 0.05
 done
 [[ $(retention_count "$retention_file") == 1 && $(audit_remaining) == '1,4,3' ]]
 printf 'ROLLBACK;\n\\q\n' >&"$audit_lock_input"
-wait "$audit_lock_pid"
+wait "$audit_holder_pid"
 [[ $(retention_count "$retention_file") == 1 && $(audit_remaining) == '4,3' ]]
 [[ $(retention_count "$retention_file") == 1 && $(audit_remaining) == 3 ]]
 [[ $(retention_count "$retention_file") == 0 && $(audit_remaining) == 3 ]]
