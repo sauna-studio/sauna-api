@@ -14,6 +14,7 @@ enum WorkerDatabaseFile: String {
     case cancellation = "cancellation-password"
     case dispatch = "dispatch-password"
     case release = "release-password"
+    case delivery = "delivery-password"
     case sessions = "customer-sessions"
 
     private func read(_ path: String, length: Int) throws -> Data {

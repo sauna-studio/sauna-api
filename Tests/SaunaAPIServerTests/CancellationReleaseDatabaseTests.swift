@@ -59,7 +59,7 @@ extension CancellationScenarios {
         }
     }
 
-    private func releaseCounts() async throws -> (writes: Int64, reads: Int64, updates: Int64) {
+    func releaseCounts() async throws -> (writes: Int64, reads: Int64, updates: Int64) {
         for client in [release, concurrent] {
             try await client.withConnection { connection in
                 _ = try await CheckoutTransaction.query("SELECT pg_stat_force_next_flush()", on: connection)

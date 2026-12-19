@@ -6,7 +6,7 @@ import subprocess
 
 def create_password(directory, name):
     if name not in ('worker-password', 'customer-password', 'cancellation-password', 'dispatch-password',
-                    'release-password'):
+                    'release-password', 'delivery-password'):
         raise RuntimeError('Unexpected worker password file')
     path = directory / name
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

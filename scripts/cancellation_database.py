@@ -17,7 +17,7 @@ umask 077
 test "$1" = 0.0.0.0 && test "$2" = cancellation || exit 1
 run_dir=$(mktemp -d /tmp/sauna-cancellation.XXXXXXXX)
 cp -R /input/. "$run_dir/"
-for source in customer-password cancellation-password dispatch-password release-password session-digests; do
+for source in customer-password cancellation-password dispatch-password release-password delivery-password session-digests; do
     cp "/approved/$source" "$run_dir/"
     chmod 600 "$run_dir/$source"
 done
@@ -47,11 +47,12 @@ sauna_ci postgres sauna_dispatch_install
 sauna_ci postgres sauna_dispatch_east
 sauna_ci postgres sauna_release_install
 sauna_ci postgres sauna_release_east
+sauna_ci postgres sauna_delivery_test
 CONF
 cat > "$cluster/pg_hba.conf" <<'CONF'
 local all postgres peer
 local sauna_cancellation_worker_test sauna_admin,sauna_app,sauna_cancel_install,sauna_cancel_east,sauna_dispatch_install,sauna_dispatch_east peer map=sauna_ci
-local sauna_cancellation_worker_test sauna_release_install,sauna_release_east peer map=sauna_ci
+local sauna_cancellation_worker_test sauna_release_install,sauna_release_east,sauna_delivery_test peer map=sauna_ci
 local all all reject
 host all all 0.0.0.0/0 reject
 host all all ::0/0 reject
@@ -71,6 +72,7 @@ trap 'pg_ctl --pgdata="$cluster" --mode=immediate --wait stop > /dev/null 2>&1 |
 query postgres postgres <<'SQL' > "$run_dir/setup.log" 2>&1
 CREATE ROLE sauna_admin LOGIN NOINHERIT;
 CREATE ROLE sauna_app LOGIN NOINHERIT;
+CREATE ROLE sauna_delivery_test LOGIN NOINHERIT;
 CREATE ROLE sauna_cancellation_owner NOLOGIN NOINHERIT;
 CREATE ROLE sauna_cancel_install LOGIN NOINHERIT;
 GRANT sauna_cancellation_owner TO sauna_cancel_install WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
@@ -156,6 +158,24 @@ GRANT SELECT (user_id,credential_id,token_hash,origin,created_at,expires_at,revo
     ON public.auth_sessions TO sauna_app;
 GRANT SELECT (id,user_id,revoked_at), UPDATE (revoked_at) ON public.passkey_credentials TO sauna_app;
 GRANT SELECT (facility_id,id,user_id,status) ON public.reservations TO sauna_app;
+-- The existing receiver locks these four rows even for an exact redelivery.
+-- This fixture only exercises confirmed bookings, never a payment transition.
+GRANT SELECT (id), UPDATE (id) ON public.facilities TO sauna_delivery_test;
+GRANT SELECT (facility_id,reservation_id,hold_id,user_id,payment_status)
+    ON public.reservation_holds TO sauna_delivery_test;
+GRANT SELECT (facility_id,id,user_id,state,expires_at,quote_id), UPDATE (id)
+    ON public.inventory_holds TO sauna_delivery_test;
+GRANT SELECT (facility_id,id,user_id,currency,total_minor) ON public.cart_quotes TO sauna_delivery_test;
+GRANT SELECT (facility_id,id,user_id,status,currency,total_minor), UPDATE (id)
+    ON public.reservations TO sauna_delivery_test;
+GRANT SELECT (facility_id,reservation_id,user_id,create_key,refund_key,currency,total_minor,created_at,expires_at,
+              state,session_id,payment_id,paid_at,refund_id,refund_started_at), UPDATE (reservation_id)
+    ON public.checkout_attempts TO sauna_delivery_test;
+GRANT SELECT (facility_id,reservation_id) ON public.checkout_completion_observations TO sauna_delivery_test;
+GRANT SELECT (facility_id,reservation_id,kind,charge_digest) ON public.checkout_refund_evidence TO sauna_delivery_test;
+GRANT SELECT (event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id,recovered),
+    INSERT (event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id)
+    ON public.checkout_event_receipts TO sauna_delivery_test;
 CREATE TEMP TABLE fixture_sessions (
     user_id uuid PRIMARY KEY, digest text NOT NULL UNIQUE CHECK (digest ~ '^[0-9a-f]{64}$')
 ) ON COMMIT DROP;
@@ -218,15 +238,15 @@ SQL
 [[ $(query sauna_admin "$database" -c "SELECT count(*) FROM pg_roles r
     WHERE rolname IN ('sauna_cancel_east','sauna_app','sauna_cancellation_owner','sauna_cancel_install',
                       'sauna_dispatch_east','sauna_dispatch_owner','sauna_dispatch_install',
-                      'sauna_release_east','sauna_release_owner','sauna_release_install')
-      AND rolcanlogin=(rolname IN ('sauna_app','sauna_cancel_east','sauna_dispatch_east','sauna_release_east'))
+                      'sauna_release_east','sauna_release_owner','sauna_release_install','sauna_delivery_test')
+      AND rolcanlogin=(rolname IN ('sauna_app','sauna_cancel_east','sauna_dispatch_east','sauna_release_east','sauna_delivery_test'))
       AND NOT (rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
       AND NOT has_schema_privilege(oid,'public','CREATE')
       AND NOT has_schema_privilege(oid,'customer_cancellation','CREATE')
       AND NOT has_schema_privilege(oid,'cancellation_refund','CREATE')
       AND NOT has_schema_privilege(oid,'cancellation_release','CREATE')
       AND NOT has_schema_privilege(oid,'checkout_confirmation','CREATE')
-      AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)") == 10 ]]
+      AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)") == 11 ]]
 [[ $(query sauna_admin "$database" -c "SELECT count(*)=1 AND bool_and(
     p.oid='checkout_confirmation.allocations_match(uuid,uuid,uuid,uuid,bigint)'::regprocedure
     AND NOT p.prosecdef AND p.proowner='sauna_admin'::regrole
@@ -235,7 +255,7 @@ SQL
         =ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
             ('sauna_admin','sauna_cancellation_owner','sauna_dispatch_owner','sauna_release_owner') ORDER BY oid))
     FROM pg_proc p WHERE pronamespace='checkout_confirmation'::regnamespace") == t ]]
-for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east; do
+for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east sauna_delivery_test; do
     [[ $(query "$role" "$database" -c "
         WITH tables AS (
             SELECT oid,relname::text AS rel FROM pg_class
@@ -248,6 +268,24 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east; 
                 ('passkey_credentials','UPDATE','revoked_at'),
                 ('reservations','SELECT','facility_id id user_id status')
             ) AS g(rel,priv,cols) WHERE current_user='sauna_app'
+            UNION ALL
+            SELECT rel,priv,unnest(string_to_array(cols,' ')) FROM (VALUES
+                ('facilities','SELECT','id'),
+                ('facilities','UPDATE','id'),
+                ('reservation_holds','SELECT','facility_id reservation_id hold_id user_id payment_status'),
+                ('inventory_holds','SELECT','facility_id id user_id state expires_at quote_id'),
+                ('inventory_holds','UPDATE','id'),
+                ('cart_quotes','SELECT','facility_id id user_id currency total_minor'),
+                ('reservations','SELECT','facility_id id user_id status currency total_minor'),
+                ('reservations','UPDATE','id'),
+                ('checkout_attempts','SELECT','facility_id reservation_id user_id create_key refund_key currency ' ||
+                    'total_minor created_at expires_at state session_id payment_id paid_at refund_id refund_started_at'),
+                ('checkout_attempts','UPDATE','reservation_id'),
+                ('checkout_completion_observations','SELECT','facility_id reservation_id'),
+                ('checkout_refund_evidence','SELECT','facility_id reservation_id kind charge_digest'),
+                ('checkout_event_receipts','SELECT','event_id facility_id reservation_id session_id event_type paid payment_id recovered'),
+                ('checkout_event_receipts','INSERT','event_id facility_id reservation_id session_id event_type paid payment_id')
+            ) AS g(rel,priv,cols) WHERE current_user='sauna_delivery_test'
         ), actual AS (
             SELECT t.rel,g.priv,a.attname::text AS col FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
             CROSS JOIN (VALUES ('SELECT'),('UPDATE'),('INSERT')) AS g(priv)
@@ -303,26 +341,29 @@ DECLARE
     worker text := pg_read_file(current_setting('sauna.credential_directory') || '/cancellation-password');
     dispatcher text := pg_read_file(current_setting('sauna.credential_directory') || '/dispatch-password');
     releaser text := pg_read_file(current_setting('sauna.credential_directory') || '/release-password');
+    delivery text := pg_read_file(current_setting('sauna.credential_directory') || '/delivery-password');
 BEGIN
     IF customer !~ '^[A-Za-z0-9_-]{48}$' OR worker !~ '^[A-Za-z0-9_-]{48}$' OR dispatcher !~ '^[A-Za-z0-9_-]{48}$'
        OR releaser !~ '^[A-Za-z0-9_-]{48}$' OR worker=customer OR dispatcher IN (worker,customer)
-       OR releaser IN (customer,worker,dispatcher) THEN
+       OR releaser IN (customer,worker,dispatcher) OR delivery !~ '^[A-Za-z0-9_-]{48}$'
+       OR delivery IN (customer,worker,dispatcher,releaser) THEN
         RAISE EXCEPTION 'Invalid test credentials';
     END IF;
     EXECUTE format('ALTER ROLE sauna_app PASSWORD %L', customer);
     EXECUTE format('ALTER ROLE sauna_cancel_east PASSWORD %L', worker);
     EXECUTE format('ALTER ROLE sauna_dispatch_east PASSWORD %L', dispatcher);
     EXECUTE format('ALTER ROLE sauna_release_east PASSWORD %L', releaser);
+    EXECUTE format('ALTER ROLE sauna_delivery_test PASSWORD %L', delivery);
 END;
 $body$;
 SQL
-rm "$run_dir"/{customer-password,cancellation-password,dispatch-password,release-password,session-digests}
+rm "$run_dir"/{customer-password,cancellation-password,dispatch-password,release-password,delivery-password,session-digests}
 pg_ctl --pgdata="$cluster" --mode=fast --wait stop > /dev/null
 : > "$cluster/pg_ident.conf"
 cat > "$cluster/pg_hba.conf" <<'CONF'
 local all postgres peer
 local all all reject
-host sauna_cancellation_worker_test sauna_app,sauna_cancel_east,sauna_dispatch_east,sauna_release_east 0.0.0.0/0 scram-sha-256
+host sauna_cancellation_worker_test sauna_app,sauna_cancel_east,sauna_dispatch_east,sauna_release_east,sauna_delivery_test 0.0.0.0/0 scram-sha-256
 host all all 0.0.0.0/0 reject
 host all all ::0/0 reject
 CONF
@@ -334,7 +375,7 @@ start_cluster "$listen"
     AND count(*) FILTER (WHERE type <> 'local' AND auth_method <> 'reject')=1
     AND count(*) FILTER (WHERE type='host' AND auth_method='scram-sha-256'
         AND database=ARRAY['sauna_cancellation_worker_test']
-        AND user_name=ARRAY['sauna_app','sauna_cancel_east','sauna_dispatch_east','sauna_release_east'])=1
+        AND user_name=ARRAY['sauna_app','sauna_cancel_east','sauna_dispatch_east','sauna_release_east','sauna_delivery_test'])=1
     FROM pg_hba_file_rules") == t ]]
 reject_login() {
     if PGSSLMODE=disable PGGSSENCMODE=disable PGCONNECT_TIMEOUT=3 psql --no-password --no-psqlrc \
@@ -347,6 +388,7 @@ reject_login sauna_app postgres
 reject_login sauna_cancel_east postgres
 reject_login sauna_dispatch_east postgres
 reject_login sauna_release_east postgres
+reject_login sauna_delivery_test postgres
 for role in sauna_admin sauna_cancel_west sauna_checkout_east sauna_cancel_install sauna_cancellation_owner \
     sauna_dispatch_install sauna_dispatch_owner sauna_dispatch_west \
     sauna_release_install sauna_release_owner sauna_release_west postgres; do
@@ -375,12 +417,13 @@ def create_sessions(directory, private):
     return sessions, digests
 
 
-def run_swift(args, root, customer, cancellation, dispatch, release, sessions, owner):
+def run_swift(args, root, customer, cancellation, dispatch, release, delivery, sessions, owner):
     return worker_database.run_suite(args, root, suite='CancellationWorkerDatabaseTests',
                                      variables={'SAUNA_CANCELLATION_TEST_CUSTOMER_FILE': str(customer),
                                                 'SAUNA_CANCELLATION_TEST_WORKER_FILE': str(cancellation),
                                                 'SAUNA_CANCELLATION_TEST_DISPATCH_FILE': str(dispatch),
                                                 'SAUNA_CANCELLATION_TEST_RELEASE_FILE': str(release),
+                                                'SAUNA_CANCELLATION_TEST_DELIVERY_FILE': str(delivery),
                                                 'SAUNA_CANCELLATION_TEST_SESSIONS_FILE': str(sessions),
                                                 'SAUNA_CANCELLATION_TEST_RUN': owner},
                                      receipt=f'cancellation-worker-verified {owner}')

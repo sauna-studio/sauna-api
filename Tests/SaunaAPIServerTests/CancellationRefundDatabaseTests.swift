@@ -132,7 +132,7 @@ extension CancellationScenarios {
 }
 
 extension CancellationScenarios {
-    private func dispatchCount() async throws -> Int64 {
+    func dispatchCounts() async throws -> (permits: Int64, records: Int64) {
         for client in [sender, observer] {
             try await client.withConnection { connection in
                 _ = try await CheckoutTransaction.query("SELECT pg_stat_force_next_flush()", on: connection)
@@ -140,17 +140,18 @@ extension CancellationScenarios {
         }
         return try await observer.withConnection { connection in
             let rows = try await CheckoutTransaction.query("""
-                SELECT coalesce(sum(calls),0)::bigint FROM pg_stat_user_functions
-                WHERE schemaname='cancellation_refund' AND funcname='authorize_once'
+                SELECT coalesce(sum(calls) FILTER (WHERE funcname='authorize_once'),0)::bigint,
+                       coalesce(sum(calls) FILTER (WHERE funcname='record_verified'),0)::bigint
+                FROM pg_stat_user_functions WHERE schemaname='cancellation_refund'
                 """, on: connection)
             guard rows.count == 1 else { throw LocalDatabaseError.unavailable }
-            return try rows[0].decode(Int64.self)
+            return try rows[0].decode((Int64, Int64).self)
         }
     }
 
     private func verifyPermitLoss(_ number: Int, at point: ConfirmationReplyLoss.Point) async throws {
         let plan = try await prepared(number)
-        let before = try await dispatchCount()
+        let before = try await dispatchCounts().permits
         let loss = ConfirmationReplyLoss(point)
         let (original, closed) = try await sender.withConnection { connection in
             (try await backend(connection, user: "sauna_dispatch_east"), connection.closeFuture)
@@ -175,7 +176,7 @@ extension CancellationScenarios {
         try await closed.get()
         try await awaitDisconnect(original)
         let current = try await sender.withConnection { try await backend($0, user: "sauna_dispatch_east") }
-        guard current != original, try await dispatchCount() - before == 1,
+        guard current != original, try await dispatchCounts().permits - before == 1,
               let result = try await another.prepare(plan.request),
               result.plan.matches(plan), !result.stopped else { throw LocalDatabaseError.unavailable }
         switch point {
@@ -189,7 +190,7 @@ extension CancellationScenarios {
             let receipt = try await another.receipt(for: plan)
             guard result.chargeDigest != nil, receipt.refundID == nil, !receipt.stopped,
                   receipt.resolvedMicroseconds == nil, try await worker.process(plan.request) == .awaitingEvidence,
-                  try await dispatchCount() - before == 1 else { throw LocalDatabaseError.unavailable }
+                  try await dispatchCounts().permits - before == 1 else { throw LocalDatabaseError.unavailable }
         }
         let requests = await transport.requests
         guard requests.count == (point == .commit ? 8 : 4),
