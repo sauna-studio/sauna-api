@@ -162,6 +162,7 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
                                                      return_value=subprocess.CompletedProcess([], 0)))
 
     def mock_vm(self):
+        self.command.return_value = 'clock stepped\n'
         self.enterContext(patch.object(integration.os, 'environ', {}))
         self.enterContext(patch.object(integration.platform, 'system', return_value='Darwin'))
         self.enterContext(patch.object(integration, 'ensure_port_free'))
@@ -186,6 +187,52 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
                                                               'Local integration failed (fixture, database readiness)'])
         self.assertEqual(self.stdout.getvalue(), '')
 
+    def test_clock_change_precedes_swift_and_follows_staged_credential_removal(self):
+        cleanup = self.mock_vm()
+        copies = []
+        events = []
+
+        def stage(_, destination):
+            destination.touch(mode=0o600)
+            copies.append(destination)
+
+        def execute(args, timeout=30):
+            if args[:2] == ['container', 'run']:
+                self.assertTrue(copies[0].is_file())
+                events.append('boot')
+                self.assertIn('--name', args)
+                self.vm_name = args[args.index('--name') + 1]
+                return ''
+            self.assertFalse(copies[0].exists())
+            self.assertEqual(args[:-1], ['container', 'exec', '--user', 'postgres', self.vm_name,
+                                        '/usr/bin/env', '-i', '/usr/bin/perl', '-e'])
+            self.assertGreater(timeout, 30)
+            events.append('clock')
+            return 'clock stepped\n'
+
+        self.command.side_effect = execute
+        cleanup.side_effect = lambda *_: events.append('cleanup')
+        with patch.object(integration, 'stage_password', side_effect=stage), \
+             patch.object(integration, 'run_swift', side_effect=lambda *_: events.append('swift') or 0):
+            self.assertEqual(integration.run_tests(), 0)
+        self.assertEqual(events, ['boot', 'clock', 'swift', 'cleanup'])
+
+    def test_missing_clock_change_stops_before_swift_and_cleans_up_without_diagnostics(self):
+        cleanup = self.mock_vm()
+        failures = ['', 'clock stepped\nsynthetic detail', RuntimeError('synthetic detail'),
+                    subprocess.TimeoutExpired('synthetic detail', 50)]
+        for failure in failures:
+            with self.subTest(failure=failure), redirect_stderr(StringIO()) as errors, redirect_stdout(StringIO()) as notices, \
+                 patch.object(integration, 'run_swift') as run:
+                self.command.side_effect = ['', failure]
+                with self.assertRaises((RuntimeError, subprocess.TimeoutExpired)):
+                    integration.run_tests(restrict_employment_audit=True)
+                run.assert_not_called()
+                cleanup.assert_called_once()
+                cleanup.reset_mock()
+                self.assertEqual(errors.getvalue(), 'Local integration failed (restricted, guest clock change)\n')
+                self.assertEqual(notices.getvalue(), 'Waiting for the disposable VM clock to change before starting Swift tests\n')
+
     def test_restricted_cli_preserves_swift_failure_and_does_not_observe_by_default(self):
         self.mock_vm()
         self.process.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 7)]
@@ -193,7 +240,7 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
              patch.object(integration.signal, 'signal'), patch.object(integration, 'sample_database') as sample:
             self.assertEqual(integration.main(), 7)
             sample.assert_not_called()
-        self.assertEqual(self.command.call_args.args[0][-1], 'restricted')
+        self.assertEqual(self.command.call_args_list[0].args[0][-1], 'restricted')
         self.assertEqual(self.process.call_args.kwargs['env']['PGDATABASE'], 'sauna_employment_worker_test')
         self.assertEqual(self.process.call_args.args[0][-2:],
                          ['--filter', 'executableStartsSyntheticEmploymentWorkerAndExitsWithSIGTERM'])
