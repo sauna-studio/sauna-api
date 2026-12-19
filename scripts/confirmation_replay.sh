@@ -35,48 +35,64 @@ query sauna_admin -c "BEGIN;
     REVOKE ALL ON SCHEMA checkout_confirmation FROM PUBLIC;
     GRANT CREATE ON SCHEMA checkout_confirmation TO sauna_confirmation_owner;
     COMMIT;"
-grant_reader() {
-    query sauna_admin -c "BEGIN; $(cat "$run_dir/db/confirmation/001_reader_grants.sql") COMMIT;"
+grant_owner() {
+    query sauna_admin -c "BEGIN;
+        $(cat "$run_dir/db/confirmation/001_reader_grants.sql")
+        $(cat "$run_dir/db/confirmation/002_writer_grants.sql")
+        COMMIT;"
 }
-verify_reader() {
+verify_owner() {
     local restricted
     restricted=$(query sauna_admin -c "
-        WITH allowed(rel,cols) AS (VALUES
-            ('checkout_confirmation_roles','role_oid role_name facility_id enabled'),
-            ('checkout_attempts','facility_id reservation_id user_id create_key currency total_minor reservation_status state session_id payment_id created_at expires_at paid_at'),
-            ('checkout_event_receipts','facility_id reservation_id event_id event_type paid session_id payment_id'),
-            ('reservation_holds','facility_id reservation_id hold_id user_id reservation_status payment_status'),
-            ('reservations','facility_id id user_id currency total_minor status created_at'),
-            ('inventory_holds','facility_id id user_id state quote_id created_at expires_at'),
-            ('cart_quotes','facility_id id user_id currency total_minor'),
-            ('checkout_confirmation_history','facility_id reservation_id'),
-            ('checkout_refund_evidence','facility_id reservation_id'),
-            ('checkout_refund_history','facility_id reservation_id')
+        WITH allowed(rel,readable,writable,appendable) AS (VALUES
+            ('facilities','id','id',NULL),
+            ('checkout_confirmation_roles','role_oid role_name facility_id enabled','role_oid',NULL),
+            ('checkout_attempts','facility_id reservation_id user_id create_key currency total_minor reservation_status state session_id payment_id created_at expires_at paid_at','reservation_id',NULL),
+            ('checkout_event_receipts','facility_id reservation_id event_id event_type paid session_id payment_id',NULL,NULL),
+            ('reservation_holds','facility_id reservation_id hold_id user_id reservation_status payment_status','payment_status',NULL),
+            ('reservations','facility_id id user_id currency total_minor status created_at','status',NULL),
+            ('inventory_holds','facility_id id user_id state quote_id created_at expires_at','state',NULL),
+            ('cart_quotes','facility_id id user_id currency total_minor issued_at expires_at','id',NULL),
+            ('cart_quote_items','facility_id quote_id position product_id kind starts_at ends_at people tents unit_price_minor units total_minor','position',NULL),
+            ('reservation_items','facility_id id reservation_id product_id quantity unit_price_minor starts_at ends_at','id',NULL),
+            ('reservation_item_positions','facility_id reservation_id position item_id','position',NULL),
+            ('inventory_hold_claims','facility_id hold_id quote_id position claim_id','claim_id',NULL),
+            ('inventory_claims','facility_id id product_id product_kind starts_at ends_at released_at','id',NULL),
+            ('checkout_confirmation_history','facility_id reservation_id kind',NULL,
+              'facility_id reservation_id kind event_id session_id payment_id currency total_minor created_at expires_at paid_at reservation_status'),
+            ('checkout_refund_evidence','facility_id reservation_id',NULL,NULL),
+            ('checkout_refund_history','facility_id reservation_id',NULL,NULL)
         ), tables AS (
             SELECT oid,relname::text AS rel,relowner FROM pg_class
             WHERE relnamespace='public'::regnamespace AND relkind IN ('r','v','m','p','f')
         ), expected AS (
-            SELECT rel,unnest(string_to_array(cols,' ')) AS col FROM allowed
+            SELECT rel,priv,unnest(string_to_array(cols,' ')) AS col FROM allowed
+            CROSS JOIN LATERAL (VALUES ('SELECT',readable),('UPDATE',writable),('INSERT',appendable)) AS g(priv,cols)
         ), actual AS (
-            SELECT t.rel,a.attname::text AS col FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
+            SELECT t.rel,g.priv,a.attname::text AS col FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
+            CROSS JOIN (VALUES ('SELECT'),('UPDATE'),('INSERT')) AS g(priv)
             WHERE a.attnum>0 AND NOT a.attisdropped
-              AND has_column_privilege('sauna_confirmation_owner',t.oid,a.attnum,'SELECT')
+              AND has_column_privilege('sauna_confirmation_owner',t.oid,a.attnum,g.priv)
         )
         SELECT NOT EXISTS (SELECT FROM tables t
             WHERE t.relowner='sauna_confirmation_owner'::regrole OR
               has_table_privilege('sauna_confirmation_owner',t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
-              OR has_any_column_privilege('sauna_confirmation_owner',t.oid,'INSERT,UPDATE,REFERENCES,SELECT WITH GRANT OPTION'))
+              OR has_any_column_privilege('sauna_confirmation_owner',t.oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
           AND NOT EXISTS (TABLE actual EXCEPT TABLE expected)
           AND NOT EXISTS (TABLE expected EXCEPT TABLE actual)")
     [[ $restricted == t ]]
 }
-grant_reader
-verify_reader
-query sauna_admin -c 'GRANT UPDATE (status) ON public.reservations TO sauna_confirmation_owner'
-grant_reader
-if verify_reader; then exit 1; fi
-query sauna_admin -c 'REVOKE UPDATE (status) ON public.reservations FROM sauna_confirmation_owner'
-verify_reader
+grant_owner
+verify_owner
+query sauna_admin -c 'GRANT UPDATE (total_minor) ON public.reservations TO sauna_confirmation_owner'
+grant_owner
+if verify_owner; then exit 1; fi
+query sauna_admin -c 'REVOKE UPDATE (total_minor) ON public.reservations FROM sauna_confirmation_owner'
+query sauna_admin -c 'GRANT INSERT (paid) ON public.checkout_confirmation_history TO sauna_confirmation_owner'
+grant_owner
+if verify_owner; then exit 1; fi
+query sauna_admin -c 'REVOKE INSERT (paid) ON public.checkout_confirmation_history FROM sauna_confirmation_owner'
+verify_owner
 query sauna_admin -c "SET statement_timeout='10s';
     $(cat "$run_dir/scripts/fixtures/confirmation_candidates.sql")"
 # Leave the mapping intact, then give the replacement role the same EXECUTE
@@ -89,11 +105,18 @@ SQL
 query sauna_admin -c 'GRANT USAGE ON SCHEMA checkout_confirmation TO sauna_checkout_east, sauna_checkout_west, sauna_checkout_unused'
 
 signature='checkout_confirmation.candidates(uuid,uuid,text,integer)'
+arguments='uuid,uuid,uuid,uuid,uuid,text,text,text,text,text,bigint,bigint,bigint,bigint'
+apply_signature="checkout_confirmation.apply($arguments,text)"
+outcome_signature="checkout_confirmation.outcome($arguments)"
 install_functions() {
     query sauna_checkout_install -c "BEGIN;
         SET LOCAL ROLE sauna_confirmation_owner;
         $(cat "$run_dir/db/confirmation/001_candidates.sql")
-        GRANT EXECUTE ON FUNCTION $signature TO sauna_checkout_east, sauna_checkout_west, sauna_checkout_unused;
+        $(cat "$run_dir/db/confirmation/002_allocations.sql")
+        $(cat "$run_dir/db/confirmation/002_outcome.sql")
+        $(cat "$run_dir/db/confirmation/002_apply.sql")
+        GRANT EXECUTE ON FUNCTION $signature, $apply_signature, $outcome_signature
+            TO sauna_checkout_east, sauna_checkout_west, sauna_checkout_unused;
         COMMIT;"
 }
 definition() {
@@ -110,16 +133,32 @@ verify_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM procedures p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM procedures)=2 AND count(*)=2 AND bool_and((
+        SELECT (SELECT count(*) FROM procedures)=5 AND count(*)=5 AND bool_and((
             p.proowner='sauna_confirmation_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
             AND a.restricted AND NOT p.proleakproof
-            AND CASE p.oid
-                WHEN 'checkout_confirmation.require_facility(uuid)'::regprocedure THEN
+            AND CASE
+                WHEN p.oid='checkout_confirmation.require_facility(uuid)'::regprocedure THEN
                     NOT p.prosecdef AND p.provolatile='s' AND p.prorettype='uuid'::regtype
                     AND a.grantees=ARRAY[p.proowner]
-                WHEN '$signature'::regprocedure THEN
+                WHEN p.oid='checkout_confirmation.allocations_match(uuid,uuid,uuid,uuid,bigint)'::regprocedure THEN
+                    NOT p.prosecdef AND p.provolatile='s' AND NOT p.proretset AND p.prorettype='boolean'::regtype
+                    AND a.grantees=ARRAY[p.proowner]
+                WHEN p.oid IN ('$apply_signature'::regprocedure,'$outcome_signature'::regprocedure) THEN
+                    p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','booking','expected_hold','expected_quote','expected_key',
+                        'expected_event','expected_type','expected_session','expected_payment','expected_currency',
+                        'expected_total','created_us','expires_us','paid_us'] ||
+                        (CASE WHEN p.proname='apply' THEN ARRAY['decision'] ELSE ARRAY[]::text[] END) ||
+                        ARRAY['status','refund_observed','dispute_observed']
+                    AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) || ARRAY['text','boolean','boolean']::regtype[]::oid[]
+                    AND p.proargmodes::text=CASE WHEN p.proname='apply' THEN '{i,i,i,i,i,i,i,i,i,i,i,i,i,i,i,t,t,t}'
+                                                ELSE '{i,i,i,i,i,i,i,i,i,i,i,i,i,i,t,t,t}' END
+                    AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
+                        ('sauna_confirmation_owner','sauna_checkout_east','sauna_checkout_west','sauna_checkout_unused')
+                        ORDER BY oid)
+                WHEN p.oid='$signature'::regprocedure THEN
                     p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
                     AND p.proargnames=ARRAY['requested','after_reservation','after_event','page_size',
                         'facility_id','reservation_id','hold_id','quote_id','create_key','event_id','event_type',
@@ -152,7 +191,7 @@ REVOKE sauna_confirmation_owner FROM sauna_checkout_install;
 ALTER ROLE sauna_checkout_install NOLOGIN;
 SQL
 verify_functions
-verify_reader
+verify_owner
 [[ $(query postgres -c "SELECT count(*) FROM pg_stat_activity WHERE usename='sauna_checkout_install'") == 0 ]]
 [[ $(query sauna_admin -c "SELECT count(*) FROM pg_roles r WHERE rolname IN
     ('sauna_confirmation_owner','sauna_checkout_install','sauna_checkout_east','sauna_checkout_west','sauna_checkout_unused')
@@ -233,20 +272,314 @@ expect_scope_denial sauna_checkout_unused "SELECT * FROM $first"
     '$east','10000000-0000-4000-8000-000000000002','evt_a2',50)") == 0 ]]
 
 # Keep the same backend open across a committed revocation.
-coproc READER {
-    query sauna_checkout_east > "$run_dir/reader.log" 2>&1
+check_revocation() {
+    local reader_process input deadline
+    : > "$run_dir/reader.log"
+    coproc READER {
+        query sauna_checkout_east > "$run_dir/reader.log" 2>&1
+    }
+    reader_process=$READER_PID
+    input=${READER[1]}
+    printf '%s\n' "SELECT pg_backend_pid() AS original_pid, count(*) AS visible FROM ($1) AS visible_rows" \
+        '\gset' '\echo before-:visible' >&"$input"
+    deadline=$((SECONDS + 5))
+    until grep -Fxq "before-$2" "$run_dir/reader.log"; do
+        [[ $SECONDS -lt $deadline ]] && kill -0 "$reader_process" 2>/dev/null || exit 1
+        sleep 0.05
+    done
+    query sauna_admin -c "UPDATE public.checkout_confirmation_roles SET enabled=false WHERE role_name='sauna_checkout_east'"
+    printf '%s\n' 'SELECT 1 / ((pg_backend_pid()=:original_pid)::int);' "$1;" '\q' >&"$input"
+    if wait "$reader_process"; then exit 1; fi
+    grep -Fq 'ERROR:  42501: Confirmation scope unavailable' "$run_dir/reader.log"
 }
-reader_process=$READER_PID
-input=${READER[1]}
-printf '%s\n' "SELECT pg_backend_pid() AS original_pid, count(*) AS visible FROM $first" \
-    '\gset' '\echo before-:visible' >&"$input"
-deadline=$((SECONDS + 5))
-until grep -Fxq 'before-50' "$run_dir/reader.log"; do
-    [[ $SECONDS -lt $deadline ]] && kill -0 "$reader_process" 2>/dev/null || exit 1
-    sleep 0.05
-done
-query sauna_admin -c "UPDATE public.checkout_confirmation_roles SET enabled=false WHERE role_name='sauna_checkout_east'"
-printf '%s\n' 'SELECT 1 / ((pg_backend_pid()=:original_pid)::int);' "SELECT * FROM $first;" '\q' >&"$input"
-if wait "$reader_process"; then exit 1; fi
-grep -Fq 'ERROR:  42501: Confirmation scope unavailable' "$run_dir/reader.log"
+check_revocation "SELECT * FROM $first" 50
 printf 'Scoped confirmation candidates verified: role identity, revocation, page boundaries and payment evidence\n'
+
+query sauna_admin -c "SET statement_timeout='10s'; $(cat "$run_dir/scripts/fixtures/confirmation_effects.sql")"
+effect_target() {
+    local suffix
+    printf -v suffix '%012d' "$1"
+    reservation="20000000-0000-4000-8000-$suffix"
+    hold="30000000-0000-4000-8000-$suffix"
+    quote="40000000-0000-4000-8000-$suffix"
+    key="50000000-0000-4000-8000-$suffix"
+    target="'$east','$reservation','$hold','$quote','$key','evt_effect_$1','checkout.session.completed','cs_test_effect_$1','pi_effect_$1','JPY',1000,1577836800123456,1577837700000000,1577836800000000"
+    confirm="SELECT * FROM checkout_confirmation.apply($target,'confirm')"
+    refund="SELECT * FROM checkout_confirmation.apply($target,'refund_observed')"
+    dispute="SELECT * FROM checkout_confirmation.apply($target,'dispute_observed')"
+    outcome="SELECT * FROM checkout_confirmation.outcome($target)"
+}
+assert_result() {
+    local result
+    result=$(query "$1" -c "$2")
+    [[ $result == "$3" ]]
+}
+check_booking() {
+    assert_result sauna_admin "SELECT count(*)=1 AND bool_and(
+        r.status='$1' AND l.reservation_status=r.status AND a.reservation_status=r.status AND h.state=r.status
+        AND a.state='paid_on_time' AND l.payment_status='$2' AND h.id='$hold'
+        AND (SELECT count(*) FROM public.checkout_confirmation_history c
+             WHERE c.facility_id=r.facility_id AND c.reservation_id=r.id)=$3
+        AND (SELECT count(*) FROM public.inventory_hold_claims hc
+             JOIN public.inventory_claims c ON c.facility_id=hc.facility_id AND c.id=hc.claim_id
+             WHERE hc.facility_id=h.facility_id AND hc.hold_id=h.id AND c.released_at IS NULL)=$4)
+        FROM public.reservations r
+        JOIN public.reservation_holds l ON l.facility_id=r.facility_id AND l.reservation_id=r.id
+        JOIN public.inventory_holds h ON h.facility_id=l.facility_id AND h.id=l.hold_id
+        JOIN public.checkout_attempts a ON a.facility_id=l.facility_id AND a.reservation_id=r.id
+        WHERE r.facility_id='$east' AND r.id='$reservation'" t
+}
+
+effect_target 1
+for request in "$confirm" "$refund" "$outcome"; do
+    expect_denial sauna_app "$request"
+    expect_scope_denial sauna_checkout_west "$request"
+    expect_scope_denial sauna_checkout_unused "$request"
+    expect_scope_denial sauna_checkout_east "${request/$east/$west}"
+    for level in 'REPEATABLE READ' 'SERIALIZABLE' 'READ UNCOMMITTED'; do
+        expect_scope_denial sauna_checkout_east "BEGIN ISOLATION LEVEL $level; $request"
+    done
+done
+expect_denial sauna_checkout_east "SELECT checkout_confirmation.allocations_match('$east','$reservation','$hold','$quote',1000)"
+expect_denial sauna_checkout_east "SELECT * FROM checkout_confirmation.apply($target,NULL)" 22023
+expect_denial sauna_checkout_east "SELECT * FROM checkout_confirmation.apply($target,'release')" 22023
+assert_result sauna_checkout_east "$outcome" 'pending|f|f'
+assert_result sauna_checkout_east "$confirm" 'confirmed|f|f'
+check_booking confirmed paid 1 6
+assert_result sauna_checkout_east "$confirm" 'confirmed|f|f'
+assert_result sauna_checkout_east "$outcome" 'confirmed|f|f'
+assert_result sauna_checkout_east "$refund" 'confirmed|t|f'
+assert_result sauna_checkout_east "$dispute" 'confirmed|t|t'
+check_booking confirmed paid 3 6
+
+reject_target() {
+    [[ $1 != "$target" ]]
+    assert_result sauna_checkout_east "SELECT count(*) FROM (
+        SELECT * FROM checkout_confirmation.apply($1,'confirm')
+        UNION ALL SELECT * FROM checkout_confirmation.apply($1,'refund_observed')
+        UNION ALL SELECT * FROM checkout_confirmation.outcome($1)
+    ) AS mismatch" 0
+}
+effect_target 2
+IFS=, read -r -a parts <<< "$target"
+replacements=("" "'$hold'" "'$quote'" "'$reservation'" "'$reservation'" "'evt_unpaid_2'"
+    "'checkout.session.async_payment_succeeded'" "'cs_test_effect_1'" "'pi_effect_1'"
+    "'USD'" 999 1577836800123455 1577837700000001 1577836800000001)
+for ((i=1; i<${#parts[@]}; i++)); do
+    for replacement in NULL "${replacements[i]}"; do
+        changed=("${parts[@]}")
+        changed[i]=$replacement
+        reject_target "$(IFS=,; printf '%s' "${changed[*]}")"
+    done
+done
+reject_target "${target/evt_effect_2/evt_effect_1}"
+check_booking pending_payment not_started 0 6
+assert_result sauna_checkout_east "SELECT * FROM checkout_confirmation.apply(
+    $target,'refund_and_dispute_observed')" 'pending|t|t'
+assert_result sauna_checkout_east "$confirm" 'pending|t|t'
+assert_result sauna_checkout_east "$refund" 'pending|t|t'
+assert_result sauna_checkout_east "$dispute" 'pending|t|t'
+check_booking pending_payment not_started 2 6
+
+# Reject only the last write to prove the three status changes roll back.
+effect_target 3
+query sauna_admin -c "ALTER TABLE public.checkout_confirmation_history
+    ADD CONSTRAINT fail_last_confirmation_write CHECK (reservation_id<>'$reservation')"
+expect_denial sauna_checkout_east "$confirm" 23514
+grep -Fq 'fail_last_confirmation_write' "$run_dir/confirmation-error.log"
+check_booking pending_payment not_started 0 6
+assert_result sauna_checkout_east "$outcome" 'pending|f|f'
+query sauna_admin -c 'ALTER TABLE public.checkout_confirmation_history DROP CONSTRAINT fail_last_confirmation_write'
+# Ignore the committing connection's response. The next connection must
+# observe the saved result, even via another verified success event.
+query sauna_checkout_east -c "BEGIN; $confirm; COMMIT" > /dev/null
+second=${target/evt_effect_3/evt_again_3}
+second=${second/checkout.session.completed/checkout.session.async_payment_succeeded}
+assert_result sauna_checkout_east "SELECT * FROM checkout_confirmation.outcome($second)" 'confirmed|f|f'
+assert_result sauna_checkout_east "SELECT * FROM checkout_confirmation.apply($second,'confirm')" 'confirmed|f|f'
+assert_result sauna_admin "SELECT event_id FROM public.checkout_confirmation_history
+    WHERE facility_id='$east' AND reservation_id='$reservation'" evt_effect_3
+reject_target "${target/pi_effect_3/pi_effect_2}"
+check_booking confirmed paid 1 6
+
+invalid_lines() {
+    query sauna_admin -c "$1"
+    assert_result sauna_checkout_east "SELECT count(*) FROM ($confirm) AS invalid" 0
+    check_booking pending_payment not_started 0 "$2"
+}
+effect_target 4
+invalid_lines "UPDATE public.reservation_items SET quantity=quantity+1 WHERE reservation_id='$reservation'" 6
+effect_target 5
+invalid_lines "UPDATE public.reservation_items SET unit_price_minor=unit_price_minor+1
+    WHERE reservation_id='$reservation'" 6
+effect_target 6
+invalid_lines "DELETE FROM public.reservation_item_positions WHERE reservation_id='$reservation' AND position=2" 6
+effect_target 7
+invalid_lines "INSERT INTO public.reservation_items(facility_id,reservation_id,product_id,product_name_snapshot,
+    quantity,unit_price_minor,starts_at,ends_at) SELECT facility_id,reservation_id,product_id,product_name_snapshot,
+    quantity,unit_price_minor,starts_at,ends_at FROM public.reservation_items
+    WHERE reservation_id='$reservation' AND unit_price_minor=0" 6
+effect_target 8
+invalid_lines "UPDATE public.inventory_claims SET released_at=clock_timestamp()
+    WHERE id IN (SELECT claim_id FROM public.inventory_hold_claims WHERE hold_id='$hold' AND position=1)" 4
+assert_result sauna_checkout_east "$refund" 'pending|t|f'
+check_booking pending_payment not_started 1 4
+effect_target 9
+invalid_lines "UPDATE public.inventory_claims SET ends_at=ends_at+interval '1 minute'
+    WHERE id IN (SELECT claim_id FROM public.inventory_hold_claims WHERE hold_id='$hold' AND position=0)" 6
+effect_target 10
+invalid_lines "DELETE FROM public.inventory_hold_claims WHERE hold_id='$hold' AND position=2" 5
+effect_target 11
+invalid_lines "WITH extra AS (INSERT INTO public.inventory_claims(facility_id,product_id,product_kind,resource_id,
+    resource_capacity,starts_at,ends_at,seat_slots)
+    SELECT facility_id,product_id,product_kind,resource_id,resource_capacity,starts_at,ends_at,int4range(4,5)
+    FROM public.inventory_claims WHERE id IN (SELECT claim_id FROM public.inventory_hold_claims
+    WHERE hold_id='$hold' AND position=0) LIMIT 1 RETURNING facility_id,id)
+    INSERT INTO public.inventory_hold_claims SELECT facility_id,'$hold','$quote',0,id FROM extra" 7
+effect_target 12
+invalid_lines "UPDATE public.cart_quote_items SET people=1 WHERE quote_id='$quote' AND position=2" 6
+effect_target 13
+invalid_lines "UPDATE public.reservation_items SET starts_at=starts_at+interval '1 minute'
+    WHERE reservation_id='$reservation'" 6
+effect_target 14
+invalid_lines "UPDATE public.cart_quotes SET expires_at=(SELECT min(starts_at) FROM public.cart_quote_items
+    WHERE quote_id='$quote')+interval '1 minute' WHERE id='$quote'" 6
+effect_target 15
+query sauna_admin -c "INSERT INTO public.checkout_refund_evidence(facility_id,reservation_id,kind)
+    VALUES ('$east','$reservation','observed')"
+assert_result sauna_checkout_east "$confirm" 'inconsistent|f|f'
+check_booking pending_payment not_started 0 6
+effect_target 16
+query sauna_app -c "UPDATE public.reservations SET total_minor=1010 WHERE id='$reservation'"
+assert_result sauna_checkout_east "$confirm" 'inconsistent|f|f'
+assert_result sauna_checkout_east "$dispute" 'inconsistent|f|t'
+query sauna_app -c "UPDATE public.reservations SET total_minor=1000 WHERE id='$reservation'"
+assert_result sauna_checkout_east "$confirm" 'pending|f|t'
+check_booking pending_payment not_started 1 6
+effect_target 17
+expect_denial sauna_app "UPDATE public.checkout_attempts SET created_at=created_at WHERE reservation_id='$reservation'"
+query sauna_admin -c "UPDATE public.checkout_attempts SET paid_at=paid_at-interval '1 microsecond'
+    WHERE reservation_id='$reservation'"
+assert_result sauna_checkout_east "SELECT count(*) FROM ($confirm) AS changed_time" 0
+assert_result sauna_checkout_east "SELECT count(*) FROM (${confirm/1577836800000000/1577836799999999}) AS before_start" 0
+check_booking pending_payment not_started 0 6
+
+# Keep the subtotal and both snapshots equal while violating the required
+# number of tent nights, people per slot or whole-minute slot lengths.
+invalid_units() {
+    effect_target "$1"
+    invalid_lines "UPDATE public.cart_quote_items SET units=$3,unit_price_minor=$4
+        WHERE quote_id='$quote' AND position=$2;
+        UPDATE public.reservation_items SET quantity=$3,unit_price_minor=$4
+        WHERE reservation_id='$reservation' AND id IN (SELECT item_id FROM public.reservation_item_positions
+            WHERE reservation_id='$reservation' AND position=$2)" 6
+}
+invalid_units 26 1 2 200
+invalid_units 27 0 4 150
+invalid_units 28 2 7 0
+invalid_units 29 1 4 100
+effect_target 30
+assert_result sauna_checkout_east "$confirm" 'confirmed|f|f'
+check_booking confirmed paid 1 6
+extend_period() {
+    effect_target "$1"
+    query sauna_admin -c "UPDATE public.cart_quote_items SET ends_at=ends_at+interval '$3'
+            WHERE quote_id='$quote' AND position=$2;
+        UPDATE public.reservation_items SET ends_at=ends_at+interval '$3' WHERE reservation_id='$reservation'
+            AND id IN (SELECT item_id FROM public.reservation_item_positions WHERE reservation_id='$reservation' AND position=$2);
+        UPDATE public.inventory_claims SET ends_at=ends_at+interval '$3'
+            WHERE id IN (SELECT claim_id FROM public.inventory_hold_claims WHERE hold_id='$hold' AND position=$2)"
+}
+extend_period 31 1 '24 hours'
+assert_result sauna_checkout_east "SELECT count(*) FROM ($confirm) AS extra_night" 0
+check_booking pending_payment not_started 0 6
+extend_period 32 2 '8 hours 2 minutes'
+assert_result sauna_checkout_east "SELECT count(*) FROM ($confirm) AS past_midnight" 0
+check_booking pending_payment not_started 0 6
+extend_period 33 2 '8 hours'
+assert_result sauna_checkout_east "$confirm" 'confirmed|f|f'
+check_booking confirmed paid 1 6
+
+# Don't use a delay to infer a race. Keep the first transaction open until
+# PostgreSQL reports it as a blocker of the second backend.
+wait_for_backend() {
+    local until_time=$((SECONDS+5))
+    until grep -Eq '^backend-[1-9][0-9]*$' "$1"; do
+        [[ $SECONDS -lt $until_time ]] && kill -0 "$2" 2>/dev/null || return 1
+        sleep 0.05
+    done
+    sed -n 's/^backend-//p' "$1"
+}
+race() {
+    local first_file="$run_dir/first.log" second_file="$run_dir/second.log"
+    local first_process second_process first_backend second_backend pipe deadline
+    : > "$first_file"
+    : > "$second_file"
+    coproc HOLDER { query "$1" > "$first_file" 2>&1; }
+    first_process=$HOLDER_PID
+    pipe=${HOLDER[1]}
+    printf '%s\n' "BEGIN; SET LOCAL idle_in_transaction_session_timeout='20s'; SET LOCAL statement_timeout='10s';" \
+        "$2;" 'SELECT pg_backend_pid() AS backend' '\gset' '\echo backend-:backend' >&"$pipe"
+    first_backend=$(wait_for_backend "$first_file" "$first_process")
+    printf '%s\n' "SET statement_timeout='12s';" 'SELECT pg_backend_pid() AS backend' '\gset' \
+        '\echo backend-:backend' "$5;" | query "$4" > "$second_file" 2>&1 &
+    second_process=$!
+    second_backend=$(wait_for_backend "$second_file" "$second_process")
+    [[ $first_backend =~ ^[0-9]+$ && $second_backend =~ ^[0-9]+$ && $first_backend != "$second_backend" ]]
+    deadline=$((SECONDS+5))
+    until [[ $(query sauna_admin -c "SELECT $first_backend=ANY(pg_blocking_pids($second_backend))") == t ]]; do
+        [[ $SECONDS -lt $deadline ]] && kill -0 "$first_process" "$second_process" 2>/dev/null || exit 1
+        sleep 0.05
+    done
+    printf '%s\n' 'COMMIT;' '\q' >&"$pipe"
+    wait "$first_process"
+    [[ $(sed "/^backend-$first_backend\$/d" "$first_file") == "$3" ]]
+    if [[ $6 == revoked ]]; then
+        if wait "$second_process"; then exit 1; fi
+        grep -Fq 'ERROR:  42501: Confirmation scope unavailable' "$second_file"
+    else
+        wait "$second_process"
+        [[ $(sed "/^backend-$second_backend\$/d" "$second_file") == "$6" ]]
+    fi
+}
+effect_target 18
+race sauna_checkout_east "$confirm" 'confirmed|f|f' sauna_checkout_east "$confirm" 'confirmed|f|f'
+check_booking confirmed paid 1 6
+effect_target 19
+race sauna_checkout_east "$refund" 'pending|t|f' sauna_checkout_east "$confirm" 'pending|t|f'
+assert_result sauna_checkout_east "$outcome" 'pending|t|f'
+check_booking pending_payment not_started 1 6
+effect_target 20
+race sauna_checkout_east "$confirm" 'confirmed|f|f' sauna_checkout_east "$dispute" 'confirmed|f|t'
+assert_result sauna_checkout_east "$outcome" 'confirmed|f|t'
+check_booking confirmed paid 2 6
+effect_target 21
+race sauna_app "UPDATE public.reservation_items SET quantity=quantity+1 WHERE reservation_id='$reservation'" \
+    '' sauna_checkout_east "SELECT count(*) FROM ($confirm) AS stale" 0
+check_booking pending_payment not_started 0 6
+effect_target 22
+race sauna_app "UPDATE public.inventory_claims SET released_at=clock_timestamp() WHERE id IN
+    (SELECT claim_id FROM public.inventory_hold_claims WHERE hold_id='$hold' AND position=2)" \
+    '' sauna_checkout_east "SELECT count(*) FROM ($confirm) AS stale" 0
+check_booking pending_payment not_started 0 5
+effect_target 23
+race sauna_app "INSERT INTO public.reservation_items(facility_id,reservation_id,product_id,product_name_snapshot,
+    quantity,unit_price_minor,starts_at,ends_at) SELECT facility_id,reservation_id,product_id,product_name_snapshot,
+    quantity,unit_price_minor,starts_at,ends_at FROM public.reservation_items
+    WHERE reservation_id='$reservation' AND unit_price_minor=0" \
+    '' sauna_checkout_east "SELECT count(*) FROM ($confirm) AS stale" 0
+check_booking pending_payment not_started 0 6
+effect_target 24
+race sauna_app "INSERT INTO public.checkout_refund_evidence(facility_id,reservation_id,kind)
+    VALUES ('$east','$reservation','observed')" '' sauna_checkout_east "$confirm" 'inconsistent|f|f'
+check_booking pending_payment not_started 0 6
+effect_target 20
+check_revocation "$outcome" 1
+query sauna_admin -c "UPDATE public.checkout_confirmation_roles SET enabled=true WHERE role_name='sauna_checkout_east'"
+effect_target 25
+race sauna_admin "UPDATE public.checkout_confirmation_roles SET enabled=false WHERE role_name='sauna_checkout_east'" \
+    '' sauna_checkout_east "$confirm" revoked
+expect_scope_denial sauna_checkout_east "$outcome"
+expect_scope_denial sauna_checkout_east "$dispute"
+check_booking pending_payment not_started 0 6
+printf 'Confirmation effects verified: payment identity, rollback, reread, allocation checks, races and revocation\n'
