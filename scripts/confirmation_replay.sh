@@ -567,6 +567,10 @@ race() {
         sleep 0.05
     done
     if [[ ${8:-} == cancellation_expiry ]]; then wait_for_cancellation_expiry; fi
+    if [[ ${8:-} == refund_advisory ]]; then
+        assert_result sauna_admin "SELECT count(*) FROM pg_locks WHERE pid=$second_backend AND NOT granted
+            AND locktype='advisory' AND $first_backend=ANY(pg_blocking_pids(pid))" 1
+    fi
     if [[ ${7:-commit} == rollback ]]; then
         printf '%s\n' 'ROLLBACK;' '\q' >&"$pipe"
     else
@@ -591,6 +595,10 @@ race() {
     elif [[ $6 == release_revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Release scope unavailable' "$second_file"
+    elif [[ $6 == cancellation_refund_binding_fk || $6 == checkout_refund_binding_fk ]]; then
+        if wait "$second_process"; then exit 1; fi
+        grep -Fq 'ERROR:  23503:' "$second_file"
+        grep -Fq "constraint \"$6\"" "$second_file"
     else
         wait "$second_process"
         [[ $(sed "/^backend-$second_backend\$/d" "$second_file") == "$6" ]]
@@ -680,6 +688,10 @@ race sauna_admin "$start_refund" 1 sauna_admin "$start_refund" 0
 query sauna_admin -c "INSERT INTO public.cancellation_refund_starts
     SELECT facility_id,reservation_id,request_id,refund_minor,accepted_at,gen_random_uuid(),accepted_at
     FROM public.reservation_cancellations WHERE request_id='$request_b'"
+query sauna_admin -c "INSERT INTO public.refund_bindings(refund_id,facility_id,reservation_id,payment_id,paid_at,expires_at,request_id)
+    SELECT 're_cancel_race',a.facility_id,a.reservation_id,a.payment_id,a.paid_at,a.expires_at,s.request_id
+    FROM public.checkout_attempts a JOIN public.cancellation_refund_starts s USING (facility_id,reservation_id)
+    WHERE s.request_id='$request_a'"
 refund_result_insert() {
     printf '%s' "WITH saved AS (
         INSERT INTO public.cancellation_refund_results
@@ -707,3 +719,8 @@ printf 'Cancellation history verified: restricted roles, fees, timestamps, refun
 source "$run_dir/scripts/cancellation_replay.sh"
 # shellcheck source=scripts/release_replay.sh
 source "$run_dir/scripts/release_replay.sh"
+(
+    database=sauna_ci_refund_upgrade
+    # shellcheck source=scripts/refund_upgrade_replay.sh
+    source "$run_dir/scripts/refund_upgrade_replay.sh"
+)

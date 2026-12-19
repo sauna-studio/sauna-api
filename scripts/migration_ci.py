@@ -17,6 +17,7 @@ import uuid
 
 import postgresql_prerequisites as prerequisites
 from local_employment_audit import DATABASE as AUDIT_SANDBOX, MARKER as AUDIT_MARKER, retention_sql
+from local_migrations import REFUND_BINDING_STATE
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = 'docker.io/library/postgres:18@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4'
@@ -146,6 +147,8 @@ def validated_inputs():
     selected += sorted((ROOT / 'db/migrations').glob('*.sql'))
     selected += sorted((ROOT / 'db/tests').glob('*.sql'))
     selected += [ROOT / 'scripts/migration_replay.sh', ROOT / 'scripts/fixtures/cancellation_history.sql']
+    selected += [ROOT / 'scripts/refund_upgrade_replay.sh', ROOT / 'scripts/fixtures/refund_upgrade.sql',
+                 ROOT / 'db/upgrade/transfer_refund_bindings.sql']
     selected += [ROOT / relative for relative in CONFIRMATION_INPUTS]
     selected += [ROOT / relative for relative in CANCELLATION_INPUTS]
     if not list((ROOT / 'db/tests').glob('*.sql')):
@@ -184,6 +187,7 @@ def stage_inputs(directory, snapshot, atlas=None):
     (directory / 'audit-retention-apply.sql').write_text(retention_sql(30, 1, True))
     (directory / 'prerequisites-bootstrap.sql').write_text(prerequisites.BOOTSTRAP_SQL)
     (directory / 'prerequisites-verify.sql').write_text(prerequisites.VERIFY_SQL)
+    (directory / 'db/upgrade/refund_binding_state.sql').write_text(REFUND_BINDING_STATE)
     if atlas is not None:
         shutil.copyfile(atlas, directory / 'atlas')
         (directory / 'atlas').chmod(0o755)

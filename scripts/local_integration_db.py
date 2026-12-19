@@ -142,6 +142,9 @@ GRANT SELECT (facility_id, reservation_id, kind, charge_digest), INSERT (facilit
 REVOKE ALL ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;
+REVOKE ALL ON public.refund_bindings FROM PUBLIC, sauna_app;
+REVOKE ALL (refund_id, facility_id, reservation_id, payment_id, paid_at, expires_at, late_refund_id, request_id) ON public.refund_bindings FROM PUBLIC, sauna_app;
+GRANT INSERT (refund_id, facility_id, reservation_id, payment_id, paid_at, expires_at, late_refund_id) ON public.refund_bindings TO sauna_app;
 REVOKE ALL ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.cancellation_request_roles FROM PUBLIC, sauna_app;
@@ -183,6 +186,7 @@ if [[ "$audit" == fixture ]]; then
                  GRANT DELETE ON public.checkout_refund_evidence TO sauna_app;
                  GRANT DELETE ON public.checkout_event_receipts TO sauna_app;
                  GRANT SELECT, DELETE ON public.checkout_refund_history TO sauna_app;
+                 GRANT SELECT (facility_id), DELETE ON public.refund_bindings TO sauna_app;
                  GRANT UPDATE (created_at, expires_at) ON public.inventory_holds TO sauna_app;
                  GRANT UPDATE, DELETE ON public.inventory_hold_expirations TO sauna_app;
                  GRANT INSERT, UPDATE, DELETE ON public.product_sales_rules, public.product_openings,

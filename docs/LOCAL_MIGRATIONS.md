@@ -179,6 +179,25 @@ python scripts/local_integration_db.py --confirmation-worker
 
 [制限権限の SQL 試験](../db/tests/012_checkout_attempts.sql)で、施設、予約、種別、照合値だけを追加・参照でき、記録時刻の指定と参照、更新、削除が拒否されることを確認する。Swift 統合試験の通常の使い捨て DB だけに後始末用の削除権限を追加する。直接 SQL を実行できる主体による誤った追加は防げない。状態と返金キー、決済 ID、他の処理が保存した結果の確認は[照合処理](CHECKOUT_ATTEMPTS.md)が担う。
 
+## 返金 ID を期限後入金と確定予約の取消で共有する
+
+[#200](https://github.com/sauna-studio/sauna-api/issues/200) と [ADR-0048](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0048-shared-refund-identity.md) に基づき、`refund_bindings` に外部の返金 ID ごとに一組の施設・予約・決済と入金時刻・期限を保存する。期限以降の入金では同じ ID を持つ試行を、期限内の入金では元の申請に一致する返金開始を必須とする。保留中の ID を割り当てても、返金の成功や在庫解放を示すものではない。
+
+通常アプリに許可するのは、申請 ID を除く指定列への追加だけ。確定予約の返金を登録・閲覧する権限はない。Swift の通常の使い捨て試験では後始末のため施設 ID の読取と削除を追加する。処理の流れは[決済試行](CHECKOUT_ATTEMPTS.md#同じ返金の重複登録を防ぐ)を参照。
+
+### 既存の返金を移す手順
+
+対象 DB と停止時間を明示して承認を得る。書き込みを停止し、実行中の取引を終了させ、両経路の処理が再開しないことを確認する。バックアップと復旧手順、移行履歴と配布 SQL の一致、所有者の権限を事前に確認する。
+
+- 空の DB または両経路に返金 ID がない旧版では、2版を続けて適用できる。`local_migrations.py apply` は旧版に ID がある場合、途中の版、または導入状態が不明な場合、Atlas の実行前に停止する。事前検査は両外部キーの検証状態と列の対応を確認する。並行書き込みを防ぐ機能はない。適用後もスキーマに差異が残る場合はアプリ権限の設定に進まない。すでに適用された移行や既存権限は自動で取り消されない。
+- ID がある場合は、承認した対象だけに Atlas を [20261219150504](../db/migrations/20261219150504_refund_bindings.sql) まで適用する。未適用の版数を確認し、`atlas migrate apply` にその件数を指定する。履歴の最新がこの版で全件適用済み、後続の外部キーが未導入であることを確認する。
+- [転記 SQL](../db/upgrade/transfer_refund_bindings.sql) を表の所有者 `sauna_admin` 自身で実行する。非スーパーユーザーで DB 作成、ロール作成、レプリケーション、RLS 回避の権限を持たないことが必要。既存のローカル起動設定が作成する管理者はこの条件を満たさない。該当環境に既存の返金がある場合は停止し、所有権の扱いを別途検討する。管理者権限のまま実行したり、権限や既存データを自動で変更したりしない。
+- 接続先を信頼できる設定に固定し、認証情報を引数やログへ出さない。専用の新しい接続で、トランザクション外から `psql -X -v ON_ERROR_STOP=1 -c "SET sauna.refund_binding_target='承認したDB名'" -f db/upgrade/transfer_refund_bindings.sql` 相当を実行する。対象名は独立に確認し、接続先から自動補完しない。生の診断や ID は記録しない。
+- 転記は READ COMMITTED で履歴・試行・返金開始・結果・対応表をロックしてから、ID のある全行を検査する。古い形式の ID も変更しない。重複、矛盾、件数または全列の双方向の差異は失敗とする。ロック待ち5秒、文の実行30秒の上限を超えた場合も停止する。失敗時は個別確認とし、履歴の削除や勝者の自動選択を行わない。後続版の適用前であれば、転記を再実行して同一性を確認できる。
+- [20261219150538](../db/migrations/20261219150538_require_refund_bindings.sql) を適用し、両方の外部キーが有効かつ検証済みであること、移行履歴、スキーマ、権限と新しい書き込み経路を確認してから再開する。転記済みの中間状態にも一括適用は使用しない。
+
+[隔離試験](../scripts/refund_upgrade_replay.sh) は使い捨ての別 DB に旧版と合成データを用意する。重複、一部だけの転記、待機中の更新、再実行と両順序の書き込み競合を検査する。競合は所有者による模擬 SQL を使う。実環境での移行、外部送金、確定予約の返金担当者の権限設定は含まない。
+
 ## 認証情報とチャレンジの列権限
 
 [#145](https://github.com/sauna-studio/sauna-api/issues/145) は、[認証用の2表](LOCAL_IDENTITY.md)を一括の更新・削除許可から外す。forward 適用用の設定、Atlas の再生、Swift 統合試験は同じ列を列挙し、表と列の既存権限を `PUBLIC` と `sauna_app` から取り消してから付与する。通常の Swift 試験の使い捨て DB では、この2表について削除だけを追加する。制限権限の VM では追加しない。
@@ -197,7 +216,7 @@ python scripts/local_integration_db.py --confirmation-worker
 .venv/bin/python scripts/local_migrations.py generate --name describe_change
 # trusted baseは既存migrationが入ったcommit。CI導入時はPR base SHAを指定する
 .venv/bin/python scripts/local_migrations.py guard --base HEAD
-# review後、ローカル開発DBだけへforward apply
+# 返金の移行条件を確認し、対象の承認と書き込み停止後にローカル開発DBだけへ適用
 .venv/bin/python scripts/local_migrations.py apply
 .venv/bin/python scripts/local_migrations.py verify
 ```

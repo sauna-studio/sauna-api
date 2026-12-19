@@ -553,12 +553,29 @@ WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservat
   AND a.state IN ('refunding','refund_pending') AND a.reservation_status='pending_payment'
 RETURNING reservation_id;
 
+-- name: LockCheckoutRefundID :one
+SELECT 1::integer AS acquired
+FROM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(sqlc.arg(refund_id)::text,200))
+WHERE current_setting('transaction_isolation')='read committed';
+
 -- name: RecordCheckoutRefund :one
-UPDATE public.checkout_attempts AS a SET state=sqlc.arg(next_state),refund_id=sqlc.arg(refund_id)
-WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
-  AND a.refund_key=sqlc.arg(refund_key) AND a.payment_id=sqlc.arg(payment_id)
-  AND a.state IN ('refunding','refund_pending') AND (a.refund_id IS NULL OR a.refund_id=sqlc.arg(refund_id))
-RETURNING create_key;
+WITH target AS MATERIALIZED (
+    SELECT sqlc.arg(next_state)::text AS next_state,sqlc.narg(refund_id)::text AS external_id,
+           a.facility_id,a.reservation_id,a.payment_id,a.paid_at,a.expires_at
+    FROM public.checkout_attempts AS a
+    WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+      AND a.refund_key=sqlc.arg(refund_key) AND a.payment_id=sqlc.arg(payment_id)
+      AND a.state IN ('refunding','refund_pending') AND a.reservation_status='pending_payment'
+      AND (a.refund_id IS NULL OR a.refund_id=sqlc.narg(refund_id))
+), bind AS (
+    INSERT INTO public.refund_bindings(refund_id,facility_id,reservation_id,payment_id,paid_at,expires_at,late_refund_id)
+    SELECT external_id,facility_id,reservation_id,payment_id,paid_at,expires_at,external_id
+    FROM target WHERE external_id IS NOT NULL
+    ON CONFLICT DO NOTHING
+)
+UPDATE public.checkout_attempts AS a SET state=t.next_state,refund_id=t.external_id
+FROM target AS t WHERE a.facility_id=t.facility_id AND a.reservation_id=t.reservation_id
+RETURNING a.create_key;
 
 -- name: MarkCheckoutExpired :one
 UPDATE public.checkout_attempts AS a SET state='expired'

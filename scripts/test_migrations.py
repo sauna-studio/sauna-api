@@ -206,6 +206,57 @@ class MigrationPolicyTests(unittest.TestCase):
             grant.assert_not_called()
             query.assert_not_called()
 
+    def test_apply_checks_manifest_and_schema_before_accessing_the_database(self):
+        with patch.object(db, 'query') as query, patch.object(migrations, 'guard'), \
+             patch.object(sys, 'argv', ['local_migrations.py', 'apply']), patch.object(migrations, 'configuration') as config:
+            with patch.object(integration.migration_ci, 'validated_inputs', side_effect=RuntimeError('Invalid manifest')), \
+                 self.assertRaisesRegex(RuntimeError, 'manifest'):
+                migrations.main()
+            with patch.object(integration.migration_ci, 'validated_inputs', return_value={'db/schema.sql': b'SELECT 1;'}), \
+                 self.assertRaisesRegex(RuntimeError, 'Schema statement'):
+                migrations.main()
+            query.assert_not_called()
+            config.assert_not_called()
+
+    @patch.object(integration.migration_ci, 'validated_inputs', return_value={'db/schema.sql': b'CREATE TABLE sample(id int);'})
+    def test_apply_refuses_existing_refunds_and_partial_upgrades_before_touching_atlas(self, _inputs):
+        for responses in [['t|f|f|0', 't'], ['t|t|f|0', 'f', 't'],
+                          ['t|t|t|0'], ['t|t|t|1'], [''], ['t|t|f|0', '']]:
+            with self.subTest(state=responses), patch.object(db, 'query', side_effect=responses) as query, \
+                 patch.object(sys, 'argv', ['local_migrations.py', 'apply']), patch.object(migrations, 'guard'), \
+                 patch.object(migrations, 'configuration') as config, patch.object(migrations, 'grant_app') as grant, \
+                 patch.object(migrations, 'atlas'), patch.object(migrations, 'check_drift'):
+                with self.assertRaisesRegex(migrations.RefundUpgradeRequired, 'refund'):
+                    migrations.main()
+                config.assert_not_called()
+                grant.assert_not_called()
+                self.assertEqual(query.call_count, len(responses))
+                self.assertTrue(all(call.args[0].lstrip().startswith('SELECT') for call in query.call_args_list))
+                if len(responses) == 3:
+                    self.assertIn('public.checkout_attempts WHERE refund_id IS NOT NULL', query.call_args_list[1].args[0])
+                    self.assertIn('public.cancellation_refund_results WHERE refund_id IS NOT NULL', query.call_args.args[0])
+
+    @patch.object(integration.migration_ci, 'validated_inputs', return_value={'db/schema.sql': b'CREATE TABLE sample(id int);'})
+    def test_apply_accepts_no_old_refund_ids_or_both_verified_binding_constraints(self, _inputs):
+        for responses in [['f|f|f|0'], ['t|f|f|0', 'f'], ['t|t|f|0', 'f', 'f'], ['t|t|t|2']]:
+            with self.subTest(state=responses), patch.object(db, 'query', side_effect=responses) as query, \
+                 patch.object(sys, 'argv', ['local_migrations.py', 'apply']), patch.object(migrations, 'guard'), \
+                 patch.object(migrations, 'configuration'), patch.object(migrations, 'atlas') as atlas, patch('builtins.print'), \
+                 patch.object(migrations, 'check_drift'), patch.object(migrations, 'grant_app') as grant:
+                migrations.main()
+                self.assertEqual(query.call_count, len(responses))
+                self.assertEqual(atlas.call_args.args[0], ['migrate', 'apply'])
+                grant.assert_called_once_with()
+
+    def test_drift_after_apply_prevents_granting_access_to_refund_bindings(self):
+        with patch.object(sys, 'argv', ['local_migrations.py', 'apply']), patch.object(migrations, 'guard'), \
+             patch.object(migrations, 'guard_refund_upgrade'), patch.object(migrations, 'configuration'), \
+             patch.object(migrations, 'atlas', side_effect=['', '', 'missing reverse foreign key']), \
+             patch.object(migrations, 'grant_app') as grant:
+            with self.assertRaisesRegex(RuntimeError, 'Schema drift'):
+                migrations.main()
+            grant.assert_not_called()
+
     def test_database_and_role_rejected_before_execution(self):
         with patch.object(db, 'command') as command:
             for kwargs in [{'database': 'production'}, {'role': 'root'}, {'database': 'sauna_local;DROP DATABASE other'}]:
@@ -391,6 +442,25 @@ class MigrationPolicyTests(unittest.TestCase):
                                  expected)
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_refund_evidence' in line],
                          ['GRANT DELETE ON public.checkout_refund_evidence TO sauna_app;'])
+
+    def test_refund_bindings_only_allow_recording_late_payments(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        columns = 'refund_id, facility_id, reservation_id, payment_id, paid_at, expires_at, late_refund_id'
+        expected = [
+            'REVOKE ALL ON public.refund_bindings FROM PUBLIC, sauna_app;',
+            f'REVOKE ALL ({columns}, request_id) ON public.refund_bindings FROM PUBLIC, sauna_app;',
+            f'GRANT INSERT ({columns}) ON public.refund_bindings TO sauna_app;',
+        ]
+        self.assertIn('refund_bindings', migrations.CHECKOUT_TABLES)
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                self.assertEqual([line.strip() for line in script.splitlines()
+                                  if 'public.refund_bindings' in line and 'sauna_app' in line], expected)
+        self.assertEqual([line.strip() for line in fixture.splitlines() if 'refund_bindings' in line],
+                         ['GRANT SELECT (facility_id), DELETE ON public.refund_bindings TO sauna_app;'])
 
     def test_refund_history_is_write_only_outside_disposable_fixtures(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:

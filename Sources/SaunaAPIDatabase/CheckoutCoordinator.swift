@@ -251,6 +251,9 @@ struct CheckoutCoordinator: Sendable {
             case .failed: "refund_failed"
             }
             guard state != latest.row.state else { return }
+            if let id = result.refundID {
+                try await store.apply(InventoryQueries.lockCheckoutRefundID(refundID: id))
+            }
             try await store.appendRefundHistory(state, for: latest)
             try await store.apply(InventoryQueries.recordCheckoutRefund(nextState: state,
                 refundID: result.refundID, facilityID: target.facilityID, reservationID: target.reservationID,

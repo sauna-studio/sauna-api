@@ -131,6 +131,7 @@ DECLARE
     x public.reservation_cancellations;
     started public.cancellation_refund_starts;
     second_start public.cancellation_refund_starts;
+    binding public.refund_bindings;
     success public.cancellation_refund_results;
     waived public.cancellation_refund_results;
     released public.cancellation_inventory_releases;
@@ -193,13 +194,23 @@ BEGIN
     success := ROW(a.facility_id,a.reservation_id,a.request_id,1000,a.accepted_at,'succeeded',
                    started.refund_key,started.started_at,'re_cancel_a',a.accepted_at+interval '1 second');
     released := ROW(a.facility_id,a.reservation_id,a.request_id,a.hold_id,success.resolved_at,success.resolved_at);
-    PERFORM pg_temp.reject(success,'{}','23503','refund_result_start_fk');
+    PERFORM pg_temp.reject(success,'{}','23503');
     PERFORM pg_temp.reject(released,'{}','23503','release_refund_result_fk');
     PERFORM pg_temp.reject(started,jsonb_build_object('request_id',b.request_id),'23503','refund_start_cancellation_fk');
     PERFORM pg_temp.reject(started,'{"refund_minor":999}','23503','refund_start_cancellation_fk');
     PERFORM pg_temp.reject(started,jsonb_build_object('started_at',a.accepted_at-interval '1 microsecond'),
                            '23514','cancellation_refund_start_valid');
     INSERT INTO public.cancellation_refund_starts SELECT started.*;
+    PERFORM pg_temp.reject(success,'{}','23503','cancellation_refund_binding_fk');
+    SELECT success.refund_id,t.facility_id,t.reservation_id,t.payment_id,t.paid_at,t.expires_at,NULL,started.request_id
+    INTO STRICT binding
+    FROM public.checkout_attempts t WHERE t.facility_id=a.facility_id AND t.reservation_id=a.reservation_id;
+    PERFORM pg_temp.reject(binding,'{"request_id":null}','23514','refund_bindings_path_valid');
+    PERFORM pg_temp.reject(binding,'{"late_refund_id":"re_cancel_a"}','23514','refund_bindings_path_valid');
+    PERFORM pg_temp.reject(binding,'{"refund_id":"pi_cancel_a"}','23514','refund_bindings_path_valid');
+    PERFORM pg_temp.reject(binding,jsonb_build_object('request_id',b.request_id),'23503','refund_bindings_request_fk');
+    PERFORM pg_temp.reject(binding,jsonb_build_object('payment_id',b.payment_id),'23503','refund_bindings_payment_fk');
+    INSERT INTO public.refund_bindings SELECT binding.*;
     PERFORM pg_temp.reject(started,jsonb_build_object('refund_key',gen_random_uuid()),'23505');
     second_start := ROW(b.facility_id,b.reservation_id,b.request_id,1000,b.accepted_at,gen_random_uuid(),
                         b.accepted_at+interval '500 milliseconds');

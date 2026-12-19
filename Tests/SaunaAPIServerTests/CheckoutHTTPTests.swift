@@ -235,6 +235,25 @@ extension CartFixture {
         try await client.execute(uri: checkoutPath, method: .post, headers: headers, body: .init(string: booking.request))
     }
 
+    func installPendingRefund(_ id: String, for booking: ReservationResponse) async throws {
+        try await execute("""
+            WITH bound AS (
+                INSERT INTO public.refund_bindings
+                    (refund_id,facility_id,reservation_id,payment_id,paid_at,expires_at,late_refund_id)
+                SELECT \(id),facility_id,reservation_id,payment_id,paid_at,expires_at,\(id)
+                FROM public.checkout_attempts
+                WHERE facility_id=\(facility) AND reservation_id=\(booking.reservationID) AND state='refunding'
+            )
+            UPDATE public.checkout_attempts SET state='refund_pending',refund_id=\(id)
+            WHERE facility_id=\(facility) AND reservation_id=\(booking.reservationID) AND state='refunding'
+            """)
+        let recorded = try await base.pool.query("""
+            SELECT 1 FROM public.checkout_attempts WHERE facility_id=\(facility)
+              AND reservation_id=\(booking.reservationID) AND state='refund_pending' AND refund_id=\(id)
+            """).collect()
+        #expect(recorded.count == 1)
+    }
+
     func checkCheckout(_ booking: ReservationResponse, state: String?, released: Bool = false) async throws {
         let rows = try await base.pool.query("""
             SELECT state FROM public.checkout_attempts
@@ -1111,10 +1130,10 @@ struct CheckoutHTTPTests {
                 try await f.checkCheckout(booking, state: "refunding")
             }
             try await f.execute("""
-                UPDATE public.checkout_attempts SET payment_id=\(gateway.paymentID),
-                    state='refund_pending', refund_id='invalid'
+                UPDATE public.checkout_attempts SET payment_id=\(gateway.paymentID)
                 WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)
                 """)
+            try await f.installPendingRefund("invalid", for: booking)
             await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
             #expect(await gateway.refundLookups == 0)
             #expect(await gateway.refundSearchKeys.count == 1)
