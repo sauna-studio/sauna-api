@@ -121,6 +121,15 @@ SQL
 query sauna_admin -c 'GRANT USAGE ON SCHEMA checkout_confirmation TO sauna_checkout_east, sauna_checkout_west, sauna_checkout_unused'
 
 signature='checkout_confirmation.candidates(uuid,uuid,text,integer)'
+allocation_grant=''
+allocation_owners='ARRAY[p.proowner]'
+if [[ $database == sauna_atlas_replay ]]; then
+    # The independent cancellation owner can reuse the invoker-only allocation
+    # predicate. Do not install any cancellation roles in the Swift worker VM.
+    query postgres -c 'CREATE ROLE sauna_cancellation_owner NOLOGIN NOINHERIT'
+    allocation_grant='GRANT EXECUTE ON FUNCTION checkout_confirmation.allocations_match(uuid,uuid,uuid,uuid,bigint) TO sauna_cancellation_owner;'
+    allocation_owners="ARRAY(SELECT oid FROM pg_roles WHERE rolname IN ('sauna_confirmation_owner','sauna_cancellation_owner') ORDER BY oid)"
+fi
 arguments='uuid,uuid,uuid,uuid,uuid,text,text,text,text,text,bigint,bigint,bigint,bigint'
 apply_signature="checkout_confirmation.apply($arguments,text)"
 outcome_signature="checkout_confirmation.outcome($arguments)"
@@ -131,6 +140,7 @@ install_functions() {
         $(cat "$run_dir/db/confirmation/002_allocations.sql")
         $(cat "$run_dir/db/confirmation/002_outcome.sql")
         $(cat "$run_dir/db/confirmation/002_apply.sql")
+        $allocation_grant
         GRANT EXECUTE ON FUNCTION $signature, $apply_signature, $outcome_signature
             TO sauna_checkout_east, sauna_checkout_west, sauna_checkout_unused;
         COMMIT;"
@@ -160,7 +170,7 @@ verify_functions() {
                     AND a.grantees=ARRAY[p.proowner]
                 WHEN p.oid='checkout_confirmation.allocations_match(uuid,uuid,uuid,uuid,bigint)'::regprocedure THEN
                     NOT p.prosecdef AND p.provolatile='s' AND NOT p.proretset AND p.prorettype='boolean'::regtype
-                    AND a.grantees=ARRAY[p.proowner]
+                    AND a.grantees=$allocation_owners
                 WHEN p.oid IN ('$apply_signature'::regprocedure,'$outcome_signature'::regprocedure) THEN
                     p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
                     AND p.proargnames=ARRAY['requested','booking','expected_hold','expected_quote','expected_key',
@@ -556,6 +566,7 @@ race() {
         [[ $SECONDS -lt $deadline ]] && kill -0 "$first_process" "$second_process" 2>/dev/null || exit 1
         sleep 0.05
     done
+    if [[ ${8:-} == cancellation_expiry ]]; then wait_for_cancellation_expiry; fi
     if [[ ${7:-commit} == rollback ]]; then
         printf '%s\n' 'ROLLBACK;' '\q' >&"$pipe"
     else
@@ -566,6 +577,9 @@ race() {
     if [[ $6 == revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Confirmation scope unavailable' "$second_file"
+    elif [[ $6 == cancellation_revoked ]]; then
+        if wait "$second_process"; then exit 1; fi
+        grep -Fq 'ERROR:  42501: Cancellation scope unavailable' "$second_file"
     else
         wait "$second_process"
         [[ $(sed "/^backend-$second_backend\$/d" "$second_file") == "$6" ]]
@@ -677,3 +691,6 @@ race sauna_admin "$release_record" 1 sauna_admin "$release_record" 0
 assert_result sauna_admin "SELECT count(*) FROM public.cancellation_inventory_releases
     WHERE request_id='$request_a'" 1
 printf 'Cancellation history verified: restricted roles, fees, timestamps, refund references and concurrent writes\n'
+
+# shellcheck source=scripts/cancellation_replay.sh
+source "$run_dir/scripts/cancellation_replay.sh"

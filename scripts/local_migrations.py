@@ -32,7 +32,7 @@ HOLD_TABLES = ('inventory_holds', 'inventory_hold_claims', 'inventory_hold_expir
 QUOTE_TABLES = ('cart_quotes', 'cart_quote_items')
 RESERVATION_LINKS = ('reservation_holds', 'reservation_item_positions')
 CANCELLATION_HISTORY = ('reservation_cancellations', 'cancellation_refund_starts',
-                        'cancellation_refund_results', 'cancellation_inventory_releases')
+                        'cancellation_refund_results', 'cancellation_inventory_releases', 'cancellation_request_roles')
 CANCELLATION_TABLES = ('facility_cancellation_policies', 'reservation_cancellation_terms')
 CHECKOUT_TABLES = ('checkout_attempts', 'checkout_completion_observations', 'checkout_event_receipts',
                    'checkout_refund_evidence', 'checkout_refund_history', 'checkout_confirmation_history',
@@ -196,6 +196,8 @@ REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) ON 
 GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;
 REVOKE ALL ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_request_roles FROM PUBLIC, sauna_app;
+REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.cancellation_request_roles FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, kind, event_id, session_id, payment_id, paid, currency, total_minor, created_at, expires_at, paid_at, reservation_status, recorded_at) ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.reservation_cancellations FROM PUBLIC, sauna_app;

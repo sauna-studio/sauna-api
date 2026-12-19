@@ -1,0 +1,4 @@
+-- Create "cancellation_request_roles" table
+CREATE TABLE "cancellation_request_roles" ("role_oid" bigint NOT NULL, "role_name" text NOT NULL, "facility_id" uuid NOT NULL, "enabled" boolean NOT NULL DEFAULT false, PRIMARY KEY ("role_oid"), CONSTRAINT "cancellation_request_roles_role_name_key" UNIQUE ("role_name"), CONSTRAINT "cancellation_request_roles_facility_id_fkey" FOREIGN KEY ("facility_id") REFERENCES "facilities" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION, CONSTRAINT "cancellation_role_name_valid" CHECK ((octet_length(role_name) >= 1) AND (octet_length(role_name) <= 63)), CONSTRAINT "cancellation_role_oid_valid" CHECK ((role_oid >= 1) AND (role_oid <= '4294967295'::bigint)));
+-- Create index "cancellation_roles_facility_idx" to table: "cancellation_request_roles"
+CREATE INDEX "cancellation_roles_facility_idx" ON "cancellation_request_roles" ("facility_id");

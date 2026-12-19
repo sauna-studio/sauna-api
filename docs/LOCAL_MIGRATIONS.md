@@ -131,6 +131,14 @@ python scripts/local_integration_db.py --confirmation-worker
 
 この移行だけでは実際の取消を受け付けない。最も早い明細の選択、当時の有効版、本人の認可、停止履歴、期限後入金の返金との重複、外部返金の成功は受理・実行時に別途検査する。在庫の実際の解放と完了記録は同じ取引で行う必要がある。
 
+## 顧客による取消の受理
+
+[#190](https://github.com/sauna-studio/sauna-api/issues/190) で追加した `cancellation_request_roles` は施設ごとの接続と有効状態を管理する。移行直後は空で、追加時の既定は無効。ロール名と OID の両方を照合する。ロールを作り直す場合は旧対応を無効にし、既存の接続を終了して、管理者が新たな対応を検証する。対応の自動引き継ぎはない。
+
+使い捨ての socket 専用クラスタでは [権限と競合の検証](../scripts/cancellation_replay.sh) が `customer_cancellation` を作成する。入金確定・通常アプリ・取消の接続を分ける。権限を継承せず所属のない専用ログインは、対応する一施設で [受理](../db/cancellation/002_accept.sql) と [結果照会](../db/cancellation/001_access.sql) だけを呼び出せる。分離レベルは READ COMMITTED を要求する。スキーマ内の関数は検索先を固定し、非ログイン所有者に [列権限](../db/cancellation/001_grants.sql) と割当照合の実行権限を与える。行ロックに必要な UPDATE も列を指定する。設置用の所属と CREATE 権限は設置後に取り消す。
+
+設置後に列単位の余分な付与、関数の定義・公開範囲、他の接続からの直接アクセスを検査する。別接続の競合は `pg_blocking_pids` で待機を確認してから確定またはロールバックする。対象外の照会による認証行の保持は別接続からの `FOR UPDATE NOWAIT` で検出する。通常の Swift 統合 DB と入金確定ワーカーにはこの設置用スクリプトや合成データを渡さない。
+
 ## 画面 ID の照合前に受け取った完了情報
 
 [#141](https://github.com/sauna-studio/sauna-api/issues/141) の `checkout_completion_observations` は、決済試行と同じ施設・予約の組に限って1行を保持する。DB が最初の記録時刻を付ける。[一覧からの復旧](CHECKOUT_ATTEMPTS.md)で画面 ID の照合を終える前に通信が切れても、後の未払い応答で解放しないために参照する。既存の試行の制約・権限は変更しない。
