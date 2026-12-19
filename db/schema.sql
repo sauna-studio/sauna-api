@@ -1001,3 +1001,79 @@ ALTER TABLE public.checkout_attempts ADD CONSTRAINT checkout_refund_binding_fk
 ALTER TABLE public.cancellation_refund_results ADD CONSTRAINT cancellation_refund_binding_fk
     FOREIGN KEY (facility_id, reservation_id, refund_id)
     REFERENCES public.refund_bindings (facility_id, reservation_id, refund_id);
+
+CREATE TABLE public.cancellation_refund_roles (
+    role_oid bigint PRIMARY KEY,
+    role_name text NOT NULL UNIQUE,
+    facility_id uuid NOT NULL REFERENCES public.facilities (id),
+    enabled boolean NOT NULL DEFAULT false,
+    CONSTRAINT refund_role_oid_valid CHECK (role_oid BETWEEN 1 AND 4294967295),
+    CONSTRAINT refund_role_name_valid CHECK (octet_length(role_name) BETWEEN 1 AND 63)
+);
+CREATE INDEX cancellation_refund_facility_idx ON public.cancellation_refund_roles (facility_id);
+
+-- A legacy start alone cannot attest which Checkout order was verified.
+CREATE UNIQUE INDEX refund_checkout_key_idx ON public.checkout_attempts (facility_id, reservation_id, create_key);
+CREATE TABLE public.cancellation_refund_targets (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    refund_key uuid NOT NULL,
+    started_at timestamptz NOT NULL,
+    create_key uuid NOT NULL,
+    session_id text NOT NULL,
+    payment_id text NOT NULL,
+    currency text NOT NULL,
+    refund_minor bigint NOT NULL,
+    checkout_created_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    paid_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id),
+    UNIQUE (facility_id, reservation_id, request_id, refund_key, started_at),
+    CONSTRAINT refund_target_start_fk FOREIGN KEY
+        (facility_id, reservation_id, request_id, refund_minor, refund_key, started_at)
+        REFERENCES public.cancellation_refund_starts
+        (facility_id, reservation_id, request_id, refund_minor, refund_key, started_at),
+    CONSTRAINT refund_target_checkout_fk FOREIGN KEY (facility_id, reservation_id, create_key)
+        REFERENCES public.checkout_attempts (facility_id, reservation_id, create_key),
+    CONSTRAINT refund_target_payment_fk FOREIGN KEY
+        (facility_id, reservation_id, session_id, payment_id, currency, refund_minor, checkout_created_at, expires_at, paid_at)
+        REFERENCES public.checkout_attempts
+        (facility_id, reservation_id, session_id, payment_id, currency, total_minor, created_at, expires_at, paid_at),
+    CONSTRAINT refund_target_valid CHECK (create_key <> refund_key AND paid_at < expires_at AND paid_at <= started_at)
+);
+
+-- The shared charge row can be written by the ordinary app. Only the
+-- protected dispatch record distinguishes an authorized cancellation.
+CREATE UNIQUE INDEX refund_charge_link_idx ON public.checkout_refund_evidence (facility_id, reservation_id, charge_digest);
+CREATE TABLE public.cancellation_refund_dispatches (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    refund_key uuid NOT NULL,
+    started_at timestamptz NOT NULL,
+    charge_digest bytea NOT NULL,
+    authorized_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id),
+    CONSTRAINT dispatch_target_fk FOREIGN KEY (facility_id, reservation_id, request_id, refund_key, started_at)
+        REFERENCES public.cancellation_refund_targets (facility_id, reservation_id, request_id, refund_key, started_at),
+    CONSTRAINT dispatch_charge_fk FOREIGN KEY (facility_id, reservation_id, charge_digest)
+        REFERENCES public.checkout_refund_evidence (facility_id, reservation_id, charge_digest),
+    CONSTRAINT dispatch_time_valid CHECK (isfinite(authorized_at) AND authorized_at >= started_at)
+);
+
+CREATE TABLE public.cancellation_refund_stops (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    refund_key uuid NOT NULL,
+    started_at timestamptz NOT NULL,
+    reason text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, reservation_id, reason),
+    CONSTRAINT refund_stop_target_fk FOREIGN KEY (facility_id, reservation_id, request_id, refund_key, started_at)
+        REFERENCES public.cancellation_refund_targets (facility_id, reservation_id, request_id, refund_key, started_at),
+    CONSTRAINT refund_stop_valid CHECK (
+        reason IN ('other_refund', 'dispute', 'conflict', 'failed') AND isfinite(recorded_at)
+    )
+);

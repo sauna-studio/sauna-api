@@ -80,7 +80,7 @@ BEGIN
     SELECT r.accepted_at,r.hold_id INTO accepted,held
     FROM public.reservation_cancellations AS r
     JOIN customer_cancellation.booking_basis(
-        cancellation_release.require_facility(requested),booking,customer
+        cancellation_release.require_facility(requested),booking,customer,false
     ) AS b ON b.hold_id=r.hold_id AND b.payment_id=r.payment_id AND b.currency=r.currency
       AND b.total_minor=r.total_minor AND b.booked=r.reservation_created_at AND b.attempted=r.checkout_created_at
       AND b.expires_at=r.hold_expires_at AND b.confirmed=r.confirmed_at AND b.policy_effective_at=r.policy_effective_at

@@ -7,6 +7,7 @@ DECLARE
     statement text;
 BEGIN
     FOREACH target IN ARRAY ARRAY['public.cancellation_request_roles'::regclass,
+                                   'public.cancellation_refund_roles'::regclass,
                                    'public.cancellation_release_roles'::regclass] LOOP
         IF session_user <> 'sauna_app' OR current_user <> session_user
            OR has_table_privilege(target,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
