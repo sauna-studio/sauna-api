@@ -145,8 +145,8 @@ struct CheckoutTransaction: Sendable {
 }
 
 extension CheckoutTransaction {
-    func preservePayment(_ paymentID: String, sessionID: String, attempt: CheckoutAttempt) async throws {
-        let known = CheckoutAttempt.validID(paymentID, prefix: "pi_") ? paymentID : nil
+    func preservePayment(_ paymentID: String?, sessionID: String, attempt: CheckoutAttempt) async throws {
+        let known = paymentID.flatMap { CheckoutAttempt.validID($0, prefix: "pi_") ? $0 : nil }
         try await apply(InventoryQueries.preserveUnresolvedPayment(paymentID: known,
             facilityID: facilityID, reservationID: reservationID,
             createKey: attempt.order.createKey, sessionID: sessionID))

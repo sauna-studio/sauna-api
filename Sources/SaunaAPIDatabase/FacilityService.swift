@@ -120,7 +120,7 @@ extension FacilityService {
         let remote: CheckoutSnapshot
         do {
             if let sessionID = attempt.row.sessionID {
-                remote = try await gateway.retrieve(sessionID: sessionID)
+                remote = try await gateway.retrieve(sessionID: sessionID, for: attempt.order)
             } else {
                 remote = try await gateway.create(attempt.order)
             }
@@ -131,9 +131,9 @@ extension FacilityService {
         try attempt.verify(remote)
         // Losing the user session must prevent disclosure but must not lose
         // the provider ID needed to expire a still-payable checkout.
-        try await CheckoutCoordinator(client: client, gateway: gateway).remember(remote)
+        try await CheckoutCoordinator(client: client, gateway: gateway).remember(remote, for: attempt)
         guard case .open(let url) = remote.state else { throw InventoryError.conflict }
-        guard url.utf8.count <= 4096, url.hasPrefix("https://checkout.stripe.com/"),
+        guard let url, url.utf8.count <= 4096, url.hasPrefix("https://checkout.stripe.com/"),
               !url.contains(where: { $0.isWhitespace || $0.isNewline }),
               let parsed = URLComponents(string: url), parsed.scheme == "https",
               parsed.host == "checkout.stripe.com", parsed.user == nil, parsed.password == nil,

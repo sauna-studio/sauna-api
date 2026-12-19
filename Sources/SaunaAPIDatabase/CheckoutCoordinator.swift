@@ -8,16 +8,20 @@ struct CheckoutCoordinator: Sendable {
     let client: PostgresClient
     let gateway: any CheckoutGateway
 
-    func remember(_ response: CheckoutSnapshot) async throws {
-        let target = Target(client: client, facilityID: response.order.facilityID,
-                            reservationID: response.order.reservationID, clock: nil)
+    func remember(_ response: CheckoutSnapshot, for original: CheckoutAttempt) async throws {
+        let target = Target(client: client, facilityID: original.order.facilityID,
+                            reservationID: original.order.reservationID, clock: nil)
         try await target.transaction { store in
             guard let latest = try await store.current(), latest.row.state == "creating" || latest.row.state == "open"
             else { throw InventoryError.conflict }
-            try latest.verify(response)
+            try latest.verifySession(response, for: original)
             try await store.recordSession(response, for: latest)
-            if case .paid(let paymentID, _) = response.state {
+            switch response.state {
+            case .paid(let paymentID, _):
                 try await store.preservePayment(paymentID, sessionID: response.sessionID, attempt: latest)
+            case .paymentUnresolved:
+                try await store.preservePayment(nil, sessionID: response.sessionID, attempt: latest)
+            case .open, .expiredUnpaid, .unknown: break
             }
         }
     }
@@ -47,7 +51,7 @@ struct CheckoutCoordinator: Sendable {
         try Task.checkCancellation()
         if let id = attempt.row.sessionID {
             guard CheckoutAttempt.validID(id, prefix: "cs_test_") else { throw InventoryError.unavailable }
-            snapshot = try await gateway.retrieve(sessionID: id)
+            snapshot = try await gateway.retrieve(sessionID: id, for: attempt.order)
         } else {
             // Recovery must not create another payable session after expiry.
             let recovered = try await gateway.recover(attempt.order)
@@ -60,15 +64,28 @@ struct CheckoutCoordinator: Sendable {
         if case .open = snapshot.state, now >= attempt.order.expiresAt, attempt.row.state != "payment_unresolved" {
             guard try await prepareExpiry(snapshot, for: attempt, target: target) else { return }
             try Task.checkCancellation()
+            let reply: CheckoutSnapshot?
             do {
-                try await gateway.expire(sessionID: snapshot.sessionID)
+                reply = try await gateway.expire(sessionID: snapshot.sessionID, for: attempt.order)
             } catch {
                 // Expire can fail because a payment won the race. Only the
                 // subsequent provider read can establish the outcome.
                 if error is CancellationError { throw error }
+                reply = nil
+            }
+            if let reply {
+                guard reply.sessionID == snapshot.sessionID else { throw InventoryError.unavailable }
+                try attempt.verify(reply)
+                switch reply.state {
+                case .paid, .paymentUnresolved:
+                    // A failed or stale follow-up read must not erase payment
+                    // evidence. A failure to persist it is not a network error.
+                    try await remember(reply, for: attempt)
+                case .expiredUnpaid, .open, .unknown: break
+                }
             }
             try Task.checkCancellation()
-            let final = try await gateway.retrieve(sessionID: snapshot.sessionID)
+            let final = try await gateway.retrieve(sessionID: snapshot.sessionID, for: attempt.order)
             try Task.checkCancellation()
             guard final.sessionID == snapshot.sessionID else { throw InventoryError.unavailable }
             try attempt.verify(final)
@@ -82,6 +99,9 @@ struct CheckoutCoordinator: Sendable {
             try await store.recordSession(verified, for: latest)
             switch verified.state {
             case .open, .unknown:
+                return nil
+            case .paymentUnresolved:
+                try await store.preservePayment(nil, sessionID: verified.sessionID, attempt: latest)
                 return nil
             case .expiredUnpaid:
                 guard latest.row.state != "payment_unresolved", now >= latest.order.expiresAt else { return nil }
