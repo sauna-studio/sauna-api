@@ -4,6 +4,8 @@ import SaunaAPIIdentity
 /// A snapshot issued for the single test account. A delivery timestamp or
 /// event creation time cannot establish when a payment actually succeeded.
 struct CheckoutEvent: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    // A change to the outgoing request version does not upgrade stored events.
+    private static let acceptedVersion = "2026-12-16.endive"
     let eventID: String
     let eventType: String
     let sessionID: String
@@ -24,8 +26,23 @@ struct CheckoutEvent: Sendable, CustomStringConvertible, CustomDebugStringConver
             // Decoding errors can include untrusted keys and parts of the body.
             throw SignedStripeDelivery.Failure.rejected
         }
+        try self.init(envelope)
+    }
+
+    static func retrieve(_ id: String, reference: String, using transport: any StripeTransport) async throws -> Self {
+        guard CheckoutAttempt.validID(id, prefix: "evt_") else { throw InventoryError.unavailable }
+        let envelope = try await transport.decode(StripeRequest(get: "/v1/events/" + id), as: Envelope.self,
+            unsignedIntegersAt: [["data", "object", "amount_total"]])
+        guard envelope.id.utf8.elementsEqual(id.utf8),
+              envelope.data.object.client_reference_id?.utf8.elementsEqual(reference.utf8) == true else {
+            throw InventoryError.unavailable
+        }
+        return try Self(envelope)
+    }
+
+    private init(_ envelope: Envelope) throws {
         let session = envelope.data.object
-        guard envelope.object == "event", envelope.api_version == "2026-12-16.endive",
+        guard envelope.object == "event", envelope.api_version == Self.acceptedVersion,
               envelope.account == nil, envelope.context == nil, !envelope.livemode, !session.livemode,
               session.object == "checkout.session", session.mode == "payment",
               CheckoutAttempt.validID(envelope.id, prefix: "evt_"),
@@ -70,7 +87,7 @@ struct CheckoutEvent: Sendable, CustomStringConvertible, CustomDebugStringConver
         struct Session: Decodable {
             let object, id, mode, status, payment_status, currency: String
             let livemode: Bool
-            let payment_intent: String?
+            let payment_intent, client_reference_id: String?
             let amount_total: Int64
         }
     }

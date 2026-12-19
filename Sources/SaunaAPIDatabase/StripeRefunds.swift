@@ -27,7 +27,7 @@ struct StripeRefunds: Sendable, CustomStringConvertible {
         let response = try await transport.validatedResponse(StripeRequest(get: path), unsignedIntegersAt: [])
         // Even a manual or partial refund without our metadata rules out
         // another submission. Persist that before interpreting its outcome.
-        let index = try response.decode(StripeRefundIndex.self)
+        let index = try response.decode(StripePaymentIndex.self)
         switch index.status(paymentID: target.paymentID) {
         case .observed: try await onRefund()
         case .unknown: throw InventoryError.unavailable

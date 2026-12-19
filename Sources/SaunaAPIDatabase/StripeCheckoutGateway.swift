@@ -51,7 +51,7 @@ struct StripeCheckoutGateway: CheckoutGateway {
         return Self.sessions + "/" + id
     }
 
-    private func reference(for order: CheckoutOrder) throws -> String {
+    func reference(for order: CheckoutOrder) throws -> String {
         guard (1...99_999_999_999_999).contains(order.totalMinor),
               order.currency.utf8.count == 3, order.currency.utf8.allSatisfy({ (65...90).contains($0) }),
               let expiry = Int64(exactly: order.expiresAt.timeIntervalSince1970), expiry > 0 else {
@@ -66,8 +66,18 @@ struct StripeCheckoutGateway: CheckoutGateway {
             .replacing("+", with: "-").replacing("/", with: "_").replacing("=", with: "")
     }
 
+    func verifyPayment(sessionID: String, paymentID: String, order: CheckoutOrder,
+                       createdBetween: ClosedRange<Int64>) async throws {
+        let snapshot = try await send(StripeRequest(get: sessionPath(sessionID)), order: order,
+            reference: reference(for: order), expectedID: sessionID, createdBetween: createdBetween)
+        guard case .paid(let id, _) = snapshot.state, id.utf8.elementsEqual(paymentID.utf8) else {
+            throw InventoryError.unavailable
+        }
+    }
+
     private func send(_ request: StripeRequest, order: CheckoutOrder, reference: String,
-                      expectedID: String?, listed: ListedSession? = nil) async throws -> CheckoutSnapshot {
+                      expectedID: String?, listed: ListedSession? = nil,
+                      createdBetween: ClosedRange<Int64>? = nil) async throws -> CheckoutSnapshot {
         let session = try await transport.decode(request, as: Session.self,
             unsignedIntegersAt: [["amount_total"], ["created"], ["expires_at"]])
         guard session.object == "checkout.session", !session.livemode, session.mode == "payment",
@@ -79,7 +89,8 @@ struct StripeCheckoutGateway: CheckoutGateway {
               CheckoutAttempt.validID(session.id, prefix: "cs_test_"),
               expectedID == nil || session.id == expectedID,
               session.amount_total == order.totalMinor, session.currency.utf8.elementsEqual(order.currency.lowercased().utf8),
-              session.created > 0, session.expires_at >= session.created else {
+              session.created > 0, session.expires_at >= session.created,
+              createdBetween?.contains(session.created) != false else {
             throw InventoryError.unavailable
         }
         var state = try session.state()

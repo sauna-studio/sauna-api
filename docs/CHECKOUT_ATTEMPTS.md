@@ -83,6 +83,17 @@ DB の制約は外部応答の真偽や複数の履歴の順序を判定しな�
 
 この段階では合成した照合結果を隔離 DB に渡して検査する。ワーカーからの呼出し、実際の外部照合、支払済み予約の表示と本番設定は後続で扱う。
 
+## 保存した通知と現在の入金を独立に照合する
+
+[#164](https://github.com/sauna-studio/sauna-api/issues/164) の[照合処理](../Sources/SaunaAPIDatabase/CheckoutConfirmation.swift)は、テスト用の模擬応答と独立した成立時刻の供給元を使う。HTTP の通知受領は従来どおり署名済みの本文を要求し、ここで取得した内容では受領を作成できない。
+
+1. [イベントを再取得](https://docs.stripe.com/api/events/retrieve)し、受理対象の版、単一アカウントのテスト用イベント、成功状態、通知 ID と種別、決済画面、決済 ID、注文参照、金額と通貨を照合する。受理するイベントの版は送信用の版と別に管理する。個別取得できる期間は直近30日で、取得できないときは受領の行だけで確定しない。
+2. [決済画面](https://docs.stripe.com/api/checkout/sessions/retrieve)、[PaymentIntent](https://docs.stripe.com/api/payment_intents/retrieve) と展開した最新の[請求](https://docs.stripe.com/api/charges/object)を確認する。画面作成は試行開始秒以後で入金成立秒までに限る。決済 ID を指定した[返金](https://docs.stripe.com/api/refunds/list)と[紛争](https://docs.stripe.com/api/disputes/list)の各一覧が完全かつ空で、全額の入金と売上が確認できる場合だけ確定の判定へ進む。
+3. 最新の請求や各一覧で同じ決済の返金・紛争が判明したら、次の通信の前に対象と停止理由を組にして保存先に渡す。決済と請求の識別、テスト環境の確認を先に行い、個々の停止理由を独立して検証する。返金額を根拠に使うには正の整数字句が必要。他の金額欄が不正な場合も確認済みの停止理由は保持し、予約確定と新しい返金の送信を拒む。中断は呼出元に伝える。
+4. 成立時刻の供給元には決済画面・決済・請求の ID だけを渡す。返された ID と Unix 時刻の整数マイクロ秒を照合する。試行開始時刻の秒未満を切り捨てた値以上、確認時刻以下、期限未満を要求する。イベントの作成・署名・受領時刻やブラウザ画面の情報は成立時刻に使わない。
+
+[試験](../Tests/SaunaAPIServerTests/CheckoutConfirmationTests.swift)ではサーバーへの書込みを送らず、成立時刻の取得も合成データに限定する。実際の成立時刻取得、専用接続での保存、定期実行は未接続。既存の Stripe アダプタが返す成立時刻は引き続き未確定。
+
 ## Stripe の作成・取得・失効の模擬通信
 
 [#139](https://github.com/sauna-studio/sauna-api/issues/139) では `StripeCheckoutGateway` にテスト用の `StripeTransport` だけを注入する。対象は [API 版](https://docs.stripe.com/api/versioning) `2026-12-16.endive` の [公開スキーマ](https://github.com/stripe/openapi/blob/6354f2762cfe3f9ed2546af8c476de6b35fb8234/openapi/spec3.sdk.json) のうち、サーバーが送るフォームと検証に必要な応答項目である。Webhook のイベントの受理版は別に管理する。

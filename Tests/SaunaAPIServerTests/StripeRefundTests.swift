@@ -257,6 +257,8 @@ struct StripeRefundTests {
             .body(.intentWithPendingRefund, replacing: #""payment_intent":"pi_Ksample","metadata""#,
                   with: #""payment_intent":"pi_other","metadata""#),
             .body(.intentWithPendingRefund, replacing: #""livemode":false"#, with: #""livemode":true"#),
+            .body(.intent, replacing: #""amount_refunded":0"#, with: #""amount_refunded":1.0"#),
+            .body(.intentWithPendingRefund, replacing: #""amount_refunded":0"#, with: #""amount_refunded":0,"amount_refunded":1"#),
             .body(.intentWithPendingRefund, replacing: #""refunds":"#, with: #""refunds":null,"refunds":"#),
         ]
         for reply in invalid {
@@ -277,6 +279,9 @@ struct StripeRefundTests {
             .body(.intentWithPendingRefund, replacing: #""data":["#, with: #""data":[null,{"id":1},"#),
             .body(.intentWithPendingRefund, replacing: #""metadata""#, with: #""unrelated""#),
             .body(.intentWithPendingRefund, replacing: #""captured":true"#, with: #""captured":false"#),
+            .body(.intentWithPendingRefund, replacing: #""amount_capturable":0"#, with: #""amount_capturable":0.0"#),
+            .body(.intentWithPendingRefund, replacing: #""amount_refunded":0"#, with: #""amount_refunded":null"#),
+            .body(.intentWithPendingRefund, replacing: #""captured":true"#, with: #""captured":"unknown""#),
         ] {
             let fixture = StripeRefundFixture([.body(.empty), .body(.session), reply])
             await #expect(throws: InventoryError.conflict) {
