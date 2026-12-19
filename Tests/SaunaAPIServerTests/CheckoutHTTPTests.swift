@@ -225,7 +225,8 @@ private extension CartFixture {
 }
 
 private func checkLink(_ response: TestResponse, _ booking: ReservationResponse, _ gateway: CheckoutStub) throws {
-    try #require(response.status == .ok)
+    let status = response.status.code
+    try #require(status == HTTPResponse.Status.ok.code, "Checkout HTTP status \(status)")
     #expect(response.headers[.cacheControl] == "no-store")
     let noCookie = response.headers[.setCookie] == nil
     #expect(noCookie)

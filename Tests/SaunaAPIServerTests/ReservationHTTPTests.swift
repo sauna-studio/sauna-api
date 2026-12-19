@@ -13,7 +13,8 @@ struct ReservationResponse: Decodable, Equatable {
 }
 
 func decodeReservation(_ response: TestResponse) throws -> ReservationResponse {
-    try #require(response.status == .ok)
+    let status = response.status.code
+    try #require(status == HTTPResponse.Status.ok.code, "Reservation HTTP status \(status)")
     #expect(response.headers[.cacheControl] == "no-store")
     let noCookie = response.headers[.setCookie] == nil
     #expect(noCookie)

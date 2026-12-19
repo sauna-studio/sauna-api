@@ -196,7 +196,8 @@ struct QuoteResponse: Decodable, Equatable {
 }
 
 private func decodeQuote(_ response: TestResponse) throws -> QuoteResponse {
-    try #require(response.status == .ok)
+    let status = response.status.code
+    try #require(status == HTTPResponse.Status.ok.code, "Quote HTTP status \(status)")
     #expect(response.headers[.cacheControl] == "no-store")
     let noCookie = response.headers[.setCookie] == nil
     #expect(noCookie)

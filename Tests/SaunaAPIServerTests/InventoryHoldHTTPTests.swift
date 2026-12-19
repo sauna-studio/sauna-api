@@ -37,7 +37,8 @@ private struct HoldRequest: Sendable {
 }
 
 private func decodeHold(_ response: TestResponse) throws -> HoldResponse {
-    try #require(response.status == .ok)
+    let status = response.status.code
+    try #require(status == HTTPResponse.Status.ok.code, "Inventory hold HTTP status \(status)")
     #expect(response.headers[.cacheControl] == "no-store")
     let noCookie = response.headers[.setCookie] == nil
     #expect(noCookie)
@@ -221,6 +222,40 @@ struct InventoryHoldHTTPTests {
             try await f.execute("UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE user_id=\(f.base.customer.session.subject.userID)")
             checkFailure(try await f.send(client, request), .unauthorized)
             try await f.counts(holds: 0, claims: 0)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated PostgreSQL fixture database"))
+    func futureSessionOrQuoteCannotAllocateInventoryUntilValid() async throws {
+        try await withCart(holdLifetime: 180) { f, client in
+            let quote = try await f.create(client)
+            let request = HoldRequest(quote, f.base.customer)
+            try await f.execute("""
+                UPDATE public.auth_sessions
+                SET created_at=created_at+interval '1 minute', expires_at=expires_at+interval '1 minute'
+                WHERE token_hash=\(f.base.customer.token.digest)
+                """)
+            checkFailure(try await f.send(client, request), .unauthorized)
+            try await f.counts(holds: 0, claims: 0)
+            try await f.execute("""
+                UPDATE public.auth_sessions
+                SET created_at=created_at-interval '1 minute', expires_at=expires_at-interval '1 minute'
+                WHERE token_hash=\(f.base.customer.token.digest)
+                """)
+            try await f.execute("""
+                UPDATE public.cart_quotes
+                SET issued_at=issued_at+interval '1 minute', expires_at=expires_at+interval '1 minute'
+                WHERE facility_id=\(f.facility) AND id=\(quote.quoteID)
+                """)
+            checkFailure(try await f.send(client, request), .notFound)
+            try await f.counts(holds: 0, claims: 0)
+            try await f.execute("""
+                UPDATE public.cart_quotes
+                SET issued_at=issued_at-interval '1 minute', expires_at=expires_at-interval '1 minute'
+                WHERE facility_id=\(f.facility) AND id=\(quote.quoteID)
+                """)
+            _ = try await decodeHold(f.send(client, request))
+            try await f.counts(holds: 1, claims: 5)
         }
     }
 

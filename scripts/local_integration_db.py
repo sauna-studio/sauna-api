@@ -231,6 +231,33 @@ def cleanup(name, owner):
             raise
 
 
+# Apple container's first clock correction can put a newly issued session
+# in the future (#111, apple/containerization#1019). Elapsed time alone
+# cannot establish that the guest clock changed.
+WAIT_FOR_CLOCK_STEP = r'''use strict;
+use warnings;
+use Errno qw(ECANCELED);
+use Time::HiRes qw(CLOCK_REALTIME);
+require 'syscall.ph';
+use constant TFD_TIMER_ABSTIME => 1;
+use constant TFD_TIMER_CANCEL_ON_SET => 2;
+
+die unless length(pack('l!', 0)) == 8;
+my $timer = syscall(&SYS_timerfd_create, CLOCK_REALTIME, 0);
+die if $timer < 0;
+open(my $handle, '<&=', $timer) or die;
+my $spec = pack('l!4', 0, 0, time() + 120, 0);
+my $flags = TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET;
+die unless syscall(&SYS_timerfd_settime, $timer, $flags, $spec, 0) == 0;
+my $ready = '';
+vec($ready, $timer, 1) = 1;
+die unless select($ready, undef, undef, 40) == 1;
+my $bytes = sysread($handle, my $value, 8);
+die if defined($bytes) || $! != ECANCELED;
+print "clock stepped\n";
+'''
+
+
 # Visibility of wait_event varies by role. A transaction-ID lock can have no
 # database OID, so scope waits by the connected backend before counting them.
 SAMPLE = r'''set -euo pipefail
@@ -369,6 +396,12 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
                     time.sleep(0.5)
             with phase(mode, 'staged file removal'):
                 (private / 'app-password').unlink()
+            with phase(mode, 'guest clock change'):
+                print('Waiting for the disposable VM clock to change before starting Swift tests', flush=True)
+                result = command(['container', 'exec', '--user', 'postgres', name,
+                                  '/usr/bin/env', '-i', '/usr/bin/perl', '-e', WAIT_FOR_CLOCK_STEP], timeout=50)
+                if result != 'clock stepped\n':
+                    raise RuntimeError('Guest clock change was not confirmed')
             env = os.environ.copy()
             env.update(PGHOST='127.0.0.1', PGPORT=str(PORT), PGUSER='sauna_app',
                        PGDATABASE='sauna_employment_worker_test' if restrict_employment_audit else 'sauna_atlas_replay', PGPASSWORD_FILE=str(password))
