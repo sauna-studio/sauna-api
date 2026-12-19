@@ -31,12 +31,14 @@ AVAILABILITY_TABLES = ('product_sales_rules', 'product_openings', 'inventory_blo
 HOLD_TABLES = ('inventory_holds', 'inventory_hold_claims', 'inventory_hold_expirations')
 QUOTE_TABLES = ('cart_quotes', 'cart_quote_items')
 RESERVATION_LINKS = ('reservation_holds', 'reservation_item_positions')
+CANCELLATION_HISTORY = ('reservation_cancellations', 'cancellation_refund_starts',
+                        'cancellation_refund_results', 'cancellation_inventory_releases')
 CANCELLATION_TABLES = ('facility_cancellation_policies', 'reservation_cancellation_terms')
 CHECKOUT_TABLES = ('checkout_attempts', 'checkout_completion_observations', 'checkout_event_receipts',
                    'checkout_refund_evidence', 'checkout_refund_history', 'checkout_confirmation_history',
                    'checkout_confirmation_roles')
 PASSKEY_TABLES = ('webauthn_challenges', 'passkey_credentials', 'passkey_request_windows')
-TABLES = PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
+TABLES = PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
 
 
 def guard(base='HEAD', directory=MIGRATIONS):
@@ -134,7 +136,7 @@ def atlas(args, config):
 def grant_app(database='sauna_local'):
     db.configure_role()
     audit = 'public.workspace_employment_revocation_audit'
-    names = ', '.join('public.' + name for name in TABLES if name not in PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES and 'public.' + name != audit)
+    names = ', '.join('public.' + name for name in TABLES if name not in PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY and 'public.' + name != audit)
     availability = ', '.join('public.' + name for name in AVAILABILITY_TABLES)
     quotes = ', '.join('public.' + name for name in QUOTE_TABLES)
     holds = ', '.join('public.' + name for name in HOLD_TABLES)
@@ -196,6 +198,14 @@ REVOKE ALL ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, kind, event_id, session_id, payment_id, paid, currency, total_minor, created_at, expires_at, paid_at, reservation_status, recorded_at) ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.reservation_cancellations FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, request_id, user_id, hold_id, confirmation_kind, payment_id, currency, total_minor, reservation_created_at, checkout_created_at, hold_expires_at, confirmed_at, policy_effective_at, customer_rule, first_item_id, first_use_at, accepted_at, fee_minor, refund_minor) ON public.reservation_cancellations FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_refund_starts FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, request_id, refund_minor, accepted_at, refund_key, started_at) ON public.cancellation_refund_starts FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_refund_results FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, request_id, refund_minor, accepted_at, result, refund_key, started_at, refund_id, resolved_at) ON public.cancellation_refund_results FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_inventory_releases FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, request_id, hold_id, resolved_at, released_at) ON public.cancellation_inventory_releases FROM PUBLIC, sauna_app;
 REVOKE ALL ON {audit} FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON {audit} FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON {audit} TO sauna_app;

@@ -137,7 +137,7 @@ def validated_inputs():
     selected = [ROOT / 'db/schema.sql', ROOT / 'db/migrations/atlas.sum', ROOT / 'db/postgresql-prerequisites.json']
     selected += sorted((ROOT / 'db/migrations').glob('*.sql'))
     selected += sorted((ROOT / 'db/tests').glob('*.sql'))
-    selected += [ROOT / 'scripts/migration_replay.sh']
+    selected += [ROOT / 'scripts/migration_replay.sh', ROOT / 'scripts/fixtures/cancellation_history.sql']
     selected += [ROOT / relative for relative in CONFIRMATION_INPUTS]
     if not list((ROOT / 'db/tests').glob('*.sql')):
         raise RuntimeError('SQL test suites are required')

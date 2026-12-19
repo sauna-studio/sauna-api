@@ -410,6 +410,27 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_refund_history' in line],
                          ['GRANT SELECT, DELETE ON public.checkout_refund_history TO sauna_app;'])
 
+    def test_cancellation_history_is_private_even_in_the_integration_fixture(self):
+        tables = ('reservation_cancellations', 'cancellation_refund_starts',
+                  'cancellation_refund_results', 'cancellation_inventory_releases')
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        definitions = {cmd.stmt.relation.relname: cmd.stmt.tableElts for cmd in
+                       migrations.parse_sql((migrations.ROOT / 'db/schema.sql').read_text())
+                       if type(cmd.stmt).__name__ == 'CreateStmt'}
+        for table in tables:
+            columns = ', '.join(c.colname for c in definitions[table] if type(c).__name__ == 'ColumnDef')
+            self.assertIn(table, migrations.TABLES)
+            for name, sql in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', integration.START)]:
+                with self.subTest(table=table, name=name):
+                    statements = [line.strip() for line in sql.splitlines()
+                                  if line.strip().startswith(('REVOKE ', 'GRANT ')) and table in line]
+                    self.assertEqual(statements, [
+                        f'REVOKE ALL ON public.{table} FROM PUBLIC, sauna_app;',
+                        f'REVOKE ALL ({columns}) ON public.{table} FROM PUBLIC, sauna_app;',
+                    ])
+
     def test_confirmation_history_is_never_granted_to_the_web_app(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
             migrations.grant_app()
