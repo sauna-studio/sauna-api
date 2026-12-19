@@ -4,12 +4,12 @@ package import Foundation
 /// object properties after decoding their escaped names with the same decoder.
 /// It does not interpret authentication fields or replace JSONDecoder.
 package func rejectDuplicateJSONProperties(
-    _ data: Data, maximumBytes: Int = 65_536, unsignedIntegerAt path: [String]? = nil
+    _ data: Data, maximumBytes: Int = 65_536, unsignedIntegersAt paths: [[String]] = []
 ) throws {
     guard !data.isEmpty, data.count <= maximumBytes else { throw PasskeyVerificationError.invalidInput }
     _ = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     var scanner = UniqueJSONProperties(bytes: Array(data))
-    try scanner.value(depth: 0, unsignedIntegerAt: path?[...])
+    try scanner.value(depth: 0, unsignedIntegersAt: paths.map { $0[...] })
     scanner.whitespace()
     guard scanner.position == scanner.bytes.count else { throw PasskeyVerificationError.rejected }
 }
@@ -41,13 +41,13 @@ private struct UniqueJSONProperties {
         }
         throw PasskeyVerificationError.rejected
     }
-    mutating func value(depth: Int, unsignedIntegerAt path: ArraySlice<String>? = nil) throws {
+    mutating func value(depth: Int, unsignedIntegersAt paths: [ArraySlice<String>] = []) throws {
         guard depth <= 16 else { throw PasskeyVerificationError.rejected }
         whitespace()
         guard position < bytes.count else { throw PasskeyVerificationError.rejected }
         // JSONDecoder may round a fractional literal through Double when decoding
         // an integer. Its enclosing object still checks the delimiter and type.
-        if let path, path.isEmpty {
+        if paths.contains(where: { $0.isEmpty }) {
             let start = position
             while position < bytes.count, (48...57).contains(bytes[position]) { position += 1 }
             guard position > start else { throw PasskeyVerificationError.rejected }
@@ -63,7 +63,8 @@ private struct UniqueJSONProperties {
                 let key = try string()
                 guard keys.insert(key).inserted else { throw PasskeyVerificationError.rejected }
                 try consume(0x3a)
-                try value(depth: depth + 1, unsignedIntegerAt: path?.first == key ? path?.dropFirst() : nil)
+                let nested = paths.compactMap { $0.first == key ? $0.dropFirst() : nil }
+                try value(depth: depth + 1, unsignedIntegersAt: nested)
                 whitespace()
                 guard position < bytes.count else { throw PasskeyVerificationError.rejected }
                 if bytes[position] == 0x7d { position += 1; return }

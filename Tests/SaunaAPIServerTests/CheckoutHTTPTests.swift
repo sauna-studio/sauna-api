@@ -111,7 +111,7 @@ actor CheckoutStub: CheckoutGateway {
         return try snapshot()
     }
 
-    func retrieve(sessionID: String) async throws -> CheckoutSnapshot {
+    func retrieve(sessionID: String, for order: CheckoutOrder) async throws -> CheckoutSnapshot {
         retrievals += 1
         guard sessionID == self.sessionID else { throw Failure.unexpectedRequest }
         let result = try snapshot()
@@ -122,7 +122,7 @@ actor CheckoutStub: CheckoutGateway {
         return result
     }
 
-    func expire(sessionID: String) async throws {
+    func expire(sessionID: String, for order: CheckoutOrder) async throws -> CheckoutSnapshot {
         guard sessionID == self.sessionID else { throw Failure.unexpectedRequest }
         expirations += 1
         state = afterExpire
@@ -131,6 +131,7 @@ actor CheckoutStub: CheckoutGateway {
             try await action()
         }
         if expireThrows { throw Failure.lostResponse }
+        return try snapshot()
     }
 
     private func snapshot() throws -> CheckoutSnapshot {

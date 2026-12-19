@@ -18,7 +18,7 @@ struct CheckoutEvent: Sendable, CustomStringConvertible, CustomDebugStringConver
     init(_ delivery: SignedStripeDelivery) throws {
         let envelope: Envelope
         do {
-            try rejectDuplicateJSONProperties(delivery.body, unsignedIntegerAt: ["data", "object", "amount_total"])
+            try rejectDuplicateJSONProperties(delivery.body, unsignedIntegersAt: [["data", "object", "amount_total"]])
             envelope = try JSONDecoder().decode(Envelope.self, from: delivery.body)
         } catch {
             // Decoding errors can include untrusted keys and parts of the body.

@@ -45,7 +45,18 @@
 .venv/bin/python scripts/migration_ci.py --runtime apple --base "$(git rev-parse origin/main)"
 ```
 
-実Stripeのクライアント、正確な決済成立時刻と注文・返金の照合手段は #24 に残る。外部受付と予約確定は #25、運用環境での定期実行・監査・手動復旧は #26、支払い済み予約の通常取消は #27 で扱う。現在のDB制約は決済試行のある予約の確定を許可しない。署名済み決済の検証と専用権限を追加するときに変更する。
+実 Stripe の認証と通信、正確な決済成立時刻の取得、画面 ID が不明な注文の検索、返金の実接続は #24 に残る。外部受付と予約確定は #25、運用環境での定期実行・監査・手動復旧は #26、支払い済み予約の通常取消は #27 で扱う。現在のDB制約は決済試行のある予約の確定を許可しない。署名済み決済の検証と専用権限を追加するときに変更する。
+
+## Stripe の作成・取得・失効の模擬通信
+
+[#139](https://github.com/sauna-studio/sauna-api/issues/139) では `StripeCheckoutGateway` にテスト用の `StripeTransport` だけを注入する。対象は [API 版](https://docs.stripe.com/api/versioning) `2026-12-16.endive` の [公開スキーマ](https://github.com/stripe/openapi/blob/6354f2762cfe3f9ed2546af8c476de6b35fb8234/openapi/spec3.sdk.json) のうち、サーバーが送るフォームと検証に必要な応答項目である。Webhook のイベントの受理版は別に管理する。
+
+- [作成](https://docs.stripe.com/api/checkout/sessions/create)では保存済みの作成キーを [Idempotency-Key](https://docs.stripe.com/api/idempotent_requests) として渡す。`hosted_page` でカードに絞り、自動通貨変換を無効にし、予約合計を1明細で渡す。合計は正の整数で、フォームの単価上限は99,999,999,999,999。通貨ごとの決済上限、実際にカードが使えるかどうかは別途確認する。作成の再送で時刻に依存する値を足さない。開始を許可するのは仮押さえ期限の直前までで、決済画面の作成時の期限は Stripe の既定値を使う。
+- 注文の参照値は、`sauna-checkout-v1`、施設・予約・作成キーの UUID、通貨、合計、期限の Unix 秒をこの順で縦線で区切り、SHA-256 の結果をパディングなしの Base64URL にした値。同一注文かを[再取得](https://docs.stripe.com/api/checkout/sessions/retrieve)時にも照合する。決済先の認証や署名検証を代替しない。戻り先は試験用の顧客予約一覧に固定し、画面の遷移で予約を確定しない。
+- [明示失効](https://docs.stripe.com/api/checkout/sessions/expire)には作成とは別のキーを使う。失効要求に入金を示す応答が返る異例のケースでは、再照会が失敗しても証拠を失わないように、先に注文を再確認して照合待ちを保存する。失効要求の応答だけで在庫は戻さない。再取得で失効、未払い、URL なし、回復設定なしを確認する。作成時の30分の下限は早期失効後には適用しない。
+- [決済画面](https://docs.stripe.com/api/checkout/sessions/object)の完了後も支払いが処理中の場合や入金の時刻が不明な場合、照合待ちで在庫を保持する。作成日時・通知の時刻から入金時刻を推定しない。検索・返金の手段が未設定の経路では固定エラーを返し、未発見とみなして再送することはない。
+
+`swift test --force-resolved-versions --filter StripeCheckoutGatewayTests` で送信内容と応答境界を、`.venv/bin/python scripts/local_integration_db.py --filter StripeCheckoutIntegrationTests` で使い捨て PostgreSQL 18 の注文と在庫を確認する。試験用の応答は必要な項目に限定しており、実際の決済事業者との疎通や有効な API キーは必要ない。
 
 ## 通知の署名と時刻の照合
 
