@@ -70,6 +70,14 @@ python3 scripts/local_integration_db.py --filter 'CancellationPricingIntegration
 
 使い捨て PostgreSQL 18 の `CustomerCancellationTests` では、決済の確定結果だけを模擬し、DB の照合と照会中の失効・変更を実行します。専用ロールによる結果照会とアクセス制限は確定ワーカーの試験で別に検証します。
 
+## 取消の受付と同じ条件で本人に金額を提示する
+
+[#218](https://github.com/sauna-studio/sauna-api/issues/218) の `FacilityService.customerCancellationPreview` は顧客セッション・CSRF・確定予約の本人確認を済ませ、通常接続を返してから、施設ごとの取消受付専用接続を使います。申請 ID や希望額は受け取りません。上記の #186 の内部試算だけでは、別の申請がすでに受理されているかを確定できません。
+
+試算と新規の受理で[共通の判定](../db/cancellation/002_accept.sql)を使います。ロック待機後に入金・予約時の規定・明細・割当と受理済みの申請がないことを確認し、新しい DB 時刻で再認可します。開始済み、判断保留、将来作成の割当を含む矛盾があれば金額を提示しません。提示できる項目は通貨・取消料・返金見込額・利用者都合の規定・無料分を含む最初の利用開始時刻です。試算で業務履歴を作成しません。
+
+試算後に金額が変われば、以前同意した額で新たな申請を受理しません。受理済みの申請の照会と同じ条件での再送に新しい試算は不要です。応答を失った場合は、[ADR-0051](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0051-customer-cancellation-http.md) に従い元の申請 ID で照会します。
+
 ## 顧客が確認した金額での受理
 
 [#190](https://github.com/sauna-studio/sauna-api/issues/190) の [専用接続](LOCAL_MIGRATIONS.md#顧客による取消の受理) は、使い捨て DB で予約全体の取消を受理します。顧客から確認を得た通貨・取消料・返金額は照合にだけ使います。手動確認や規定なしの予約、最初の利用開始に達した予約は自動受理しません。試算表の開始後の金額は規定を比較するための値です。
