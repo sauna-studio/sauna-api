@@ -31,6 +31,10 @@ struct CheckoutTransaction: Sendable {
     let reservationID: UUID
 
     func query(_ sql: PostgresQuery) async throws -> [PostgresRow] {
+        try await Self.query(sql, on: connection)
+    }
+
+    static func query(_ sql: PostgresQuery, on connection: PostgresConnection) async throws -> [PostgresRow] {
         try Task.checkCancellation()
         let logger = Logger(label: "SaunaCheckout") { _ in SwiftLogNoOpLogHandler() }
         return try await connection.query(sql, logger: logger).collect()
@@ -105,6 +109,17 @@ struct CheckoutTransaction: Sendable {
         return try await load(context)
     }
 
+    func receiptTarget() async throws -> CheckoutAttempt {
+        // A retry of an already recorded event can arrive after the booking
+        // expired or was fully refunded. Only the reconciler needs an active hold.
+        let context = try await lock(userID: nil)
+        guard context.reservation.checkoutStarted,
+              context.hold.state == "pending_payment" || context.hold.state == "expired" else {
+            throw InventoryError.conflict
+        }
+        return try await load(context)
+    }
+
     func recordSession(_ snapshot: CheckoutSnapshot, for attempt: CheckoutAttempt) async throws {
         if attempt.row.state == "creating" {
             try await apply(InventoryQueries.recordCheckoutSession(sessionID: snapshot.sessionID, facilityID: facilityID,
@@ -122,10 +137,10 @@ struct CheckoutTransaction: Sendable {
 }
 
 extension CheckoutTransaction {
-    func preservePayment(_ paymentID: String, snapshot: CheckoutSnapshot, attempt: CheckoutAttempt) async throws {
+    func preservePayment(_ paymentID: String, sessionID: String, attempt: CheckoutAttempt) async throws {
         let known = CheckoutAttempt.validID(paymentID, prefix: "pi_") ? paymentID : nil
         try await apply(InventoryQueries.preserveUnresolvedPayment(paymentID: known,
             facilityID: facilityID, reservationID: reservationID,
-            createKey: attempt.order.createKey, sessionID: snapshot.sessionID))
+            createKey: attempt.order.createKey, sessionID: sessionID))
     }
 }

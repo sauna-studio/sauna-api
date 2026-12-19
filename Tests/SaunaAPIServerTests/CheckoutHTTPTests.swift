@@ -34,6 +34,7 @@ private actor CheckoutStub: CheckoutGateway {
     private var refundState: CheckoutRefund.State = .succeeded
     private var canRecover = false
     private var onCreate: (@Sendable () async throws -> Void)?
+    private var onRetrieve: (@Sendable () async throws -> Void)?
     private var onRefundLookup: (@Sendable () async throws -> Void)?
 
     init(_ fault: Fault? = nil, currency: String = "JPY") {
@@ -42,6 +43,7 @@ private actor CheckoutStub: CheckoutGateway {
     }
 
     func whenCreating(_ action: @escaping @Sendable () async throws -> Void) { onCreate = action }
+    func whenRetrieving(_ action: @escaping @Sendable () async throws -> Void) { onRetrieve = action }
     func whenLookingUpRefund(_ action: @escaping @Sendable () async throws -> Void) { onRefundLookup = action }
     func allowRecovery() { canRecover = true }
     func setSession(_ value: CheckoutSnapshot.State) { state = value }
@@ -72,7 +74,12 @@ private actor CheckoutStub: CheckoutGateway {
 
     func retrieve(sessionID: String) async throws -> CheckoutSnapshot {
         guard sessionID == self.sessionID else { throw Failure.unexpectedRequest }
-        return try snapshot()
+        let result = try snapshot()
+        if let action = onRetrieve {
+            onRetrieve = nil
+            try await action()
+        }
+        return result
     }
 
     func expire(sessionID: String) async throws {
@@ -139,6 +146,16 @@ private extension ReservationResponse {
 
 private extension CartFixture {
     var checkoutPath: String { "/facilities/\(facility)/checkout-sessions" }
+
+    func checkReceipts(_ booking: ReservationResponse, count: Int64) async throws {
+        let rows = try await base.pool.query("""
+            SELECT count(*) FROM public.checkout_event_receipts
+            WHERE facility_id=\(facility) AND reservation_id=\(booking.reservationID)
+            """)
+        var values = [Int64]()
+        for try await value in rows.decode(Int64.self) { values.append(value) }
+        #expect(values == [count])
+    }
 
     func booking(_ client: any TestClientProtocol, currency: String = "JPY") async throws -> ReservationResponse {
         if currency != "JPY" {
@@ -385,6 +402,184 @@ struct CheckoutHTTPTests {
             try await reconcile(deadline.addingTimeInterval(60))
             try await f.checkCheckout(booking, state: "expired", released: true)
             #expect(await gateway.expirations == 1)
+        }
+    }
+
+    @Test func signedEventBeforeSessionPersistenceCanBeRetriedAfterCreation() async throws {
+        let gateway = CheckoutStub()
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            let inbox = CheckoutEventStore(client: f.base.pool)
+            let event = CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID)
+            await gateway.whenCreating {
+                await #expect(throws: InventoryError.notAvailable) { try await inbox.record(event.signed()) }
+                try await f.checkReceipts(booking, count: 0)
+            }
+            try await checkLink(f.checkout(client, booking), booking, gateway)
+            #expect(try await inbox.record(event.signed(at: 1_700_001_000)) == .recorded)
+            try await f.checkReceipts(booking, count: 1)
+            try await f.checkCheckout(booking, state: "payment_unresolved")
+            try await f.checkProtected(client, booking)
+        }
+    }
+
+    @Test func concurrentSignedRetriesAndSeparateSuccessEventsRefundOnePaymentOnce() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let inbox = CheckoutEventStore(client: f.base.pool)
+            let event = CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID)
+            let repeats = try await withThrowingTaskGroup(of: CheckoutEventStore.Receipt.self) { group in
+                for offset in 0..<8 {
+                    group.addTask { try await inbox.record(event.signed(at: 1_700_000_100 + Int64(offset))) }
+                }
+                var recorded = 0
+                for try await result in group where result == .recorded { recorded += 1 }
+                return recorded
+            }
+            #expect(repeats == 1)
+            let updatedDelivery = event.json.replacingOccurrences(of: #""pending_webhooks":2"#, with: #""pending_webhooks":1"#)
+            #expect(try await inbox.record(event.signed(updatedDelivery, at: 1_700_099_999)) == .duplicate)
+            try await f.checkReceipts(booking, count: 1)
+            let success = CheckoutEventFixture(sessionID: gateway.sessionID,
+                kind: "checkout.session.async_payment_succeeded", paymentID: gateway.paymentID)
+            #expect(try await inbox.record(success.signed()) == .recorded)
+            try await f.checkCheckout(booking, state: "payment_unresolved")
+            #expect(await gateway.refundCount == 0)
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            try await reconcile(deadline)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+            #expect(try await inbox.record(event.signed()) == .duplicate)
+            #expect(try await inbox.record(success.signed()) == .duplicate)
+            let late = CheckoutEventFixture(sessionID: gateway.sessionID,
+                kind: "checkout.session.async_payment_failed", paid: false, paymentID: nil)
+            #expect(try await inbox.record(late.signed()) == .recorded)
+            try await reconcile(deadline.addingTimeInterval(60))
+            #expect(await gateway.refundCount == 1)
+            try await f.checkReceipts(booking, count: 3)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func unpaidCompletionRetriedAfterAsyncSuccessCannotUndoPaymentEvidence() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let inbox = CheckoutEventStore(client: f.base.pool)
+            let pending = CheckoutEventFixture(sessionID: gateway.sessionID, paid: false, paymentID: gateway.paymentID)
+            let success = CheckoutEventFixture(sessionID: gateway.sessionID,
+                kind: "checkout.session.async_payment_succeeded", paymentID: gateway.paymentID)
+            #expect(try await inbox.record(pending.signed()) == .recorded)
+            try await f.checkCheckout(booking, state: "open")
+            #expect(try await inbox.record(success.signed()) == .recorded)
+            #expect(try await inbox.record(pending.signed(at: 1_700_004_000)) == .duplicate)
+            await gateway.setSession(.expiredUnpaid)
+            try await reconcile(deadline)
+            try await f.checkCheckout(booking, state: "payment_unresolved")
+            try await f.checkReceipts(booking, count: 2)
+            #expect(await gateway.refundCount == 0)
+        }
+    }
+
+    @Test func paidEvidenceWinsOverAnInFlightUnpaidReadAndLateFailure() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let inbox = CheckoutEventStore(client: f.base.pool)
+            let event = CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID)
+            await gateway.setSession(.expiredUnpaid)
+            await gateway.whenRetrieving {
+                let receipt = try await inbox.record(event.signed())
+                #expect(receipt == .recorded)
+            }
+            try await reconcile(deadline)
+            let failed = CheckoutEventFixture(sessionID: gateway.sessionID,
+                kind: "checkout.session.async_payment_failed", paid: false, paymentID: gateway.paymentID)
+            #expect(try await inbox.record(failed.signed()) == .recorded)
+            try await reconcile(deadline)
+            try await f.checkCheckout(booking, state: "payment_unresolved")
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline.addingTimeInterval(-1)))
+            try await reconcile(deadline.addingTimeInterval(120))
+            let expired = CheckoutEventFixture(sessionID: gateway.sessionID,
+                kind: "checkout.session.expired", paid: false, paymentID: nil)
+            #expect(try await inbox.record(expired.signed()) == .recorded)
+            #expect(try await inbox.record(expired.signed()) == .duplicate)
+            try await f.checkCheckout(booking, state: "paid_on_time")
+            try await f.checkReceipts(booking, count: 3)
+            #expect(await gateway.refundCount == 0)
+        }
+    }
+
+    @Test func onlyFreshUnpaidExpiryCanReleaseAnOpenCheckout() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let inbox = CheckoutEventStore(client: f.base.pool)
+            let expired = CheckoutEventFixture(sessionID: gateway.sessionID, kind: "checkout.session.expired",
+                                                paid: false, paymentID: nil)
+            #expect(try await inbox.record(expired.signed()) == .recorded)
+            try await f.checkCheckout(booking, state: "open")
+            await gateway.setSession(.expiredUnpaid)
+            try await reconcile(deadline)
+            #expect(try await inbox.record(expired.signed()) == .duplicate)
+            let unexpected = CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID)
+            await #expect(throws: InventoryError.conflict) { try await inbox.record(unexpected.signed()) }
+            try await f.checkReceipts(booking, count: 1)
+            try await f.checkCheckout(booking, state: "expired", released: true)
+        }
+    }
+
+    @Test func eventIDDoesNotOverrideAmountCurrencyOrPaymentIdentity() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let inbox = CheckoutEventStore(client: f.base.pool)
+            let event = CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID)
+            var wrongAmount = event
+            wrongAmount.amount = "3199"
+            var wrongCurrency = event
+            wrongCurrency.currency = "usd"
+            for invalid in [wrongAmount, wrongCurrency] {
+                await #expect(throws: InventoryError.conflict) { try await inbox.record(invalid.signed()) }
+            }
+            try await f.checkReceipts(booking, count: 0)
+            try await f.checkCheckout(booking, state: "open")
+            await gateway.setSession(.paid(paymentID: "invalid", paidAt: nil))
+            try await reconcile(deadline)
+            #expect(try await inbox.record(event.signed()) == .recorded)
+            var otherKind = event
+            otherKind.kind = "checkout.session.async_payment_succeeded"
+            var otherPayment = event
+            let differentID = "pi_" + UUID().uuidString
+            otherPayment.paymentID = differentID
+            var otherStatus = event
+            otherStatus.paid = false
+            for invalid in [wrongAmount, wrongCurrency, otherKind, otherPayment, otherStatus] {
+                await #expect(throws: InventoryError.conflict) { try await inbox.record(invalid.signed()) }
+            }
+            let unrelated = CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: otherPayment.paymentID)
+            await #expect(throws: InventoryError.conflict) { try await inbox.record(unrelated.signed()) }
+            await gateway.setSession(.paid(paymentID: differentID, paidAt: deadline))
+            await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
+            try await f.checkReceipts(booking, count: 1)
+            try await f.checkCheckout(booking, state: "payment_unresolved")
+            #expect(await gateway.refundCount == 0)
+        }
+    }
+
+    @Test func aPaymentUniqueViolationRollsBackTheReceiptAndAllowsRedelivery() async throws {
+        try await withOpenCheckout { f, booking, gateway, _, _ in
+            let inbox = CheckoutEventStore(client: f.base.pool)
+            let event = CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID)
+            let other = CheckoutStub()
+            try await withCart(holdLifetime: 180, checkoutGateway: other) { second, client in
+                let reservation = try await second.booking(client)
+                try await checkLink(second.checkout(client, reservation), reservation, other)
+                let conflicting = CheckoutEventFixture(sessionID: other.sessionID, paymentID: gateway.paymentID)
+                #expect(try await inbox.record(conflicting.signed()) == .recorded)
+                let swapped = CheckoutEventFixture(eventID: conflicting.eventID, sessionID: gateway.sessionID,
+                                                    paymentID: gateway.paymentID)
+                await #expect(throws: InventoryError.conflict) { try await inbox.record(swapped.signed()) }
+                await #expect(throws: InventoryError.unavailable) { try await inbox.record(event.signed()) }
+                try await second.checkReceipts(reservation, count: 1)
+                try await second.checkCheckout(reservation, state: "payment_unresolved")
+                try await f.checkReceipts(booking, count: 0)
+                try await f.checkCheckout(booking, state: "open")
+            }
+            #expect(try await inbox.record(event.signed(at: 1_700_002_000)) == .recorded)
+            #expect(try await inbox.record(event.signed()) == .duplicate)
+            try await f.checkReceipts(booking, count: 1)
+            try await f.checkCheckout(booking, state: "payment_unresolved")
         }
     }
 

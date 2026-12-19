@@ -3,11 +3,13 @@ package import Foundation
 /// Foundation validates JSON syntax; this bounded companion rejects duplicate
 /// object properties after decoding their escaped names with the same decoder.
 /// It does not interpret authentication fields or replace JSONDecoder.
-func rejectDuplicateJSONProperties(_ data: Data, maximumBytes: Int = 65_536) throws {
+package func rejectDuplicateJSONProperties(
+    _ data: Data, maximumBytes: Int = 65_536, unsignedIntegerAt path: [String]? = nil
+) throws {
     guard !data.isEmpty, data.count <= maximumBytes else { throw PasskeyVerificationError.invalidInput }
     _ = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     var scanner = UniqueJSONProperties(bytes: Array(data))
-    try scanner.value(depth: 0)
+    try scanner.value(depth: 0, unsignedIntegerAt: path?[...])
     scanner.whitespace()
     guard scanner.position == scanner.bytes.count else { throw PasskeyVerificationError.rejected }
 }
@@ -39,10 +41,18 @@ private struct UniqueJSONProperties {
         }
         throw PasskeyVerificationError.rejected
     }
-    mutating func value(depth: Int) throws {
+    mutating func value(depth: Int, unsignedIntegerAt path: ArraySlice<String>? = nil) throws {
         guard depth <= 16 else { throw PasskeyVerificationError.rejected }
         whitespace()
         guard position < bytes.count else { throw PasskeyVerificationError.rejected }
+        // JSONDecoder may round a fractional literal through Double when decoding
+        // an integer. Its enclosing object still checks the delimiter and type.
+        if let path, path.isEmpty {
+            let start = position
+            while position < bytes.count, (48...57).contains(bytes[position]) { position += 1 }
+            guard position > start else { throw PasskeyVerificationError.rejected }
+            return
+        }
         switch bytes[position] {
         case 0x7b:
             try consume(0x7b)
@@ -53,7 +63,7 @@ private struct UniqueJSONProperties {
                 let key = try string()
                 guard keys.insert(key).inserted else { throw PasskeyVerificationError.rejected }
                 try consume(0x3a)
-                try value(depth: depth + 1)
+                try value(depth: depth + 1, unsignedIntegerAt: path?.first == key ? path?.dropFirst() : nil)
                 whitespace()
                 guard position < bytes.count else { throw PasskeyVerificationError.rejected }
                 if bytes[position] == 0x7d { position += 1; return }

@@ -140,6 +140,9 @@ GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status)
 REVOKE INSERT,UPDATE,DELETE ON public.checkout_attempts FROM sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, reservation_status, create_key, refund_key, currency, total_minor, expires_at, created_at) ON public.checkout_attempts TO sauna_app;
 GRANT UPDATE (state, session_id, payment_id, paid_at, refund_id, refund_started_at) ON public.checkout_attempts TO sauna_app;
+REVOKE ALL ON public.checkout_event_receipts FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.checkout_event_receipts TO sauna_app;
+GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id) ON public.checkout_event_receipts TO sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON public.workspace_employment_revocation_audit TO sauna_app;

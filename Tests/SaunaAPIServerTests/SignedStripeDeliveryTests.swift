@@ -1,7 +1,7 @@
 import Crypto
 import Foundation
 import Testing
-@testable import SaunaAPIServer
+@testable import SaunaAPIDatabase
 
 struct SignedStripeDeliveryTests {
     private let timestamp: Int64 = 1_700_000_000

@@ -17,7 +17,7 @@ struct CheckoutCoordinator: Sendable {
             try latest.verify(response)
             try await store.recordSession(response, for: latest)
             if case .paid(let paymentID, _) = response.state {
-                try await store.preservePayment(paymentID, snapshot: response, attempt: latest)
+                try await store.preservePayment(paymentID, sessionID: response.sessionID, attempt: latest)
             }
         }
     }
@@ -90,7 +90,7 @@ struct CheckoutCoordinator: Sendable {
                 let createdSecond = latest.row.createdAt.timeIntervalSince1970.rounded(.down)
                 guard let paidAt, paidAt.timeIntervalSince1970 >= createdSecond, paidAt <= now,
                       CheckoutAttempt.validID(paymentID, prefix: "pi_") else {
-                    try await store.preservePayment(paymentID, snapshot: verified, attempt: latest)
+                    try await store.preservePayment(paymentID, sessionID: verified.sessionID, attempt: latest)
                     return nil
                 }
                 let late = paidAt >= latest.order.expiresAt
