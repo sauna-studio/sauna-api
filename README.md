@@ -32,7 +32,7 @@ swift test --force-resolved-versions
 
 macOS標準の`python3`が古い場合は3.11以上のPythonを明示指定してください。CIはRepository policy、OpenAPI仕様と全成功・エラーexample、内部情報を拒否する契約テスト、Linux Swift生成・build・DTOテストを実行します。実PostgreSQL18のSwift統合テストは`python scripts/local_integration_db.py`で新しい使い捨てVM/loopback55433に対して実行します。既存55432/replay DBをresetせず、承認済みlocal app password fileだけを同じDB用途で再利用します。通常の`swift test`でPGPASSWORD_FILE未指定時のskipをDB検証成功とは扱いません。Atlas/schemaの手順と保証範囲は[ローカルmigration](docs/LOCAL_MIGRATIONS.md)を参照してください。
 
-移行可能なproduction SQLは[sqlc生成手順](docs/LOCAL_SQLC.md)に従い、schemaとクエリから型付き引数・結果行を生成します。108文を生成し、system catalog/xminの解析非対応3文を明示的に残します。SQL用Swift生成物はコミットし、CIで再生成一致を検証します。
+移行可能なproduction SQLは[sqlc生成手順](docs/LOCAL_SQLC.md)に従い、schemaとクエリから型付き引数・結果行を生成します。生成対象の内訳は同手順に記載し、system catalog と xmin を解析できない3文を手書きで残します。SQL用Swift生成物はコミットし、CIで再生成一致を検証します。
 
 ## Local HTTP server
 
