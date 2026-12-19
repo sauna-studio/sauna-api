@@ -17,8 +17,14 @@ from pglast import parse_sql, enums
 ROOT = Path(__file__).resolve().parents[1]
 ATLAS = ROOT.parent / '.tools/atlas/atlas'
 MIGRATIONS = ROOT / 'db/migrations'
-CHECKOUT_REPLACEMENT = '20261219100012_verified_checkout_confirmation.sql'
-CHECKOUT_REPLACEMENT_SHA256 = '0a78ba8bc475626fb656a289af7556f2bb8d4e4629e5a75f4d23f83f3fee44ca'
+# A general DROP or ADD COLUMN rule would also admit unrelated changes.
+# Pin the reviewed checkout CHECK replacement (#153) and receipt origin (#177).
+REVIEWED_ALTERS = {
+    '20261219100012': ('20261219100012_verified_checkout_confirmation.sql',
+                       '0a78ba8bc475626fb656a289af7556f2bb8d4e4629e5a75f4d23f83f3fee44ca'),
+    '20261219123305': ('20261219123305_recovered_checkout_event.sql',
+                       '261d4ffcba51f8452358c5137f11f003e4b7b0727d3437b08f8a3e44a14f33b9'),
+}
 MARKER = 'sauna-local-atlas-v1'
 SCRATCH = {'sauna_atlas_dev', 'sauna_atlas_replay'}
 AVAILABILITY_TABLES = ('product_sales_rules', 'product_openings', 'inventory_blocks')
@@ -51,11 +57,8 @@ def guard(base='HEAD', directory=MIGRATIONS):
             raise RuntimeError('Duplicate migration version')
         versions.add(version)
         current[path.name] = path.read_bytes()
-        # A generic DROP rule could remove other payment protections. Only the
-        # reviewed, single-statement CHECK replacement is pinned by #153.
-        checkout_replacement = version == CHECKOUT_REPLACEMENT[:14]
-        if checkout_replacement and (path.name != CHECKOUT_REPLACEMENT or
-                                     hashlib.sha256(current[path.name]).hexdigest() != CHECKOUT_REPLACEMENT_SHA256):
+        reviewed = REVIEWED_ALTERS.get(version)
+        if reviewed is not None and (path.name, hashlib.sha256(current[path.name]).hexdigest()) != reviewed:
             raise RuntimeError('Checkout migration differs from the reviewed version')
         try:
             statements = parse_sql(current[path.name].decode())
@@ -68,7 +71,7 @@ def guard(base='HEAD', directory=MIGRATIONS):
             kind = type(node).__name__
             allowed = kind in {'CreateStmt', 'IndexStmt'}
             if kind == 'AlterTableStmt':
-                allowed = checkout_replacement or all(
+                allowed = reviewed is not None or all(
                     command.subtype == enums.AlterTableType.AT_AddConstraint for command in node.cmds)
             if not allowed:
                 raise RuntimeError('Migration requires a separately reviewed policy extension: ' + kind)
