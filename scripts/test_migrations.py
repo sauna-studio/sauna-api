@@ -321,6 +321,38 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_completion_observations' in line],
                          ['GRANT DELETE ON public.checkout_completion_observations TO sauna_app;'])
 
+    def test_cancellation_terms_preserve_reservation_identity_and_restrict_policy_writes(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        forward = query.call_args.args[0]
+        crud = next(line for line in forward.splitlines() if line.startswith('GRANT SELECT, INSERT, UPDATE, DELETE'))
+        for table in ('facility_cancellation_policies', 'reservation_cancellation_terms'):
+            self.assertIn(table, migrations.TABLES)
+            self.assertNotIn('public.' + table, crud)
+        expected = [
+            'REVOKE UPDATE ON public.reservations FROM PUBLIC, sauna_app;',
+            'REVOKE UPDATE (facility_id, id, created_at) ON public.reservations FROM PUBLIC, sauna_app;',
+            'GRANT UPDATE (user_id, status, currency, total_minor) ON public.reservations TO sauna_app;',
+            'REVOKE ALL ON public.facility_cancellation_policies, public.reservation_cancellation_terms FROM PUBLIC, sauna_app;',
+            'GRANT SELECT ON public.facility_cancellation_policies, public.reservation_cancellation_terms TO sauna_app;',
+            'GRANT INSERT (facility_id, reservation_id, user_id, policy_effective_at, customer_rule, closure_rule) ON public.reservation_cancellation_terms TO sauna_app;',
+        ]
+        for name, sql in [('forward', forward), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                statements = [line.strip() for line in sql.splitlines()
+                              if line.strip().startswith(('REVOKE ', 'GRANT ')) and (
+                                  '_cancellation_' in line or 'ON public.reservations ' in line)
+                              and 'sauna_confirmation_test' not in line]
+                self.assertEqual(statements, expected)
+        self.assertEqual([line.strip() for line in fixture.splitlines()
+                          if '_cancellation_' in line or 'ON public.reservations ' in line], [
+            'GRANT INSERT, DELETE ON public.facility_cancellation_policies TO sauna_app;',
+            'GRANT DELETE ON public.reservation_cancellation_terms TO sauna_app;',
+            'GRANT UPDATE (created_at) ON public.reservations TO sauna_app;',
+        ])
+
     def test_receipt_grants_allow_only_the_disposable_fixture_to_remove_rows(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
             migrations.grant_app()

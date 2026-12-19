@@ -269,10 +269,27 @@ WHERE i.facility_id=sqlc.arg(facility_id) AND i.quote_id=sqlc.arg(quote_id)
 GROUP BY i.facility_id,i.quote_id,i.position
 ORDER BY i.position;
 
--- name: InsertPendingReservation :exec
-INSERT INTO public.reservations(facility_id,id,user_id,status,currency,total_minor,created_at)
-VALUES (sqlc.arg(facility_id),sqlc.arg(reservation_id),sqlc.arg(user_id),'pending_payment',
-        sqlc.arg(currency),sqlc.arg(total_minor),clock_timestamp());
+-- name: InsertPendingReservation :one
+WITH booking AS (
+    INSERT INTO public.reservations(facility_id,id,user_id,status,currency,total_minor,created_at)
+    SELECT sqlc.arg(facility_id)::uuid,sqlc.arg(reservation_id)::uuid,sqlc.arg(user_id)::uuid,'pending_payment',
+           sqlc.arg(currency)::text,sqlc.arg(total_minor)::bigint,statement_timestamp()
+    WHERE current_setting('transaction_isolation')='read committed'
+    RETURNING facility_id,id,user_id,created_at
+)
+INSERT INTO public.reservation_cancellation_terms(
+    facility_id,reservation_id,user_id,policy_effective_at,customer_rule,closure_rule
+)
+SELECT b.facility_id,b.id,b.user_id,p.effective_at,p.customer_rule,p.closure_rule
+FROM booking AS b
+LEFT JOIN LATERAL (
+    SELECT v.effective_at,v.customer_rule,v.closure_rule
+    FROM public.facility_cancellation_policies AS v
+    WHERE v.facility_id=b.facility_id AND v.effective_at<=b.created_at
+    ORDER BY v.effective_at DESC
+    LIMIT 1
+) AS p ON true
+RETURNING reservation_id;
 
 -- name: LinkPendingReservation :exec
 INSERT INTO public.reservation_holds(facility_id,reservation_id,user_id,hold_id,reservation_status)

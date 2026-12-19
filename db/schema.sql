@@ -312,6 +312,41 @@ CREATE TABLE public.reservations (
 );
 CREATE INDEX reservations_user_idx ON public.reservations (user_id, facility_id);
 
+CREATE TABLE public.facility_cancellation_policies (
+    facility_id uuid NOT NULL REFERENCES public.facilities(id),
+    effective_at timestamptz NOT NULL,
+    customer_rule text NOT NULL,
+    closure_rule text NOT NULL,
+    PRIMARY KEY (facility_id, effective_at),
+    UNIQUE (facility_id, effective_at, customer_rule, closure_rule),
+    CONSTRAINT cancellation_effective_valid CHECK (isfinite(effective_at)),
+    CONSTRAINT cancellation_customer_valid CHECK (customer_rule IN ('before_start','at_least_24_hours_before','manual_review')),
+    CONSTRAINT cancellation_closure_valid CHECK (closure_rule IN ('full_refund','manual_review'))
+);
+
+CREATE UNIQUE INDEX reservations_owner_time_idx ON public.reservations (facility_id, id, user_id, created_at);
+CREATE TABLE public.reservation_cancellation_terms (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    reservation_created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    policy_effective_at timestamptz,
+    customer_rule text,
+    closure_rule text,
+    PRIMARY KEY (facility_id, reservation_id),
+    CONSTRAINT cancellation_booking_fk FOREIGN KEY (facility_id, reservation_id, user_id, reservation_created_at)
+        REFERENCES public.reservations (facility_id, id, user_id, created_at),
+    CONSTRAINT cancellation_policy_fk FOREIGN KEY (facility_id, policy_effective_at, customer_rule, closure_rule)
+        REFERENCES public.facility_cancellation_policies (facility_id, effective_at, customer_rule, closure_rule),
+    CONSTRAINT cancellation_terms_valid CHECK (
+        isfinite(reservation_created_at) AND (
+            (policy_effective_at IS NULL AND customer_rule IS NULL AND closure_rule IS NULL)
+            OR (policy_effective_at IS NOT NULL AND policy_effective_at <= reservation_created_at
+                AND customer_rule IS NOT NULL AND closure_rule IS NOT NULL)
+        )
+    )
+);
+
 -- Currency is inherited from the parent reservation. The product reference is
 -- for identity only: historic quoted prices must not follow current catalog edits.
 CREATE TABLE public.reservation_items (

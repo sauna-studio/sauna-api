@@ -158,6 +158,12 @@ REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_a
 REVOKE UPDATE,DELETE ON public.reservation_item_positions FROM sauna_app;
 REVOKE INSERT,UPDATE,DELETE ON public.reservation_holds FROM sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status) ON public.reservation_holds TO sauna_app;
+REVOKE UPDATE ON public.reservations FROM PUBLIC, sauna_app;
+REVOKE UPDATE (facility_id, id, created_at) ON public.reservations FROM PUBLIC, sauna_app;
+GRANT UPDATE (user_id, status, currency, total_minor) ON public.reservations TO sauna_app;
+REVOKE ALL ON public.facility_cancellation_policies, public.reservation_cancellation_terms FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.facility_cancellation_policies, public.reservation_cancellation_terms TO sauna_app;
+GRANT INSERT (facility_id, reservation_id, user_id, policy_effective_at, customer_rule, closure_rule) ON public.reservation_cancellation_terms TO sauna_app;
 REVOKE ALL ON public.passkey_request_windows FROM PUBLIC, sauna_app;
 REVOKE ALL (profile, started_at, attempts) ON public.passkey_request_windows FROM PUBLIC, sauna_app;
 GRANT SELECT (profile, started_at, attempts) ON public.passkey_request_windows TO sauna_app;
@@ -218,6 +224,7 @@ if psql_cmd sauna_confirmation_test sauna_ci_dev -c 'SELECT current_user' > "$ru
 fi
 grep -Fq 'pg_hba.conf rejects connection' "$run_dir/confirmation-denial.log"
 [[ -s "$run_dir/db/tests/016_confirmation_permissions.sql" && -s "$run_dir/db/tests/017_confirmation_history.sql" ]]
+[[ -s "$run_dir/db/tests/018_reservation_cancellation_terms.sql" ]]
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 count=0
 for file in "$run_dir"/db/tests/*.sql; do
@@ -226,6 +233,18 @@ for file in "$run_dir"/db/tests/*.sql; do
         # Only this rollback fixture needs to write the read-only availability inputs.
         psql_cmd sauna_admin sauna_atlas_replay -c "GRANT INSERT,UPDATE ON $availability_tables TO sauna_app; GRANT UPDATE ON public.inventory_hold_expirations TO sauna_app" > /dev/null
     fi
+    if [[ ${file##*/} == 018_reservation_cancellation_terms.sql ]]; then
+        # The app must not gain policy-writing privileges to test references.
+        psql_cmd sauna_admin sauna_atlas_replay <<'SQL' > /dev/null
+BEGIN;
+INSERT INTO public.facilities(id, name, time_zone)
+VALUES ('01800000-0000-4000-8000-000000000001', 'Synthetic policy', 'Asia/Tokyo');
+INSERT INTO public.facility_cancellation_policies VALUES
+    ('01800000-0000-4000-8000-000000000001', '2020-01-01T00:00:00Z', 'before_start', 'manual_review'),
+    ('01800000-0000-4000-8000-000000000001', '2099-01-01T00:00:00Z', 'manual_review', 'full_refund');
+COMMIT;
+SQL
+    fi
     if [[ ${file##*/} == 017_confirmation_history.sql ]]; then
         psql_cmd sauna_confirmation_test sauna_atlas_replay --file="$file" > "$run_dir/confirmation-test.log" 2>&1
     else
@@ -233,6 +252,14 @@ for file in "$run_dir"/db/tests/*.sql; do
     fi
     if [[ ${file##*/} == 008_availability.sql ]]; then
         psql_cmd sauna_admin sauna_atlas_replay -c "REVOKE INSERT,UPDATE ON $availability_tables FROM sauna_app; REVOKE UPDATE ON public.inventory_hold_expirations FROM sauna_app" > /dev/null
+    fi
+    if [[ ${file##*/} == 018_reservation_cancellation_terms.sql ]]; then
+        psql_cmd sauna_admin sauna_atlas_replay <<'SQL' > /dev/null
+BEGIN;
+DELETE FROM public.facility_cancellation_policies WHERE facility_id='01800000-0000-4000-8000-000000000001';
+DELETE FROM public.facilities WHERE id='01800000-0000-4000-8000-000000000001';
+COMMIT;
+SQL
     fi
     count=$((count + 1))
 done

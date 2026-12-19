@@ -31,11 +31,12 @@ AVAILABILITY_TABLES = ('product_sales_rules', 'product_openings', 'inventory_blo
 HOLD_TABLES = ('inventory_holds', 'inventory_hold_claims', 'inventory_hold_expirations')
 QUOTE_TABLES = ('cart_quotes', 'cart_quote_items')
 RESERVATION_LINKS = ('reservation_holds', 'reservation_item_positions')
+CANCELLATION_TABLES = ('facility_cancellation_policies', 'reservation_cancellation_terms')
 CHECKOUT_TABLES = ('checkout_attempts', 'checkout_completion_observations', 'checkout_event_receipts',
                    'checkout_refund_evidence', 'checkout_refund_history', 'checkout_confirmation_history',
                    'checkout_confirmation_roles')
 PASSKEY_TABLES = ('webauthn_challenges', 'passkey_credentials', 'passkey_request_windows')
-TABLES = PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CHECKOUT_TABLES + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
+TABLES = PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
 
 
 def guard(base='HEAD', directory=MIGRATIONS):
@@ -133,7 +134,7 @@ def atlas(args, config):
 def grant_app(database='sauna_local'):
     db.configure_role()
     audit = 'public.workspace_employment_revocation_audit'
-    names = ', '.join('public.' + name for name in TABLES if name not in PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CHECKOUT_TABLES and 'public.' + name != audit)
+    names = ', '.join('public.' + name for name in TABLES if name not in PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES and 'public.' + name != audit)
     availability = ', '.join('public.' + name for name in AVAILABILITY_TABLES)
     quotes = ', '.join('public.' + name for name in QUOTE_TABLES)
     holds = ', '.join('public.' + name for name in HOLD_TABLES)
@@ -154,6 +155,12 @@ REVOKE ALL (payment_status) ON public.reservation_holds FROM PUBLIC, sauna_app;
 GRANT SELECT, INSERT ON public.reservation_item_positions TO sauna_app;
 GRANT SELECT ON public.reservation_holds TO sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status) ON public.reservation_holds TO sauna_app;
+REVOKE UPDATE ON public.reservations FROM PUBLIC, sauna_app;
+REVOKE UPDATE (facility_id, id, created_at) ON public.reservations FROM PUBLIC, sauna_app;
+GRANT UPDATE (user_id, status, currency, total_minor) ON public.reservations TO sauna_app;
+REVOKE ALL ON public.facility_cancellation_policies, public.reservation_cancellation_terms FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.facility_cancellation_policies, public.reservation_cancellation_terms TO sauna_app;
+GRANT INSERT (facility_id, reservation_id, user_id, policy_effective_at, customer_rule, closure_rule) ON public.reservation_cancellation_terms TO sauna_app;
 REVOKE ALL ON public.passkey_request_windows FROM PUBLIC, sauna_app;
 REVOKE ALL (profile, started_at, attempts) ON public.passkey_request_windows FROM PUBLIC, sauna_app;
 GRANT SELECT (profile, started_at, attempts) ON public.passkey_request_windows TO sauna_app;

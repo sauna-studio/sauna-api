@@ -186,6 +186,9 @@ struct ReservationReadHTTPTests {
                 try #require(cancelled.status == .noContent)
                 tied.append(booking.reservationID)
             }
+            // Model two legacy reservations without terms. New reservations bind
+            // creation time to the policy snapshot and cannot be retimed.
+            try await f.execute("DELETE FROM public.reservation_cancellation_terms WHERE facility_id=\(f.facility)")
             try await f.execute("""
                 UPDATE public.reservations SET created_at=statement_timestamp()-interval '1 minute'
                 WHERE facility_id=\(f.facility)

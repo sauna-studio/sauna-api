@@ -1,6 +1,6 @@
 # 予約全体を取り消す場合の試算
 
-[API #117](https://github.com/sauna-studio/sauna-api/issues/117) は、期限内に全額入金されたと仮定した予約の取消料と返金額を、施設別の候補規定で比較する内部計算です。営業上の規定は未決定です。規定に既定値はなく、設定や試算結果を保存しません。公開API、予約状態、在庫、決済には影響しません。
+[API #117](https://github.com/sauna-studio/sauna-api/issues/117) は、期限内に全額入金されたと仮定した予約の取消料と返金額を、施設別の候補規定で比較する内部計算です。営業上の規定は未決定です。新規予約には作成時に該当する規定の有無と内容を保存します。試算は明示した規定を使い、計算結果を保存したり、予約状態・在庫・決済を変更したりしません。
 
 ## 3,200円の予約での比較
 
@@ -21,13 +21,30 @@
 - 予約、明細、規定、入金の施設や予約IDの食い違い、時刻の矛盾、通貨や合計の不一致、整数の桁あふれは入力エラーです。通貨は英大文字3文字で照合し、価格と合計は通貨の最小単位で扱います。
 - [決済前の取消](PENDING_RESERVATIONS.md) は従来どおりです。仮押さえ期限と同時またはそれ以降の入金は、[期限後の返金](CHECKOUT_ATTEMPTS.md) で扱い、ここで再計算しません。
 
-試験用の入金情報は予約確定を保証しません。実際の取消には [#26](https://github.com/sauna-studio/sauna-api/issues/26) での予約確定と、[#27](https://github.com/sauna-studio/sauna-api/issues/27) での規定保存・本人やスタッフの権限確認・取消理由の検証・返金済み額の照合・重複実行防止が必要です。
+試験用の入金情報は予約確定を保証しません。実際の取消には [#26](https://github.com/sauna-studio/sauna-api/issues/26) での予約確定と、[#27](https://github.com/sauna-studio/sauna-api/issues/27) での保存済み規定の照合・本人やスタッフの権限確認・取消理由の検証・返金済み額の照合・重複実行防止が必要です。
+
+## 予約に適用する規定
+
+[API #180](https://github.com/sauna-studio/sauna-api/issues/180) では、[ADR-0045](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0045-reservation-cancellation-terms.md) に従い、施設と仮押さえをロックした後の新しい文で予約と規定を保存します。待機中に発行者がコミットした版も読むため、分離レベルは `READ COMMITTED` に限ります。取引開始時刻やアプリの時計は使いません。
+
+1. 同じ施設で発効時刻が予約作成時刻以下の版を新しい順に1件選びます。予約と保存行の作成時刻は同じ `statement_timestamp()` です。提示する規定を利用者の入力で変更できる経路はありません。
+2. 発効時刻と2種類の規定を一緒に固定します。該当する版がなければ、3項目をすべて空にした行を1件保存します。途中で最終認可や期限の検査に失敗した場合は、予約、明細、規定、仮押さえの変更をすべて戻します。
+3. 再送では規定を選び直しません。新しい版を追加しても既存の保存行は変化しません。導入前の予約には保存行を追加しません。該当版なし、保存行なし、適用理由が保留のいずれでも金額は保留です。
+
+| 対象 | 保存する候補 | 意味 |
+| --- | --- | --- |
+| 顧客都合 | `before_start` | 開始前なら全額返金 |
+| 顧客都合 | `at_least_24_hours_before` | 開始の24時間前まで全額返金 |
+| 施設都合 | `full_refund` | 全額返金 |
+| それぞれ独立 | `manual_review` | 当該理由では金額を出さず確認に回す |
+
+試験専用の合成データで各候補を検証します。施設の運用設定や登録用の API はありません。将来の発行処理は同じ施設行をロックしてから新しい発効時刻で追記し、過去に遡って変更しない前提です。[DB の権限と制約](LOCAL_MIGRATIONS.md#予約時の取消規定) に加え、実際に返金する前には、保存内容が当時の最新の版に一致するかを再確認する必要があります。
 
 ## ローカル検証
 
 ```sh
 swift test --force-resolved-versions --filter CancellationPricingTests
-python3 scripts/local_integration_db.py --filter CancellationPricingIntegrationTests
+python3 scripts/local_integration_db.py --filter 'CancellationPricingIntegrationTests|ReservationCancellationTermsTests|ReservationHTTPTests'
 ```
 
 統合試験は使い捨てのPostgreSQL 18で予約を作成します。商品の価格を変更して非公開にした後、保存済み明細と模擬入金で試算し、在庫割当・予約・決済状態が維持され、決済試行が作られないことを確認します。
