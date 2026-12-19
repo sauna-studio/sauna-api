@@ -2,6 +2,7 @@ public import Hummingbird
 import OpenAPIHummingbird
 import OpenAPIRuntime
 import SaunaAPIContract
+import SaunaAPIDatabase
 public import ServiceLifecycle
 
 public func makeApplication(
@@ -10,10 +11,21 @@ public func makeApplication(
   services: [any Service] = [],
   traceHTTP: Bool = false
 ) throws -> some ApplicationProtocol {
+  try makeApplication(configuration: configuration, api: api, services: services,
+                      traceHTTP: traceHTTP, checkoutWebhook: nil)
+}
+
+func makeApplication(
+  configuration: ServerConfiguration,
+  api: ServiceAPI = .init(),
+  services: [any Service] = [],
+  traceHTTP: Bool = false,
+  checkoutWebhook: StripeCheckoutWebhook?
+) throws -> some ApplicationProtocol {
   let router = Router()
   var middlewares: [any ServerMiddleware] = []
   if traceHTTP { middlewares.append(LocalHTTPTracingMiddleware()) }
-  middlewares += [AuthTransportMiddleware(), PublicErrorMiddleware()]
+  middlewares += [StripeWebhookMiddleware(receiver: checkoutWebhook), AuthTransportMiddleware(), PublicErrorMiddleware()]
   try api.registerHandlers(on: router, middlewares: middlewares)
   return Application(
     router: router,
