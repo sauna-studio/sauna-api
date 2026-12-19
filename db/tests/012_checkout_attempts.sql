@@ -7,6 +7,10 @@ BEGIN
     IF session_user <> 'sauna_app' OR current_user <> 'sauna_app' THEN
         RAISE EXCEPTION 'Restricted checkout fixture connection required';
     END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conrelid=target AND conname='checkout_release_valid'
+          AND contype='c' AND convalidated AND conenforced
+    ) THEN RAISE EXCEPTION 'Checkout status check must cover existing and new rows'; END IF;
     IF NOT has_table_privilege(target,'SELECT')
        OR has_table_privilege(target,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
        OR EXISTS (
@@ -85,6 +89,26 @@ EXCEPTION WHEN check_violation OR unique_violation THEN
     IF actual <> expected THEN RAISE EXCEPTION 'Expected %, got %', expected, actual; END IF;
 END $$;
 
+-- Copy the real checks so a failing foreign key cannot mask the status check.
+CREATE TEMP TABLE checkout_checks (LIKE public.checkout_attempts INCLUDING CONSTRAINTS) ON COMMIT DROP;
+CREATE FUNCTION pg_temp.check_confirmation(site uuid, expected_state text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    entry public.checkout_attempts;
+    actual text;
+BEGIN
+    SELECT * INTO STRICT entry FROM public.checkout_attempts WHERE facility_id=site;
+    IF entry.state <> expected_state THEN RAISE EXCEPTION 'Expected %', expected_state; END IF;
+    entry.reservation_status := 'confirmed';
+    INSERT INTO checkout_checks SELECT entry.*;
+    IF expected_state <> 'paid_on_time' THEN RAISE EXCEPTION 'Confirmation with % succeeded', expected_state; END IF;
+EXCEPTION WHEN check_violation THEN
+    GET STACKED DIAGNOSTICS actual = CONSTRAINT_NAME;
+    IF actual <> 'checkout_release_valid' OR expected_state = 'paid_on_time' THEN
+        RAISE EXCEPTION 'Unexpected confirmation failure for % on %', expected_state, actual;
+    END IF;
+END $$;
+
 CREATE FUNCTION pg_temp.reject_expiration(site uuid)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE actual text;
@@ -113,6 +137,7 @@ DECLARE
     before_deadline timestamptz := deadline - interval '1 microsecond';
     charge bytea := decode(repeat('ab',32),'hex');
     entry public.checkout_attempts;
+    actual text;
 BEGIN
     INSERT INTO public.users(id) VALUES (customer), (other_customer);
     FOREACH site IN ARRAY ARRAY[a,b,c,unlinked] LOOP
@@ -131,6 +156,7 @@ BEGIN
         VALUES (a,booking,customer,'pending_payment',gen_random_uuid(),gen_random_uuid(),'JPY',100,deadline,started)
         RETURNING * INTO entry;
     IF entry.state <> 'creating' THEN RAISE EXCEPTION 'Unexpected initial state'; END IF;
+    PERFORM pg_temp.check_confirmation(a,'creating');
     PERFORM pg_temp.reject_evidence(b,booking,'observed',NULL,'checkout_evidence_attempt_fk');
     PERFORM pg_temp.reject_evidence(a,booking,'other',NULL,'checkout_evidence_kind_valid');
     PERFORM pg_temp.reject_evidence(a,booking,'charge',NULL,'checkout_evidence_kind_valid');
@@ -224,6 +250,7 @@ BEGIN
     PERFORM pg_temp.reject_result(a,'{"state":"open","session_id":"bad id"}','checkout_identifiers_valid');
     PERFORM pg_temp.reject_result(a,jsonb_build_object('state','open','session_id',repeat('a',256)),'checkout_identifiers_valid');
     UPDATE public.checkout_attempts SET state='open',session_id='synthetic_a' WHERE facility_id=a;
+    PERFORM pg_temp.check_confirmation(a,'open');
     PERFORM pg_temp.reject_expiration(a);
     PERFORM pg_temp.reject_result(b,'{"state":"open","session_id":"synthetic_a"}','checkout_session_unique');
     UPDATE public.checkout_attempts SET state='open',session_id='synthetic_b' WHERE facility_id=b;
@@ -240,10 +267,31 @@ BEGIN
     PERFORM pg_temp.reject_result(a,jsonb_build_object('state','paid_on_time','payment_id','payment_a','paid_at',deadline),
                                   'checkout_payment_valid');
     UPDATE public.checkout_attempts SET state='paid_on_time',payment_id='payment_a',paid_at=before_deadline WHERE facility_id=a;
+    PERFORM pg_temp.check_confirmation(a,'paid_on_time');
+    BEGIN
+        UPDATE public.reservation_holds SET payment_status='paid' WHERE facility_id=a AND reservation_id=booking;
+        RAISE EXCEPTION 'App marked a linked reservation as paid';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        UPDATE public.reservations SET status='confirmed' WHERE facility_id=a AND id=booking;
+        RAISE EXCEPTION 'App confirmed a booking using the attempt alone';
+    EXCEPTION WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS actual = CONSTRAINT_NAME;
+        IF actual <> 'reservation_holds_confirmation_valid' THEN
+            RAISE EXCEPTION 'Unexpected confirmation constraint %', actual;
+        END IF;
+    END;
+    IF (SELECT count(*) FROM public.reservation_holds
+        WHERE facility_id IN (a,b,c) AND reservation_id=booking
+          AND payment_status='not_started' AND reservation_status='pending_payment') <> 3 THEN
+        RAISE EXCEPTION 'Rejected confirmation modified a reservation';
+    END IF;
     PERFORM pg_temp.reject_expiration(a);
     PERFORM pg_temp.reject_result(b,jsonb_build_object('state','paid_on_time','payment_id','payment_a','paid_at',before_deadline),
                                   'checkout_payment_unique');
     UPDATE public.checkout_attempts SET state='payment_unresolved',payment_id='payment_b' WHERE facility_id=b;
+    PERFORM pg_temp.check_confirmation(b,'payment_unresolved');
     PERFORM pg_temp.reject_expiration(b);
     PERFORM pg_temp.reject_result(b,jsonb_build_object('state','refunding','payment_id','payment_b','paid_at',before_deadline,
                                   'refund_started_at',deadline),'checkout_payment_valid');
@@ -251,16 +299,21 @@ BEGIN
                                   'checkout_refund_valid');
     UPDATE public.checkout_attempts SET state='refunding',payment_id='payment_b',paid_at=deadline,refund_started_at=deadline
         WHERE facility_id=b;
+    PERFORM pg_temp.check_confirmation(b,'refunding');
     PERFORM pg_temp.reject_expiration(b);
     PERFORM pg_temp.reject_result(b,'{"state":"refunded"}','checkout_refund_valid');
     UPDATE public.checkout_attempts SET state='refund_failed' WHERE facility_id=b;
+    PERFORM pg_temp.check_confirmation(b,'refund_failed');
     PERFORM pg_temp.reject_expiration(b);
     UPDATE public.checkout_attempts SET state='refund_pending',refund_id='refund_b' WHERE facility_id=b;
+    PERFORM pg_temp.check_confirmation(b,'refund_pending');
     PERFORM pg_temp.reject_expiration(b);
     UPDATE public.checkout_attempts SET state='refunded' WHERE facility_id=b;
+    PERFORM pg_temp.check_confirmation(b,'refunded');
     PERFORM pg_temp.reject_result(c,jsonb_build_object('state','refund_pending','payment_id','payment_c','paid_at',deadline,
                                   'refund_started_at',deadline,'refund_id','refund_b'),'checkout_refund_unique');
     UPDATE public.checkout_attempts SET state='expired' WHERE facility_id=c;
+    PERFORM pg_temp.check_confirmation(c,'expired');
     UPDATE public.reservations SET status='expired' WHERE facility_id IN (b,c) AND id=booking;
     IF (SELECT count(*) FROM public.checkout_attempts WHERE reservation_id=booking AND reservation_status='expired') <> 2
        OR NOT EXISTS (SELECT 1 FROM public.checkout_attempts WHERE facility_id=a AND reservation_status='pending_payment') THEN
