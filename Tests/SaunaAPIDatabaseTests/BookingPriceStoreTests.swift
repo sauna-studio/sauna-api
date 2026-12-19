@@ -1,13 +1,13 @@
 import Foundation
 import PostgresNIO
+import SaunaAPITestSupport
 import Testing
 @testable import SaunaAPIDatabase
 
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated PostgreSQL fixture database"))
 struct BookingPriceStoreTests {
     @Test func quotesUseCurrentPublishedTermsAndDatabaseTimeWithinOneFacility() async throws {
-        let config = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
-        try await LocalDatabase.withClient(configuration: config, timeout: .seconds(30)) { pool in
+        try await FixtureDatabase.withClient(timeout: .seconds(30)) { pool in
             let first = UUID(), second = UUID(), product = UUID()
             let service = ProductCatalogService(client: pool)
             let opening = Date(timeIntervalSince1970: 4_102_444_800)

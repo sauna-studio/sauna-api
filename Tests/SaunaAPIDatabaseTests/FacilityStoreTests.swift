@@ -1,6 +1,7 @@
 import Foundation
 import Logging
 import PostgresNIO
+import SaunaAPITestSupport
 import Testing
 @testable import SaunaAPIDatabase
 @testable import SaunaAPIIdentity
@@ -30,8 +31,7 @@ private func execute(_ query: PostgresQuery, on connection: PostgresConnection) 
 }
 
 private func withFacilityFixture(_ body: @escaping @Sendable (FacilityFixture) async throws -> Void) async throws {
-    let configuration = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
-    try await LocalDatabase.withClient(configuration: configuration, timeout: .seconds(20)) { client in
+    try await FixtureDatabase.withClient(timeout: .seconds(20)) { client in
         try await client.withConnection { connection in
             // Pin all fixture SQL and store queries to the same transaction. No
             // fixture commits or cleanup deletes ever touch persistent rows.
@@ -88,8 +88,7 @@ struct FacilityStoreTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires explicit local PostgreSQL password file"))
     func publicPoolExecutorDeniesUnassociatedSubjectWithoutMutations() async throws {
-        let configuration = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
-        try await LocalDatabase.withClient(configuration: configuration) { client in
+        try await FixtureDatabase.withClient { client in
             let store = FacilityStore(client: client, subject: VerifiedSubject(userID: UUID()), facilityID: UUID())
             await expectStoreError(.notAvailable) { try await store.listProducts() }
             await expectStoreError(.notAvailable) { try await store.product(id: UUID()) }
@@ -178,15 +177,14 @@ struct FacilityStoreTests {
     }
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires explicit local PostgreSQL password file"))
     func poolLifetimePreservesClosedDomainRejections() async throws {
-        let configuration = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
         do {
-            _ = try await LocalDatabase.withClient(configuration: configuration) { client in
+            _ = try await FixtureDatabase.withClient { client in
                 try await FacilityStore(client: client, subject: VerifiedSubject(userID: UUID()), facilityID: UUID()).listProducts()
             }
             Issue.record("Expected fixed facility rejection outside pool lifetime")
         } catch { #expect(error as? FacilityStoreError == .notAvailable) }
         do {
-            _ = try await LocalDatabase.withClient(configuration: configuration) { client in
+            _ = try await FixtureDatabase.withClient { client in
                 try await PasskeyChallengeStore(client: client, relyingParty: .customer).consume(id: UUID(), purpose: .authentication, binding: .generate())
             }
             Issue.record("Expected fixed challenge rejection outside pool lifetime")

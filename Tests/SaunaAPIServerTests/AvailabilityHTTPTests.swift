@@ -4,6 +4,7 @@ import HummingbirdTesting
 import NIOCore
 import PostgresNIO
 import SaunaAPIDatabase
+import SaunaAPITestSupport
 import Testing
 @testable import SaunaAPIServer
 
@@ -103,8 +104,7 @@ private struct AvailabilityFixture: Sendable {
 }
 
 private func withAvailability(_ body: @escaping @Sendable (AvailabilityFixture, any TestClientProtocol) async throws -> Void) async throws {
-    let config = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
-    try await LocalDatabase.withClient(configuration: config, timeout: .seconds(30)) { pool in
+    try await FixtureDatabase.withClient(timeout: .seconds(30)) { pool in
         let fixture = AvailabilityFixture(pool: pool)
         try await fixture.execute("""
             INSERT INTO public.facilities(id,name,time_zone)

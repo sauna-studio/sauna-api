@@ -1,6 +1,7 @@
 import Foundation
 import Logging
 import PostgresNIO
+import SaunaAPITestSupport
 import Testing
 @testable import SaunaAPIDatabase
 
@@ -179,8 +180,7 @@ private struct EmploymentFixture: Sendable {
 }
 
 private func withEmploymentFixture(_ body: @escaping @Sendable (EmploymentFixture) async throws -> Void) async throws {
-    let configuration = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
-    try await LocalDatabase.withClient(configuration: configuration, timeout: .seconds(30)) { pool in
+    try await FixtureDatabase.withClient(timeout: .seconds(30)) { pool in
         let fixture = EmploymentFixture(pool: pool)
         do {
             try await fixture.setup()

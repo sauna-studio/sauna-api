@@ -10,6 +10,10 @@
 
 ## Swift 統合試験で失敗箇所を調べる
 
+[#182](https://github.com/sauna-studio/sauna-api/issues/182) の [FixtureDatabase](../Tests/SaunaAPITestSupport/FixtureDatabase.swift) を通る施設・予約・認証の試験は `scripts/local_integration_db.py` から実行する。接続先を自動で置き換えず、ホスト `127.0.0.1`、ポート `55433`、DB `sauna_atlas_replay`、ユーザー `sauna_app`、パスワードファイルの絶対パスを明示した場合だけ接続を試みる。既定ポートの既存 DB へは向けない。
+
+接続後も PostgreSQL 18 の使い捨て環境の印、接続ユーザー、管理権限の有無、試験専用の削除権限を確認してから準備に入る。不一致なら後片付けにも入らない。これは誤接続を防ぐ検査で、認証を代替しない。診断と、別の DB を使用する制限権限・入金確定ワーカーの検証は別経路で行う。
+
 [Issue #111](https://github.com/sauna-studio/sauna-api/issues/111) の切り分けには、Apple `container` と承認済みのローカルアプリ用パスワードファイルを使う。各実行で専用ポート 55433 に新しい PostgreSQL 18 の VM を起動する。以下は上から順に実行し、先に観測なしの結果を確認する。
 
 ```sh

@@ -7,13 +7,10 @@ import PostgresNIO
 import SaunaAPIDatabase
 @testable import SaunaAPIIdentity
 @testable import SaunaAPIServer
+import SaunaAPITestSupport
 import Testing
 
-let isolatedPasskeyDatabase: Bool = {
-    let env = ProcessInfo.processInfo.environment
-    return env["PGDATABASE"] == "sauna_atlas_replay" && env["PGHOST"] == "127.0.0.1"
-        && env["PGPORT"] == "55433" && env["PGUSER"] == "sauna_app" && env["PGPASSWORD_FILE"] != nil
-}()
+let isolatedPasskeyDatabase = FixtureDatabase.isTarget(ProcessInfo.processInfo.environment)
 
 private let customer = LocalPasskeyRelyingParty.customer.origin
 private let staff = LocalPasskeyRelyingParty.staff.origin
@@ -23,21 +20,21 @@ private func withPasskeyServers(
     _ test: @escaping @Sendable (PostgresClient, any TestClientProtocol, any TestClientProtocol) async throws -> Void
 ) async throws {
     try #require(isolatedPasskeyDatabase)
-    let configuration = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
-    try await LocalDatabase.withClient(configuration: configuration, timeout: .seconds(20)) { pool in
-        let other = configuration.makeClient()
-        let first = try makeApplication(configuration: .init(), api: .init(authenticationClient: pool))
-        let second = try makeApplication(configuration: .init(), api: .init(authenticationClient: other), services: [other])
-        try await first.test(.live) { a in
-            try await second.test(.live) { b in
-                try await setWindows(pool, customerAttempts: 0)
-                do {
-                    try await test(pool, a, b)
-                } catch {
+    try await FixtureDatabase.withClient(timeout: .seconds(20)) { pool in
+        try await FixtureDatabase.withClient(timeout: .seconds(20)) { other in
+            let first = try makeApplication(configuration: .init(), api: .init(authenticationClient: pool))
+            let second = try makeApplication(configuration: .init(), api: .init(authenticationClient: other))
+            try await first.test(.live) { a in
+                try await second.test(.live) { b in
                     try await setWindows(pool, customerAttempts: 0)
-                    throw error
+                    do {
+                        try await test(pool, a, b)
+                    } catch {
+                        try await setWindows(pool, customerAttempts: 0)
+                        throw error
+                    }
+                    try await setWindows(pool, customerAttempts: 0)
                 }
-                try await setWindows(pool, customerAttempts: 0)
             }
         }
     }

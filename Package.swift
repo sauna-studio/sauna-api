@@ -53,9 +53,15 @@ let package = Package(
       ],
       swiftSettings: swiftSettings
     ),
+    .target(
+      name: "SaunaAPITestSupport",
+      dependencies: [.target(name: "SaunaAPIDatabase")],
+      path: "Tests/SaunaAPITestSupport",
+      swiftSettings: swiftSettings
+    ),
     .testTarget(
       name: "SaunaAPIIdentityTests",
-      dependencies: [.target(name: "SaunaAPIDatabase")],
+      dependencies: [.target(name: "SaunaAPIDatabase"), .target(name: "SaunaAPITestSupport")],
       swiftSettings: swiftSettings
     ),
     .target(
@@ -70,7 +76,7 @@ let package = Package(
     ),
     .testTarget(
       name: "SaunaAPIDatabaseTests",
-      dependencies: [.target(name: "SaunaAPIDatabase")],
+      dependencies: [.target(name: "SaunaAPIDatabase"), .target(name: "SaunaAPITestSupport")],
       swiftSettings: swiftSettings
     ),
     .target(
@@ -107,6 +113,7 @@ let package = Package(
       name: "SaunaAPIServerTests",
       dependencies: [
         .target(name: "SaunaAPI"),
+        .target(name: "SaunaAPITestSupport"),
         .product(name: "HummingbirdTesting", package: "hummingbird"),
       ],
       resources: [.copy("Fixtures")],
