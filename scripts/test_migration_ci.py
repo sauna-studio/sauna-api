@@ -23,8 +23,13 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             'scripts/migration_replay.sh': '#!/bin/bash\nexit 0\n',
             'db/confirmation/001_candidates.sql': 'SELECT 1;',
             'db/confirmation/001_reader_grants.sql': 'SELECT 2;',
+            'db/confirmation/002_allocations.sql': 'SELECT 4;',
+            'db/confirmation/002_apply.sql': 'SELECT 5;',
+            'db/confirmation/002_outcome.sql': 'SELECT 6;',
+            'db/confirmation/002_writer_grants.sql': 'SELECT 7;',
             'scripts/confirmation_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/fixtures/confirmation_candidates.sql': 'SELECT 3;',
+            'scripts/fixtures/confirmation_effects.sql': 'SELECT 8;',
         }.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -95,12 +100,16 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.fixture(root)
-            path = root / 'db/confirmation/001_candidates.sql'
-            path.unlink()
-            path.symlink_to(root / 'db/schema.sql')
-            with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
-                with self.assertRaisesRegex(RuntimeError, 'symlink'):
-                    ci.validated_inputs()
+            for path in sorted((root / 'db/confirmation').glob('*.sql')):
+                with self.subTest(path=path):
+                    contents = path.read_bytes()
+                    path.unlink()
+                    path.symlink_to(root / 'db/schema.sql')
+                    with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
+                        with self.assertRaisesRegex(RuntimeError, 'symlink'):
+                            ci.validated_inputs()
+                    path.unlink()
+                    path.write_bytes(contents)
 
     def test_snapshot_excludes_git_local_secrets_and_unrelated_entries(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -113,15 +122,18 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 path.write_text('NOT AN INPUT')
             with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
                 snapshot = ci.validated_inputs()
-            self.assertEqual(len(snapshot), 10)
+            self.assertEqual(len(snapshot), 15)
             staged = root / 'stage'
             ci.stage_inputs(staged, snapshot)
             self.assertEqual(sorted(str(p.relative_to(staged)) for p in staged.rglob('*') if p.is_file()), [
                 'audit-retention-apply.sql', 'audit-retention-marker.sql', 'audit-retention-preview.sql',
                 'db/confirmation/001_candidates.sql', 'db/confirmation/001_reader_grants.sql',
+                'db/confirmation/002_allocations.sql', 'db/confirmation/002_apply.sql',
+                'db/confirmation/002_outcome.sql', 'db/confirmation/002_writer_grants.sql',
                 'db/migrations/20261101000000_fixture.sql', 'db/migrations/atlas.sum', 'db/postgresql-prerequisites.json',
                 'db/schema.sql', 'db/tests/001_fixture.sql', 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
-                'replay.sh', 'scripts/confirmation_replay.sh', 'scripts/fixtures/confirmation_candidates.sql'])
+                'replay.sh', 'scripts/confirmation_replay.sh', 'scripts/fixtures/confirmation_candidates.sql',
+                'scripts/fixtures/confirmation_effects.sql'])
             # Later source edits cannot change already validated snapshot bytes.
             (root / 'db/schema.sql').write_text('CHANGED AFTER SNAPSHOT')
             self.assertEqual((staged / 'db/schema.sql').read_text(), 'CREATE TABLE fixture(id int);')
