@@ -54,11 +54,11 @@ verify_cancellation_owner() {
             ('cancellation_refund_starts','facility_id reservation_id request_id refund_minor accepted_at refund_key started_at','reservation_id','facility_id reservation_id request_id refund_minor accepted_at refund_key started_at'),
             ('cancellation_refund_targets','facility_id reservation_id request_id refund_key started_at create_key session_id payment_id currency refund_minor checkout_created_at expires_at paid_at','reservation_id','facility_id reservation_id request_id refund_key started_at create_key session_id payment_id currency refund_minor checkout_created_at expires_at paid_at'),
             ('checkout_refund_evidence',NULL,NULL,'facility_id reservation_id kind charge_digest'),
-            ('cancellation_refund_dispatches','facility_id reservation_id charge_digest',NULL,'facility_id reservation_id request_id refund_key started_at charge_digest authorized_at'),
+            ('cancellation_refund_dispatches','facility_id reservation_id request_id refund_key started_at charge_digest authorized_at',NULL,'facility_id reservation_id request_id refund_key started_at charge_digest authorized_at'),
             ('cancellation_refund_stops','facility_id reservation_id reason',NULL,'facility_id reservation_id request_id refund_key started_at reason'),
-            ('cancellation_refund_results','facility_id reservation_id',NULL,NULL),
+            ('cancellation_refund_results','facility_id reservation_id request_id refund_minor result refund_key started_at refund_id resolved_at',NULL,'facility_id reservation_id request_id refund_minor accepted_at result refund_key started_at refund_id resolved_at'),
             ('cancellation_inventory_releases','facility_id reservation_id',NULL,NULL),
-            ('refund_bindings','facility_id reservation_id',NULL,NULL)"
+            ('refund_bindings','refund_id facility_id reservation_id payment_id paid_at expires_at request_id',NULL,'refund_id facility_id reservation_id payment_id paid_at expires_at request_id')"
         ;;
     *) return 1 ;;
     esac
@@ -125,6 +125,7 @@ install_cancellation() {
         $(cat "$run_dir/db/cancellation/002_allocations.sql")
         $(cat "$run_dir/db/cancellation/002_accept.sql")
         GRANT EXECUTE ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid),
+            customer_cancellation.payment_clear(uuid,uuid,text,boolean),
             customer_cancellation.booking_basis(uuid,uuid,uuid,boolean),
             customer_cancellation.current_claims(uuid,uuid,uuid,uuid),
             customer_cancellation.claims_match(uuid,uuid,uuid,uuid) TO sauna_release_owner,sauna_dispatch_owner;
@@ -147,7 +148,7 @@ verify_cancellation_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=10 AND count(*)=10 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=11 AND count(*)=11 AND bool_and((
             p.proowner='sauna_cancellation_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND a.restricted AND NOT p.proleakproof
@@ -167,7 +168,8 @@ verify_cancellation_functions() {
                 WHEN p.oid='customer_cancellation.current_claims(uuid,uuid,uuid,uuid)'::regprocedure THEN
                     NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND a.grantees=$shared
                     AND p.prorettype='public.cancellation_claim_snapshots'::regtype
-                WHEN p.oid='customer_cancellation.claims_match(uuid,uuid,uuid,uuid)'::regprocedure THEN
+                WHEN p.oid IN ('customer_cancellation.claims_match(uuid,uuid,uuid,uuid)'::regprocedure,
+                               'customer_cancellation.payment_clear(uuid,uuid,text,boolean)'::regprocedure) THEN
                     NOT p.prosecdef AND p.provolatile='s' AND NOT p.proretset AND a.grantees=$shared
                     AND p.prorettype='boolean'::regtype
                 WHEN p.oid='customer_cancellation.booking_basis(uuid,uuid,uuid,boolean)'::regprocedure THEN
@@ -201,7 +203,7 @@ cancellation_case() {
     local suffix
     suffix=$(printf '%012d' "$1")
     site=$cancel_east
-    case "$1" in 18|20|22) site=$cancel_west ;; esac
+    case "$1" in 18|20|22|36|38) site=$cancel_west ;; esac
     booking="02000001-0000-4000-8000-$suffix"
     customer="02000002-0000-4000-8000-$suffix"
     request="02000003-0000-4000-8000-$suffix"
@@ -401,6 +403,7 @@ for actor in sauna_cancel_east sauna_cancel_west sauna_cancel_unused; do
     expect_denial "$actor" 'SELECT * FROM public.cancellation_claim_snapshots'
     expect_denial "$actor" 'SELECT * FROM customer_cancellation.current_claims(NULL,NULL,NULL,NULL)'
     expect_denial "$actor" 'SELECT customer_cancellation.claims_match(NULL,NULL,NULL,NULL)'
+    expect_denial "$actor" 'SELECT customer_cancellation.payment_clear(NULL,NULL,NULL,NULL)'
     expect_denial "$actor" 'INSERT INTO public.reservation_cancellations DEFAULT VALUES'
     expect_denial "$actor" 'UPDATE public.cancellation_request_roles SET enabled=true'
     expect_denial "$actor" "SELECT customer_cancellation.require_facility('$site')"
@@ -617,9 +620,9 @@ assert_result sauna_admin "SELECT count(*) FROM public.reservations r
     JOIN public.inventory_holds h ON h.facility_id=l.facility_id AND h.id=l.hold_id
     JOIN public.checkout_attempts a ON a.facility_id=r.facility_id AND a.reservation_id=r.id
     WHERE r.facility_id IN ('$cancel_east','$cancel_west') AND r.status='confirmed' AND l.payment_status='paid'
-      AND h.state='confirmed' AND a.state='paid_on_time'" 30
+      AND h.state='confirmed' AND a.state='paid_on_time'" 44
 assert_result sauna_admin "SELECT count(*) FROM public.inventory_claims
-    WHERE facility_id IN ('$cancel_east','$cancel_west') AND released_at IS NULL" 63
+    WHERE facility_id IN ('$cancel_east','$cancel_west') AND released_at IS NULL" 91
 for relation in cancellation_refund_starts cancellation_refund_results cancellation_inventory_releases; do
     assert_result sauna_admin "SELECT count(*) FROM public.$relation WHERE facility_id IN ('$cancel_east','$cancel_west')" 0
 done

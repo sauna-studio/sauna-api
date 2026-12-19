@@ -42,6 +42,31 @@ END;
 $locks$;
 REVOKE ALL ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid) FROM PUBLIC;
 
+-- After refund success the original evidence is still relevant even
+-- when the seats are no longer held. Do not require live allocations
+-- to read a dispute or an independent refund observation.
+CREATE OR REPLACE FUNCTION customer_cancellation.payment_clear(
+    requested uuid, booking uuid, expected_payment text, dispatched boolean
+)
+RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp AS $payment$
+    SELECT expected_payment IS NOT NULL AND dispatched IS NOT NULL
+      AND NOT EXISTS (SELECT FROM public.checkout_event_receipts AS other
+                      WHERE other.facility_id=requested AND other.reservation_id=booking
+                        AND other.paid AND other.payment_id IS DISTINCT FROM expected_payment)
+      AND NOT EXISTS (SELECT FROM public.checkout_confirmation_history AS stop
+                      WHERE stop.facility_id=requested AND stop.reservation_id=booking AND stop.kind<>'confirmed')
+      -- Only a protected dispatch accounts for a single charge. The
+      -- callers accepting a cancellation or releasing without a refund
+      -- never have a dispatch and still require zero evidence rows.
+      AND (SELECT count(*) FROM public.checkout_refund_evidence AS x
+           WHERE x.facility_id=requested AND x.reservation_id=booking)
+          =CASE WHEN dispatched THEN 1 ELSE 0 END
+      AND NOT EXISTS (SELECT FROM public.checkout_refund_history AS x
+                      WHERE x.facility_id=requested AND x.reservation_id=booking);
+$payment$;
+REVOKE ALL ON FUNCTION customer_cancellation.payment_clear(uuid,uuid,text,boolean) FROM PUBLIC;
+
 -- Both application and settlement must recheck the same payment, policy
 -- and stop records. Each caller supplies its own facility authorization.
 CREATE OR REPLACE FUNCTION customer_cancellation.booking_basis(
@@ -89,19 +114,7 @@ SET search_path = pg_catalog, pg_temp AS $basis$
       AND NOT EXISTS (SELECT FROM public.facility_cancellation_policies AS newer
                       WHERE newer.facility_id=r.facility_id AND newer.effective_at>v.effective_at
                         AND newer.effective_at<=r.created_at)
-      AND NOT EXISTS (SELECT FROM public.checkout_event_receipts AS other
-                      WHERE other.facility_id=a.facility_id AND other.reservation_id=a.reservation_id
-                        AND other.paid AND other.payment_id IS DISTINCT FROM a.payment_id)
-      AND NOT EXISTS (SELECT FROM public.checkout_confirmation_history AS stop
-                      WHERE stop.facility_id=a.facility_id AND stop.reservation_id=a.reservation_id AND stop.kind<>'confirmed')
-      -- Only a protected dispatch accounts for a single charge. The
-      -- callers accepting a cancellation or releasing without a refund
-      -- never have a dispatch and still require zero evidence rows.
-      AND (SELECT count(*) FROM public.checkout_refund_evidence AS x
-           WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
-          =CASE WHEN dispatched THEN 1 ELSE 0 END
-      AND NOT EXISTS (SELECT FROM public.checkout_refund_history AS x
-                      WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
+      AND customer_cancellation.payment_clear(requested,booking,a.payment_id,dispatched)
       AND checkout_confirmation.allocations_match(r.facility_id,r.id,h.id,q.id,a.total_minor);
 $basis$;
 REVOKE ALL ON FUNCTION customer_cancellation.booking_basis(uuid,uuid,uuid,boolean) FROM PUBLIC;
