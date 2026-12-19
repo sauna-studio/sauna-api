@@ -41,7 +41,7 @@ Linux APIとPostgreSQL 18の実接続は、検証用の同一Apple container VM�
 .venv/bin/python scripts/local_linux_api_db.py --api-image sauna-api:local
 ```
 
-この検証ではAPIからループバックで一時PostgreSQLへ接続し、登録オプションHTTPレスポンスに対応する行をDB側で確認します。
+[#146](https://github.com/sauna-studio/sauna-api/issues/146) の検証では一時 VM 内に制限権限の DB `sauna_employment_worker_test` を作り、API から VM のループバックで接続します。社員再確認のワーカーは起動しません。登録オプションが HTTP 200 を返した後、DB 所有者がローカルソケットから同じ DB のチャレンジと初回登録情報を照合します。両方が返信の ID に対応する1件ずつであること、アプリにチャレンジ・認証情報の削除権限や監査行の参照・削除権限がないこと、SIGTERM で API が正常終了することを確認します。既存 DB は使いません。
 
 HTTPトレースは `SAUNA_LOCAL_OTLP_HOST` を指定した場合のみ、OTLP/HTTPの `4318/v1/traces` に送信します。APIは生成済みのOpenAPI operation IDとHTTPステータスを記録します。検証でCollectorを併用する場合は、専用の `container network create --internal` ネットワークに信頼できるCollectorを配置し、上の検証コマンドに `--network <名前> --collector-ip <CollectorのIPv4>` を追加します。このローカル経路は平文HTTPです。
 
@@ -65,21 +65,31 @@ service:
 
 ```sh
 collector_name="sauna-otel-test-$(uuidgen | tr '[:upper:]' '[:lower:]')"
-container network create --internal "$collector_name"
+collector_label="studio.sauna.local-collector"
+container network create --internal --label "$collector_label=$collector_name" "$collector_name"
 container run -d --name "$collector_name" --network "$collector_name" --no-dns \
-  --read-only --cap-drop ALL \
+  --label "$collector_label=$collector_name" --read-only --cap-drop ALL \
   --mount "type=bind,source=$OTEL_CONFIG_DIR,target=/probe,readonly" \
-  docker.io/otel/opentelemetry-collector:0.165.0 --config=/probe/otel.yaml
+  ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea \
+  --config=/probe/otel.yaml
 container ls
 # COLLECTOR_IP に上で表示された Collector の IPv4 を設定する。
 .venv/bin/python scripts/local_linux_api_db.py --api-image sauna-api:local \
   --network "$collector_name" --collector-ip "$COLLECTOR_IP"
-container logs "$collector_name"
-container delete --force "$collector_name"
-container network delete "$collector_name"
+# 合成データ専用の Collector の出力だけをローカルで検査する。
+container inspect "$collector_name" | jq -e --arg name "$collector_name" --arg key "$collector_label" \
+  'length == 1 and .[0].configuration.id == $name and .[0].configuration.labels[$key] == $name' >/dev/null &&
+  container logs "$collector_name" 2>&1 | grep -E 'service.name: Str\(sauna-api\)|Name +: (getHealth|beginPasskeyRegistration)$|http.response.status_code: Int\(200\)'
+# 所有ラベルと名前が一致する場合だけ片付ける。
+container inspect "$collector_name" | jq -e --arg name "$collector_name" --arg key "$collector_label" \
+  'length == 1 and .[0].configuration.id == $name and .[0].configuration.labels[$key] == $name' >/dev/null &&
+  container delete --force "$collector_name"
+container network inspect "$collector_name" | jq -e --arg name "$collector_name" --arg key "$collector_label" \
+  'length == 1 and .[0].configuration.name == $name and .[0].configuration.labels[$key] == $name' >/dev/null &&
+  container network delete "$collector_name"
 ```
 
-`OTEL_CONFIG_DIR` には `otel.yaml` のある一時ディレクトリの絶対パスを指定します。秘密情報を含まないこのディレクトリと設定ファイルには、CollectorのUID 10001がアクセスできるよう、それぞれ0755と0644を設定します。Collectorの出力で `service.name=sauna-api`、`getHealth`、`beginPasskeyRegistration` のスパンとHTTPステータスを確認します。
+`OTEL_CONFIG_DIR` には `otel.yaml` のある一時ディレクトリの絶対パスを指定します。秘密情報を含まないこのディレクトリと設定ファイルには、CollectorのUID 10001がアクセスできるよう、それぞれ0755と0644を設定します。上の例では [Collector Contrib 0.165.0](https://github.com/open-telemetry/opentelemetry-collector-releases/releases/tag/v0.165.0) と `jq` を使います。実際の受信は、Collector で `service.name=sauna-api`、`getHealth` と `beginPasskeyRegistration` の各スパンと HTTP 200 を確認して判断します。接続試験の成功だけで配送成功とは判断しません。DB と outbox のトレースやメトリクスはこの検証に含めません。
 
 ## 検証
 
