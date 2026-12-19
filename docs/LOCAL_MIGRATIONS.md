@@ -173,14 +173,18 @@ psql -X -w --single-transaction --set=ON_ERROR_STOP=1 \
 
 [#193](https://github.com/sauna-studio/sauna-api/issues/193) の結合試験は `python3 scripts/local_integration_db.py --cancellation-worker` で単独実行する。通常・監査制限・入金確定用の試験と同じホストポート 55433 を使うため、並行実行しない。テスト名のフィルターや観測モードは指定できない。
 
-- 所有ラベル付きの Apple container に新しい PostgreSQL 18 の DB `sauna_cancellation_worker_test` を用意する。顧客の確認に限った通常接続と一施設の取消専用接続で別の一時パスワードを使う。既存 DB・既存パスワードを使わない。テスト専用の合成セッションは実行 ID とは別に毎回生成し、ホストの非公開ファイルに限定する。照合値だけを VM に渡し、準備後に受け渡し用のファイルを削除する。
-- socket のみの段階で二つの接続に対する表・列・関数の権限、登録施設、受理・返金・解放履歴の初期状態を確認する。入金確定から再利用するのは呼出者権限で動く割当検査だけ。peer の設置用の対応を取り除いた後、専用 DB の2ロールだけに SCRAM を許可する。ホストへの公開は loopback のみ。
+- 所有ラベル付きの Apple container に新しい PostgreSQL 18 の DB `sauna_cancellation_worker_test` を用意する。顧客の確認に限った通常接続、一施設の取消申請、同施設の返金送信でそれぞれ別の一時パスワードを使う。既存 DB・既存パスワードを使わない。テスト専用の合成セッションは実行 ID とは別に毎回生成し、ホストの非公開ファイルに限定する。照合値だけを VM に渡し、準備後に受け渡し用のファイルを削除する。
+- socket のみの段階で表・列・関数の権限、登録施設、受理・返金・解放履歴の初期状態を確認する。入金確定から再利用するのは呼出者権限で動く割当検査だけ。peer の設置用の対応を取り除いた後、専用 DB の3ロールだけに SCRAM を許可する。ホストへの公開は loopback のみ。
 - [Swift 試験](../Tests/SaunaAPIServerTests/CancellationWorkerDatabaseTests.swift) は実行 ID、DB、ロール、権限を検査し、顧客と申請の照合、期限・失効、同一申請の並行呼び出し、応答消失を確認する。セッション・認証情報の失効は対象の接続が実際にロックを待っていることを確かめてから確定する。同一申請の競合での DB の待機は上記の socket 試験でも確認する。パスキーの署名はこの合成データでは検証しない。
 - 障害は認証と接続確認の後、試験用のクライアントだけで応答を破棄する。初回受理の SQL 応答を失う場合と COMMIT 応答を失う場合で、旧接続の終了と別の接続、関数の呼出回数を確認する。Swift の終了コードと今回の完了記録1件を要求し、失敗時にも所有者を確認して VM を片付ける。ホストや通常 DB の実行でこの専用試験がスキップされた場合、成功件数に数えない。
 
+[#213](https://github.com/sauna-studio/sauna-api/issues/213) の[送信専用接続の試験](../Tests/SaunaAPIServerTests/CancellationRefundDatabaseTests.swift) は同じコマンドの最後に実行する。顧客による受理後、別々の接続から同じ申請を照会し、初回の許可を確定できた呼び出しだけが送信する。通信は模擬し、送信処理の記録には実際の PostgreSQL 18 を使う。照会中に上限1のプールから接続を再取得し、許可の SQL 応答と COMMIT 応答をそれぞれ破棄して、関数の実行回数、再接続、別接続での許可の有無、送信回数を検査する。
+
+送信ログインは `cancellation_refund` の準備・許可・停止・結果保存・照会の5関数だけを使う。申請側の内部5関数の実行権限はログインできない送信関数の所有者に追加する。申請と送信の試験が両方完了してから、今回の実行 ID を含む完了記録を1件出力する。
+
 ### 返金不要の取消で全割当を解放する
 
-[#195](https://github.com/sauna-studio/sauna-api/issues/195) は [移行](../db/migrations/20261219145122_cancellation_release_roles.sql) で空の `cancellation_release_roles` を追加する。登録時の既定は無効。[権限設定](../db/cancellation/003_release_grants.sql) と [関数](../db/cancellation/003_release.sql) は使い捨ての socket 試験だけに導入する。顧客の申請用、入金確定用の Swift 試験に解放の権限を追加しない。
+[#195](https://github.com/sauna-studio/sauna-api/issues/195) は [移行](../db/migrations/20261219145122_cancellation_release_roles.sql) で空の `cancellation_release_roles` を追加する。登録時の既定は無効。[権限設定](../db/cancellation/003_release_grants.sql) は送信に共通の読み取り・行ロックも含むため、取消申請の Swift 試験でも導入する。解放の所有者はログインできず、解放用のログイン・施設登録と [関数](../db/cancellation/003_release.sql) は使い捨ての socket 試験だけに導入する。
 
 - 専用ログインの名前・OID・施設・有効状態、ロール属性と双方向の所属を検査する。ログインに表の直接権限を与えず、返金不要と全額返金後のそれぞれに、完了と結果照会の2関数だけを公開する。関数所有者にはセッション・Passkey の権限を与えない。業務データで書き換えるのは対象の `inventory_claims.released_at` だけ。他の列の UPDATE 権限は行ロックに必要になる。通常アプリの既存の在庫操作権限は変えない。
 - `complete_without_refund` は、施設・予約・申請を指定する。受理済みの本人を取得し、申請時と同じ順で予約一式をロックする。待機後に完了記録を再照会する。未完了なら、[受理時と共通の照合](../db/cancellation/002_accept.sql) で元の入金、最初の利用、規定、停止情報を確認する。受理時の金額と [割当履歴](../db/cancellation/002_allocations.sql) がすべて一致した場合だけ、返金不要、全割当の解放、完了を一括で確定する。更新件数が不足した場合も途中の変更を残さない。

@@ -105,7 +105,8 @@ class ConfirmationIntegrationTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 worker.run_swift([], integration.ROOT, Path('synthetic'), 'current')
             with self.assertRaises(RuntimeError):
-                cancellation_database.run_swift([], integration.ROOT, Path('first'), Path('second'), Path('third'), 'current')
+                cancellation_database.run_swift([], integration.ROOT, Path('first'), Path('second'),
+                                                Path('third'), Path('fourth'), 'current')
         self.assertEqual(self.output.getvalue() + self.errors.getvalue(), '')
 
     def test_only_isolated_credentials_reach_worker_and_failure_cleans_up(self):
@@ -171,7 +172,7 @@ class ConfirmationIntegrationTests(unittest.TestCase):
             self.cleanup.reset_mock()
             directory = owner = None
             events = []
-            names = ['cancellation-password', 'customer-password', 'session-digests']
+            names = ['cancellation-password', 'customer-password', 'dispatch-password', 'session-digests']
 
             def boot(args, **_):
                 nonlocal directory, owner
@@ -193,6 +194,8 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                     'db/confirmation/002_allocations.sql', 'db/cancellation/001_access.sql',
                     'db/cancellation/001_grants.sql', 'db/cancellation/002_allocations.sql',
                     'db/cancellation/002_accept.sql', 'scripts/fixtures/cancellation_requests.sql',
+                    'db/cancellation/003_release_grants.sql', 'db/cancellation/004_dispatch_grants.sql',
+                    'db/cancellation/004_dispatch.sql', 'db/cancellation/005_receipt.sql',
                     'start.sh', 'schema.sql', 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
                 })
                 private = directory / 'credential'
@@ -200,8 +203,7 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                 for path in [*(private / name for name in names), directory / 'customer-sessions']:
                     self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
                     self.assertEqual(path.stat().st_nlink, 1)
-                different = (private / names[0]).read_bytes() != (private / names[1]).read_bytes()
-                self.assertTrue(different)
+                self.assertEqual(len({(private / name).read_bytes() for name in names[:3]}), 3)
                 sessions = (directory / 'customer-sessions').read_bytes()
                 self.assertEqual(len(sessions), 28 * 32)
                 tokens = [sessions[i:i + 32] for i in range(0, len(sessions), 32)]
@@ -223,6 +225,7 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                 self.assertEqual(kwargs['env'], {'PATH': '/usr/bin:/bin', 'SAUNA_CANCELLATION_TEST_RUN': owner,
                     'SAUNA_CANCELLATION_TEST_CUSTOMER_FILE': str(directory / 'customer-password'),
                     'SAUNA_CANCELLATION_TEST_WORKER_FILE': str(directory / 'cancellation-password'),
+                    'SAUNA_CANCELLATION_TEST_DISPATCH_FILE': str(directory / 'dispatch-password'),
                     'SAUNA_CANCELLATION_TEST_SESSIONS_FILE': str(directory / 'customer-sessions')})
                 self.assertEqual(args, ['xcrun', 'swift', 'test', '--force-resolved-versions', '--scratch-path', 'build',
                                         '--filter', 'CancellationWorkerDatabaseTests'])
