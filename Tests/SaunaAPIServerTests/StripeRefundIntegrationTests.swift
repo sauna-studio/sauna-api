@@ -95,6 +95,8 @@ extension CheckoutHTTPTests {
                       [.body(.list("pending"), replacing: "\"metadata\":", with: "\"other\":")],
                       [.body(.multiple)],
                       [.body(.empty), .body(.session), .body(.intentWithPendingRefund)],
+                      [.body(.empty), .body(.session),
+                       .body(.intentWithPendingRefund, replacing: #""amount_capturable":0"#, with: #""amount_capturable":0.0"#)],
                       [.body(.list("pending")), .lost],
                       [.body(.empty), .body(.session),
                        .body(.intent, replacing: "\"amount_refunded\":0", with: "\"amount_refunded\":1000",

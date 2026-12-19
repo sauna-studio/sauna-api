@@ -12,6 +12,7 @@ actor StripeRefundFixture: StripeTransport {
     enum Payload: Sendable {
         case empty, session, intent, list(String), multiple, refund(String)
         case intentWithPendingRefund
+        case event(String, String), disputes(Bool)
     }
     enum Reply: Sendable {
         case body(Payload, replacing: String = "", with: String = "", disputed: Bool = false)
@@ -25,6 +26,7 @@ actor StripeRefundFixture: StripeTransport {
     let refundID: String
     let chargeID: String
     private let reference: String
+    private let checkoutReference: String
     private let session: StripeSessionFixture
     private var onIntent: (@Sendable () async throws -> Void)?
     private(set) var requests: [StripeRequest] = []
@@ -38,6 +40,7 @@ actor StripeRefundFixture: StripeTransport {
         let checkout = Self.digest(["sauna-checkout-v1", order.facilityID.uuidString, order.reservationID.uuidString,
                                     order.createKey.uuidString, order.currency, String(order.totalMinor),
                                     String(Int64(order.expiresAt.timeIntervalSince1970))])
+        checkoutReference = checkout
         reference = Self.digest(["sauna-refund-v1", checkout, target.key.uuidString, target.sessionID, target.paymentID])
         session = StripeSessionFixture([], id: target.sessionID, paymentID: target.paymentID, reference: checkout)
     }
@@ -63,6 +66,18 @@ actor StripeRefundFixture: StripeTransport {
         case .body(let payload, let old, let new, let disputed):
             var body: String
             switch payload {
+            case .event(let id, let type):
+                let event = CheckoutEventFixture(eventID: id, sessionID: target.sessionID, kind: type,
+                                                 paymentID: target.paymentID)
+                body = event.json.replacing("\"mode\":\"payment\"",
+                    with: "\"mode\":\"payment\",\"client_reference_id\":\"\(checkoutReference)\"")
+            case .disputes(let present):
+                let entry = """
+                {"object":"dispute","id":"dp_fixture","payment_intent":"\(target.paymentID)","livemode":false}
+                """
+                body = """
+                {"object":"list","url":"/v1/disputes","has_more":false,"data":[\(present ? entry : "")]}
+                """
             case .empty: body = page("")
             case .session: body = await session.sessionBody(.paid)
             case .intent, .intentWithPendingRefund:
