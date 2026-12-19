@@ -40,6 +40,9 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             'db/cancellation/002_allocations.sql': 'SELECT 14;',
             'db/cancellation/003_release.sql': 'SELECT 16;',
             'db/cancellation/003_release_grants.sql': 'SELECT 17;',
+            'db/cancellation/004_dispatch.sql': 'SELECT 20;',
+            'db/cancellation/004_dispatch_grants.sql': 'SELECT 21;',
+            'scripts/dispatch_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/release_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/cancellation_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/fixtures/cancellation_requests.sql': 'SELECT 13;',
@@ -138,7 +141,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 path.write_text('NOT AN INPUT')
             with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
                 snapshot = ci.validated_inputs()
-            self.assertEqual(len(snapshot), 29)
+            self.assertEqual(len(snapshot), 32)
             self.assertNotIn('scripts/fixtures/cancellation_history.sql', ci.CONFIRMATION_INPUTS)
             self.assertTrue(set(ci.CANCELLATION_INPUTS).isdisjoint(ci.CONFIRMATION_INPUTS))
             staged = root / 'stage'
@@ -148,6 +151,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 'db/cancellation/001_access.sql', 'db/cancellation/001_grants.sql', 'db/cancellation/002_accept.sql',
                 'db/cancellation/002_allocations.sql',
                 'db/cancellation/003_release.sql', 'db/cancellation/003_release_grants.sql',
+                'db/cancellation/004_dispatch.sql', 'db/cancellation/004_dispatch_grants.sql',
                 'db/confirmation/001_candidates.sql', 'db/confirmation/001_reader_grants.sql',
                 'db/confirmation/002_allocations.sql', 'db/confirmation/002_apply.sql',
                 'db/confirmation/002_outcome.sql', 'db/confirmation/002_writer_grants.sql',
@@ -155,7 +159,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 'db/schema.sql', 'db/tests/001_fixture.sql', 'db/upgrade/refund_binding_state.sql',
                 'db/upgrade/transfer_refund_bindings.sql',
                 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
-                'replay.sh', 'scripts/cancellation_replay.sh', 'scripts/confirmation_replay.sh',
+                'replay.sh', 'scripts/cancellation_replay.sh', 'scripts/confirmation_replay.sh', 'scripts/dispatch_replay.sh',
                 'scripts/fixtures/cancellation_allocations.sql', 'scripts/fixtures/cancellation_history.sql',
                 'scripts/fixtures/cancellation_requests.sql',
                 'scripts/fixtures/confirmation_candidates.sql', 'scripts/fixtures/confirmation_effects.sql',

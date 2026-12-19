@@ -34,6 +34,10 @@ sauna_release postgres sauna_release_east
 sauna_release postgres sauna_release_west
 sauna_release postgres sauna_release_unused
 sauna_release postgres sauna_release_install
+sauna_dispatch postgres sauna_dispatch_east
+sauna_dispatch postgres sauna_dispatch_west
+sauna_dispatch postgres sauna_dispatch_unused
+sauna_dispatch postgres sauna_dispatch_install
 CONF
 cat > "$cluster/pg_hba.conf" <<'CONF'
 local sauna_audit_sandbox sauna_audit_reviewer peer map=sauna_audit
@@ -45,7 +49,9 @@ local all sauna_checkout_east,sauna_checkout_west,sauna_checkout_unused,sauna_ch
 local sauna_atlas_replay sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused,sauna_cancel_install peer map=sauna_cancellation
 local all sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused,sauna_cancel_install reject
 local sauna_atlas_replay sauna_release_east,sauna_release_west,sauna_release_unused,sauna_release_install peer map=sauna_release
+local sauna_atlas_replay sauna_dispatch_east,sauna_dispatch_west,sauna_dispatch_unused,sauna_dispatch_install peer map=sauna_dispatch
 local all sauna_release_east,sauna_release_west,sauna_release_unused,sauna_release_install reject
+local all sauna_dispatch_east,sauna_dispatch_west,sauna_dispatch_unused,sauna_dispatch_install reject
 local sauna_ci_refund_upgrade sauna_admin peer map=sauna_ci
 local sauna_ci_refund_upgrade all reject
 local all all peer map=sauna_ci
@@ -218,6 +224,14 @@ REVOKE ALL ON public.cancellation_request_roles FROM PUBLIC, sauna_app;
 REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.cancellation_request_roles FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.cancellation_release_roles FROM PUBLIC, sauna_app;
 REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.cancellation_release_roles FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_refund_roles FROM PUBLIC, sauna_app;
+REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.cancellation_refund_roles FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_refund_targets FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, request_id, refund_key, started_at, create_key, session_id, payment_id, currency, refund_minor, checkout_created_at, expires_at, paid_at) ON public.cancellation_refund_targets FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_refund_dispatches FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, request_id, refund_key, started_at, charge_digest, authorized_at) ON public.cancellation_refund_dispatches FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_refund_stops FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, request_id, refund_key, started_at, reason, recorded_at) ON public.cancellation_refund_stops FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, kind, event_id, session_id, payment_id, paid, currency, total_minor, created_at, expires_at, paid_at, reservation_status, recorded_at) ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.reservation_cancellations FROM PUBLIC, sauna_app;

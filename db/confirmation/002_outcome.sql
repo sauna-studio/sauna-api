@@ -25,8 +25,12 @@ BEGIN
           OR h.created_at>r.created_at OR r.created_at>a.created_at
           OR h.created_at<date_trunc('second',q.issued_at) OR h.created_at>=q.expires_at
           OR h.state<>r.status OR l.reservation_status<>r.status OR a.reservation_status<>r.status
-          OR EXISTS (SELECT FROM public.checkout_refund_evidence AS x
-                     WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
+          -- Each protected dispatch references exactly one non-null charge
+          -- on this booking. An extra observation must still stop confirmation.
+          OR (SELECT count(*) FROM public.checkout_refund_evidence AS x
+              WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
+             <> (SELECT count(*) FROM public.cancellation_refund_dispatches AS d
+                 WHERE d.facility_id=a.facility_id AND d.reservation_id=a.reservation_id)
           OR EXISTS (SELECT FROM public.checkout_refund_history AS y
                      WHERE y.facility_id=a.facility_id AND y.reservation_id=a.reservation_id)
             THEN 'inconsistent'

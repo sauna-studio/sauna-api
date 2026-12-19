@@ -310,7 +310,7 @@ assert_result sauna_admin "$releases" 0
 assert_result sauna_admin "$live" 2
 query sauna_admin -c "DELETE FROM public.cancellation_refund_results WHERE $for_booking"
 exact_completion="SELECT * FROM cancellation_release.complete_without_refund($release_args)"
-race sauna_release_east "$exact_completion" same_release sauna_release_east "$exact_completion" same_release
+race sauna_release_east "$exact_completion" same_result sauna_release_east "$exact_completion" same_result
 parallel_result=$(sed '/^backend-[0-9]*$/d' "$run_dir/first.log")
 check_release 2
 recorded=$(query sauna_release_east -c "$completed")

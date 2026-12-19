@@ -44,7 +44,9 @@ REVOKE ALL ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid) FROM P
 
 -- Both application and settlement must recheck the same payment, policy
 -- and stop records. Each caller supplies its own facility authorization.
-CREATE OR REPLACE FUNCTION customer_cancellation.booking_basis(requested uuid, booking uuid, customer uuid)
+CREATE OR REPLACE FUNCTION customer_cancellation.booking_basis(
+    requested uuid, booking uuid, customer uuid, dispatched boolean
+)
 RETURNS TABLE (
     hold_id uuid, payment_id text, currency text, total_minor bigint, booked timestamptz,
     attempted timestamptz, expires_at timestamptz, confirmed timestamptz, policy_effective_at timestamptz,
@@ -92,13 +94,17 @@ SET search_path = pg_catalog, pg_temp AS $basis$
                         AND other.paid AND other.payment_id IS DISTINCT FROM a.payment_id)
       AND NOT EXISTS (SELECT FROM public.checkout_confirmation_history AS stop
                       WHERE stop.facility_id=a.facility_id AND stop.reservation_id=a.reservation_id AND stop.kind<>'confirmed')
-      AND NOT EXISTS (SELECT FROM public.checkout_refund_evidence AS x
-                      WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
+      -- Only a protected dispatch accounts for a single charge. The
+      -- callers accepting a cancellation or releasing without a refund
+      -- never have a dispatch and still require zero evidence rows.
+      AND (SELECT count(*) FROM public.checkout_refund_evidence AS x
+           WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
+          =CASE WHEN dispatched THEN 1 ELSE 0 END
       AND NOT EXISTS (SELECT FROM public.checkout_refund_history AS x
                       WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
       AND checkout_confirmation.allocations_match(r.facility_id,r.id,h.id,q.id,a.total_minor);
 $basis$;
-REVOKE ALL ON FUNCTION customer_cancellation.booking_basis(uuid,uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION customer_cancellation.booking_basis(uuid,uuid,uuid,boolean) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION customer_cancellation.accept(
     requested uuid, booking uuid, application uuid, customer uuid, proof bytea,
@@ -132,7 +138,7 @@ BEGIN
     IF NOT customer_cancellation.lock_customer(customer,proof) THEN RETURN; END IF;
 
     SELECT b.* INTO basis FROM customer_cancellation.booking_basis(
-        customer_cancellation.require_facility(requested),booking,customer
+        customer_cancellation.require_facility(requested),booking,customer,false
     ) AS b WHERE b.currency COLLATE "C"=expected_currency;
     IF NOT FOUND THEN RETURN; END IF;
 

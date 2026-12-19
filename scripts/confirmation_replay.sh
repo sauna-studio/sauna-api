@@ -77,6 +77,7 @@ verify_owner() {
             ('checkout_confirmation_history','facility_id reservation_id kind',NULL,
               'facility_id reservation_id kind event_id session_id payment_id currency total_minor created_at expires_at paid_at reservation_status'),
             ('checkout_refund_evidence','facility_id reservation_id',NULL,NULL),
+            ('cancellation_refund_dispatches','facility_id reservation_id',NULL,NULL),
             ('checkout_refund_history','facility_id reservation_id',NULL,NULL)
         ), tables AS (
             SELECT oid,relname::text AS rel,relowner FROM pg_class
@@ -124,11 +125,11 @@ signature='checkout_confirmation.candidates(uuid,uuid,text,integer)'
 allocation_grant=''
 allocation_owners='ARRAY[p.proowner]'
 if [[ $database == sauna_atlas_replay ]]; then
-    # The two cancellation owners reuse the invoker-only predicate.
-    # Do not install either role in the Swift confirmation worker VM.
-    query postgres -c 'CREATE ROLE sauna_cancellation_owner NOLOGIN NOINHERIT; CREATE ROLE sauna_release_owner NOLOGIN NOINHERIT'
-    allocation_grant='GRANT EXECUTE ON FUNCTION checkout_confirmation.allocations_match(uuid,uuid,uuid,uuid,bigint) TO sauna_cancellation_owner,sauna_release_owner;'
-    allocation_owners="ARRAY(SELECT oid FROM pg_roles WHERE rolname IN ('sauna_confirmation_owner','sauna_cancellation_owner','sauna_release_owner') ORDER BY oid)"
+    # Only the socket replay shares this invoker-only predicate with
+    # the cancellation owners. No such roles in the Swift confirmation VM.
+    query postgres -c 'CREATE ROLE sauna_cancellation_owner NOLOGIN NOINHERIT; CREATE ROLE sauna_release_owner NOLOGIN NOINHERIT; CREATE ROLE sauna_dispatch_owner NOLOGIN NOINHERIT'
+    allocation_grant='GRANT EXECUTE ON FUNCTION checkout_confirmation.allocations_match(uuid,uuid,uuid,uuid,bigint) TO sauna_cancellation_owner,sauna_release_owner,sauna_dispatch_owner;'
+    allocation_owners="ARRAY(SELECT oid FROM pg_roles WHERE rolname IN ('sauna_confirmation_owner','sauna_cancellation_owner','sauna_release_owner','sauna_dispatch_owner') ORDER BY oid)"
 fi
 arguments='uuid,uuid,uuid,uuid,uuid,text,text,text,text,text,bigint,bigint,bigint,bigint'
 apply_signature="checkout_confirmation.apply($arguments,text)"
@@ -567,6 +568,10 @@ race() {
         sleep 0.05
     done
     if [[ ${8:-} == cancellation_expiry ]]; then wait_for_cancellation_expiry; fi
+    if [[ ${8:-} == dispatch_membership ]]; then
+        [[ $database == sauna_atlas_replay && $4 == sauna_dispatch_west ]]
+        query postgres -c 'GRANT sauna_dispatch_extra TO sauna_dispatch_west'
+    fi
     if [[ ${8:-} == refund_advisory ]]; then
         assert_result sauna_admin "SELECT count(*) FROM pg_locks WHERE pid=$second_backend AND NOT granted
             AND locktype='advisory' AND $first_backend=ANY(pg_blocking_pids(pid))" 1
@@ -579,7 +584,7 @@ race() {
     wait "$first_process"
     local first_result
     first_result=$(sed "/^backend-$first_backend\$/d" "$first_file")
-    if [[ $3 == same_release && $6 == same_release ]]; then
+    if [[ $3 == same_result && $6 == same_result ]]; then
         [[ -n $first_result && ${7:-commit} == commit ]]
         wait "$second_process"
         [[ $(sed "/^backend-$second_backend\$/d" "$second_file") == "$first_result" ]]
@@ -592,6 +597,9 @@ race() {
     elif [[ $6 == cancellation_revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Cancellation scope unavailable' "$second_file"
+    elif [[ $6 == dispatch_revoked ]]; then
+        if wait "$second_process"; then exit 1; fi
+        grep -Fq 'ERROR:  42501: Refund scope unavailable' "$second_file"
     elif [[ $6 == release_revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Release scope unavailable' "$second_file"
@@ -719,6 +727,8 @@ printf 'Cancellation history verified: restricted roles, fees, timestamps, refun
 source "$run_dir/scripts/cancellation_replay.sh"
 # shellcheck source=scripts/release_replay.sh
 source "$run_dir/scripts/release_replay.sh"
+# shellcheck source=scripts/dispatch_replay.sh
+source "$run_dir/scripts/dispatch_replay.sh"
 (
     database=sauna_ci_refund_upgrade
     # shellcheck source=scripts/refund_upgrade_replay.sh

@@ -15,5 +15,6 @@ GRANT SELECT (facility_id, id, user_id, state, quote_id, created_at, expires_at)
 GRANT SELECT (facility_id, id, user_id, currency, total_minor)
     ON public.cart_quotes TO sauna_confirmation_owner;
 GRANT SELECT (facility_id, reservation_id)
-    ON public.checkout_confirmation_history, public.checkout_refund_evidence, public.checkout_refund_history
+    ON public.checkout_confirmation_history, public.checkout_refund_evidence, public.checkout_refund_history,
+       public.cancellation_refund_dispatches
     TO sauna_confirmation_owner;
