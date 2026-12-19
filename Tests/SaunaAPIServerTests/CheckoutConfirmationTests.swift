@@ -49,6 +49,28 @@ struct CheckoutConfirmationTests {
         #expect(readOnly)
     }
 
+    @Test func anObservedStopAndAConfirmedBookingAreIndependentFacts() {
+        let unknown = CheckoutConfirmationOutcome(status: .pending, refundObserved: false, disputeObserved: false)
+        #expect(!unknown.resolves(.confirm))
+        #expect(!unknown.resolves(.refund))
+        let stopped = CheckoutConfirmationOutcome(status: .pending, refundObserved: true, disputeObserved: false)
+        #expect(stopped.resolves(.confirm))
+        #expect(stopped.status != .confirmed)
+        #expect(stopped.needsReview)
+        #expect(!stopped.resolves(.dispute))
+        #expect(!stopped.resolves(.refundAndDispute))
+        let damaged = CheckoutConfirmationOutcome(status: .inconsistent, refundObserved: false, disputeObserved: true)
+        #expect(!damaged.resolves(.confirm))
+        #expect(damaged.needsReview)
+        #expect(damaged.resolves(.dispute))
+        #expect(!damaged.resolves(.refund))
+        #expect(!damaged.resolves(.refundAndDispute))
+        let late = CheckoutConfirmationOutcome(status: .confirmed, refundObserved: true, disputeObserved: true)
+        #expect(late.needsReview)
+        #expect(late.resolves(.confirm))
+        #expect(late.resolves(.refundAndDispute))
+    }
+
     @Test func bothSuccessEventsRequireIndependentPaymentAndExactOrderReads() async throws {
         for type in ["checkout.session.completed", "checkout.session.async_payment_succeeded"] {
             let transport = StripeRefundFixture(changed(0, .body(.event("evt_Ksample", type))))

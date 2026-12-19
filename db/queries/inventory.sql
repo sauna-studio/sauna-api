@@ -600,3 +600,25 @@ SELECT c.facility_id::uuid AS facility_id, c.reservation_id::uuid AS reservation
 FROM checkout_confirmation.candidates(sqlc.arg(facility_id)::uuid, sqlc.narg(after_reservation)::uuid,
     sqlc.narg(after_event)::text, sqlc.arg(page_size)::integer) AS c
 ORDER BY c.reservation_id, c.event_id COLLATE "C";
+
+-- name: ConfirmationApply :many
+SELECT c.status::text AS status, c.refund_observed::boolean AS refund_observed,
+       c.dispute_observed::boolean AS dispute_observed
+FROM checkout_confirmation.apply(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(hold_id)::uuid,
+    sqlc.arg(quote_id)::uuid, sqlc.arg(create_key)::uuid, sqlc.arg(event_id)::text,
+    sqlc.arg(event_type)::text, sqlc.arg(session_id)::text, sqlc.arg(payment_id)::text,
+    sqlc.arg(currency)::text, sqlc.arg(total_minor)::bigint, sqlc.arg(created_microseconds)::bigint,
+    sqlc.arg(expires_microseconds)::bigint, sqlc.arg(paid_microseconds)::bigint, sqlc.arg(decision)::text
+) AS c;
+
+-- name: ConfirmationOutcome :many
+SELECT c.status::text AS status, c.refund_observed::boolean AS refund_observed,
+       c.dispute_observed::boolean AS dispute_observed
+FROM checkout_confirmation.outcome(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(hold_id)::uuid,
+    sqlc.arg(quote_id)::uuid, sqlc.arg(create_key)::uuid, sqlc.arg(event_id)::text,
+    sqlc.arg(event_type)::text, sqlc.arg(session_id)::text, sqlc.arg(payment_id)::text,
+    sqlc.arg(currency)::text, sqlc.arg(total_minor)::bigint, sqlc.arg(created_microseconds)::bigint,
+    sqlc.arg(expires_microseconds)::bigint, sqlc.arg(paid_microseconds)::bigint
+) AS c;

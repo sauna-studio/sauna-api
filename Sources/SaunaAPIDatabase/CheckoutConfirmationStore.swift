@@ -1,10 +1,89 @@
 import Foundation
 import PostgresNIO
 import SaunaAPIIdentity
+import Synchronization
+
+struct CheckoutConfirmationOutcome: Sendable, Equatable {
+    enum Status: String, Sendable { case pending, confirmed, inconsistent }
+    let status: Status
+    let refundObserved, disputeObserved: Bool
+
+    var needsReview: Bool { status == .inconsistent || refundObserved || disputeObserved }
+
+    // A stop may have won before confirmation. Its presence resolves the
+    // request without implying that the booking was confirmed.
+    func resolves(_ decision: CheckoutConfirmationEvidence.Decision) -> Bool {
+        switch decision {
+        case .confirm: status == .confirmed || (status == .pending && needsReview)
+        case .refund: refundObserved
+        case .dispute: disputeObserved
+        case .refundAndDispute: refundObserved && disputeObserved
+        }
+    }
+}
 
 struct CheckoutConfirmationStore: Sendable {
     let client: PostgresClient
     let facilityID: UUID
+
+    func process(_ candidate: CheckoutConfirmationCandidate,
+                 using verifier: CheckoutConfirmationVerifier) async throws -> CheckoutConfirmationOutcome {
+        guard candidate.facilityID == facilityID else { throw InventoryError.invalidInput }
+        return try await verifier.process(candidate) { evidence in
+            try await apply(evidence)
+        }
+    }
+
+    private func apply(_ evidence: CheckoutConfirmationEvidence) async throws -> CheckoutConfirmationOutcome {
+        let target = evidence.candidate
+        guard target.facilityID == facilityID else { throw InventoryError.invalidInput }
+        // Only a completed statement can have reached COMMIT. Do not turn a
+        // rejected write or a failure before the statement into a success.
+        let awaitingCommit = Mutex(false)
+        do {
+            return try await authenticationDeadline {
+                try await authenticationTransaction(client) { connection in
+                    let result = try await Self.result(target.applyQuery(evidence.decision),
+                                                       as: InventoryQueries.ConfirmationApplyRow.self, on: connection)
+                    guard result.resolves(evidence.decision) else { throw InventoryError.unavailable }
+                    awaitingCommit.withLock { $0 = true }
+                    return result
+                }
+            }
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            guard awaitingCommit.withLock({ $0 }) else { throw InventoryError.unavailable }
+            // The first lease has ended. Its disconnection cannot tell us
+            // whether the transaction committed, so never replay the write.
+            let current = try await outcome(for: target)
+            guard current.resolves(evidence.decision) else { throw InventoryError.unavailable }
+            return current
+        }
+    }
+
+    func outcome(for candidate: CheckoutConfirmationCandidate) async throws -> CheckoutConfirmationOutcome {
+        guard candidate.facilityID == facilityID else { throw InventoryError.invalidInput }
+        do {
+            return try await authenticationDeadline {
+                try await authenticationConnection(client) { connection in
+                    try await Self.result(candidate.outcomeQuery(),
+                                          as: InventoryQueries.ConfirmationOutcomeRow.self, on: connection)
+                }
+            }
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw InventoryError.unavailable
+        }
+    }
+
+    private static func result(_ query: PostgresQuery, as rowType: InventoryQueries.ConfirmationApplyRow.Type,
+                               on connection: PostgresConnection) async throws -> CheckoutConfirmationOutcome {
+        let rows = try await CheckoutTransaction.query(query, on: connection)
+        guard rows.count == 1 else { throw InventoryError.unavailable }
+        let row = try rowType.init(row: rows[0])
+        guard let status = CheckoutConfirmationOutcome.Status(rawValue: row.status) else { throw InventoryError.unavailable }
+        return CheckoutConfirmationOutcome(status: status, refundObserved: row.refundObserved, disputeObserved: row.disputeObserved)
+    }
 
     struct Cursor: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
         fileprivate let facilityID, reservationID: UUID
@@ -55,5 +134,23 @@ struct CheckoutConfirmationStore: Sendable {
             try Task.checkCancellation()
             throw InventoryError.unavailable
         }
+    }
+}
+
+private extension CheckoutConfirmationCandidate {
+    func applyQuery(_ decision: CheckoutConfirmationEvidence.Decision) throws -> PostgresQuery {
+        try InventoryQueries.confirmationApply(
+            facilityID: facilityID, reservationID: reservationID, holdID: holdID, quoteID: quoteID,
+            createKey: createKey, eventID: eventID, eventType: eventType, sessionID: sessionID, paymentID: paymentID,
+            currency: currency, totalMinor: totalMinor, createdMicroseconds: createdMicroseconds,
+            expiresMicroseconds: expiresMicroseconds, paidMicroseconds: paidMicroseconds, decision: decision.rawValue)
+    }
+
+    func outcomeQuery() throws -> PostgresQuery {
+        try InventoryQueries.confirmationOutcome(
+            facilityID: facilityID, reservationID: reservationID, holdID: holdID, quoteID: quoteID,
+            createKey: createKey, eventID: eventID, eventType: eventType, sessionID: sessionID, paymentID: paymentID,
+            currency: currency, totalMinor: totalMinor, createdMicroseconds: createdMicroseconds,
+            expiresMicroseconds: expiresMicroseconds, paidMicroseconds: paidMicroseconds)
     }
 }

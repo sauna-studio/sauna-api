@@ -92,7 +92,11 @@ python scripts/local_integration_db.py --confirmation-worker
 - Swift は今回の VM の識別子、DB、接続ロール、分離レベル、直接権限を照合する。担当外施設、直接の読み書き、ロール変更、壊れたカーソルの拒否を SQLSTATE で確認する。担当施設の候補をページ単位で取得し、複数通知の順序と整数マイクロ秒を照合する。
 - `--observe`、`--filter`、`--restrict-employment-audit` との併用を拒否する。Swift の終了成功と、検証完了後に一度だけ出る今回の実行 ID を必要とする。生の出力は表示しない。終了時は所有ラベルを検査した VM と一時ファイルを破棄する。
 
-外部決済の照合や本番への適用を検証する試験には含めない。ソケット専用のマイグレーション試験と通常・制限権限の統合試験も、それぞれ別途実行する。
+[#170 の試験](../Tests/SaunaAPIServerTests/ConfirmationScenarios.swift)は2つの独立した接続プールを使い、通知の重複、並行処理、停止の前後と入金時刻の照合を検査する。各プールの上限を1接続にし、外部照会中の再読を確認する。ロック待機そのものは #162 のソケット試験で検査する。
+
+切断対象の接続で実行 ID、DB、ロール、バックエンド PID を確認する。[試験専用の受信処理](../Tests/SaunaAPIServerTests/ConfirmationReplyLoss.swift)は認証後に PostgresNIO の受信経路に取り付け、[CommandComplete](https://www.postgresql.org/docs/18/protocol-message-formats.html) を判別する。反映文の完了応答、またはコミットの完了応答をドライバへ渡す直前に接続を閉じる。別の接続で元の PID の終了を待ち、[関数統計](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-USER-FUNCTIONS-VIEW)で反映が1回、コミット応答消失時だけ結果の追加読取りが1回であることを確かめてから保存状態を照合する。統計の `track_functions=pl` はこの使い捨て VM だけで設定する。
+
+実際の外部決済や本番への適用は検証していない。ソケット専用のマイグレーション試験と通常・制限権限の統合試験も、それぞれ別途実行する。
 
 ## 画面 ID の照合前に受け取った完了情報
 
