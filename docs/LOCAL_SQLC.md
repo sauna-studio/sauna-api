@@ -2,14 +2,14 @@
 
 ## Coverage
 
-Production SQL is inventoried in Sources. There are 116 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
+Production SQL is inventoried in Sources. There are 117 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
 
 | Namespace | Target | Statements | Source |
 | --- | --- | ---: | --- |
 | AuthQueries | SaunaAPIIdentity | 45 | db/queries/auth.sql |
 | FacilityQueries | SaunaAPIDatabase | 3 | db/queries/facility.sql |
 | CatalogQueries | SaunaAPIDatabase | 12 | db/queries/catalog.sql |
-| InventoryQueries | SaunaAPIDatabase | 56 | db/queries/inventory.sql |
+| InventoryQueries | SaunaAPIDatabase | 57 | db/queries/inventory.sql |
 
 AuthQueries includes BEGIN, COMMIT and ROLLBACK. The existing connection layer still owns their ordering, cancellation and cleanup. Generating these fixed statements does not generate a new transaction manager.
 
@@ -36,6 +36,8 @@ swift build --force-resolved-versions
 ```
 
 Run the full Swift suite against a fresh owned PostgreSQL18 VM with `python scripts/local_integration_db.py`. The helper reuses only the approved local app password file, preserves existing DBs, and publishes loopback55433. Its separate `--restrict-employment-audit` run verifies restricted-worker privileges. An unconfigured integration-test skip is not DB success.
+
+Use [the dedicated confirmation run](LOCAL_MIGRATIONS.md#入金照合ワーカーの接続試験) for `ConfirmationCandidates`. It uses a separate disposable login. The role setup installs the function after schema creation, so the query declares all output types explicitly. PostgreSQL converts each timestamp to integer Unix microseconds before the generated Swift code decodes it as `Int64`.
 
 Generated files are not edited by hand. Missing or stale outputs fail the check. Their headers bind the output to config, schema and query bytes. Unsupported types, arrays, embedded rows, ambiguous field names and parameter-position gaps stop generation.
 

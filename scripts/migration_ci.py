@@ -124,16 +124,21 @@ def verify_guard(base, host_atlas, temporary, snapshot):
     print('Trusted Git policy passed; rehashed history edits and destructive DDL are rejected')
 
 
+CONFIRMATION_INPUTS = (
+    'db/confirmation/001_candidates.sql', 'db/confirmation/001_reader_grants.sql',
+    'db/confirmation/002_allocations.sql', 'db/confirmation/002_outcome.sql',
+    'db/confirmation/002_apply.sql', 'db/confirmation/002_writer_grants.sql',
+    'scripts/confirmation_replay.sh', 'scripts/fixtures/confirmation_candidates.sql',
+    'scripts/fixtures/confirmation_effects.sql',
+)
+
+
 def validated_inputs():
     selected = [ROOT / 'db/schema.sql', ROOT / 'db/migrations/atlas.sum', ROOT / 'db/postgresql-prerequisites.json']
     selected += sorted((ROOT / 'db/migrations').glob('*.sql'))
     selected += sorted((ROOT / 'db/tests').glob('*.sql'))
     selected += [ROOT / 'scripts/migration_replay.sh']
-    selected += [ROOT / 'db/confirmation/001_candidates.sql', ROOT / 'db/confirmation/001_reader_grants.sql',
-                 ROOT / 'db/confirmation/002_allocations.sql', ROOT / 'db/confirmation/002_outcome.sql',
-                 ROOT / 'db/confirmation/002_apply.sql', ROOT / 'db/confirmation/002_writer_grants.sql',
-                 ROOT / 'scripts/confirmation_replay.sh', ROOT / 'scripts/fixtures/confirmation_candidates.sql',
-                 ROOT / 'scripts/fixtures/confirmation_effects.sql']
+    selected += [ROOT / relative for relative in CONFIRMATION_INPUTS]
     if not list((ROOT / 'db/tests').glob('*.sql')):
         raise RuntimeError('SQL test suites are required')
     snapshot = {}
