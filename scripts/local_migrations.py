@@ -23,7 +23,8 @@ AVAILABILITY_TABLES = ('product_sales_rules', 'product_openings', 'inventory_blo
 HOLD_TABLES = ('inventory_holds', 'inventory_hold_claims', 'inventory_hold_expirations')
 QUOTE_TABLES = ('cart_quotes', 'cart_quote_items')
 RESERVATION_LINKS = ('reservation_holds', 'reservation_item_positions')
-CHECKOUT_TABLES = ('checkout_attempts', 'checkout_event_receipts', 'checkout_refund_history')
+CHECKOUT_TABLES = ('checkout_attempts', 'checkout_completion_observations', 'checkout_event_receipts',
+                   'checkout_refund_history')
 TABLES = AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CHECKOUT_TABLES + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'webauthn_challenges', 'passkey_accounts', 'passkey_registration_intents', 'passkey_credentials', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
 
 
@@ -138,6 +139,9 @@ REVOKE ALL ON public.checkout_attempts FROM PUBLIC, sauna_app;
 GRANT SELECT ON public.checkout_attempts TO sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, reservation_status, create_key, refund_key, currency, total_minor, expires_at, created_at) ON public.checkout_attempts TO sauna_app;
 GRANT UPDATE (state, session_id, payment_id, paid_at, refund_id, refund_started_at) ON public.checkout_attempts TO sauna_app;
+REVOKE ALL ON public.checkout_completion_observations FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, observed_at) ON public.checkout_completion_observations FROM PUBLIC, sauna_app;
+GRANT SELECT (facility_id, reservation_id), INSERT (facility_id, reservation_id) ON public.checkout_completion_observations TO sauna_app;
 REVOKE ALL ON public.checkout_event_receipts FROM PUBLIC, sauna_app;
 GRANT SELECT ON public.checkout_event_receipts TO sauna_app;
 GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id) ON public.checkout_event_receipts TO sauna_app;

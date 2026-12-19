@@ -1,0 +1,2 @@
+-- Create "checkout_completion_observations" table
+CREATE TABLE "checkout_completion_observations" ("facility_id" uuid NOT NULL, "reservation_id" uuid NOT NULL, "observed_at" timestamptz NOT NULL DEFAULT statement_timestamp(), PRIMARY KEY ("facility_id", "reservation_id"), CONSTRAINT "checkout_observation_attempt_fk" FOREIGN KEY ("facility_id", "reservation_id") REFERENCES "checkout_attempts" ("facility_id", "reservation_id") ON UPDATE NO ACTION ON DELETE NO ACTION, CONSTRAINT "checkout_observation_time_valid" CHECK (isfinite(observed_at)));

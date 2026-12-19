@@ -19,6 +19,16 @@ BEGIN
             )
        ) THEN RAISE EXCEPTION 'Unexpected checkout attempt privileges';
     END IF;
+    target := 'public.checkout_completion_observations';
+    IF has_table_privilege(target,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+       OR EXISTS (
+            SELECT 1 FROM pg_attribute WHERE attrelid=target AND attnum>0 AND NOT attisdropped AND (
+                has_column_privilege(target,attnum,'SELECT') IS DISTINCT FROM (attname IN ('facility_id','reservation_id'))
+                OR has_column_privilege(target,attnum,'INSERT') IS DISTINCT FROM (attname IN ('facility_id','reservation_id'))
+                OR has_column_privilege(target,attnum,'UPDATE,REFERENCES')
+            )
+       ) THEN RAISE EXCEPTION 'Unexpected checkout observation privileges';
+    END IF;
 END $$;
 
 CREATE FUNCTION pg_temp.reject_checkout(entry public.checkout_attempts, changes jsonb, expected text)
@@ -96,6 +106,33 @@ BEGIN
         VALUES (a,booking,customer,'pending_payment',gen_random_uuid(),gen_random_uuid(),'JPY',100,deadline,started)
         RETURNING * INTO entry;
     IF entry.state <> 'creating' THEN RAISE EXCEPTION 'Unexpected initial state'; END IF;
+    BEGIN
+        INSERT INTO public.checkout_completion_observations(facility_id,reservation_id) VALUES (b,booking);
+        RAISE EXCEPTION 'Observed an attempt from another facility';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO public.checkout_completion_observations VALUES (a,booking,started);
+        RAISE EXCEPTION 'App supplied the observation time';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    INSERT INTO public.checkout_completion_observations(facility_id,reservation_id) VALUES (a,booking);
+    BEGIN
+        INSERT INTO public.checkout_completion_observations(facility_id,reservation_id) VALUES (a,booking);
+        RAISE EXCEPTION 'Duplicate observation accepted';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    BEGIN
+        DELETE FROM public.checkout_completion_observations WHERE facility_id=a;
+        RAISE EXCEPTION 'App deleted an observation';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        UPDATE public.checkout_completion_observations SET observed_at=started WHERE facility_id=a;
+        RAISE EXCEPTION 'App changed an observation';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    PERFORM pg_temp.reject_expiration(a);
     PERFORM pg_temp.reject_checkout(entry,jsonb_build_object('create_key',gen_random_uuid(),'refund_key',gen_random_uuid()),
                                     'checkout_attempts_pkey');
     entry.facility_id := b;

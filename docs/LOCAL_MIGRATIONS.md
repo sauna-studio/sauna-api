@@ -59,6 +59,12 @@ trusted baseのguard moduleをGitから取り出して実行し、既存migratio
 
 CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだけfetched origin/main）、manual実行の必須base_shaから選ぶ。完全SHA・commit存在・HEADのancestor・過去migrationの存在を検証し、HEAD自身への暗黙fallbackは設けない。manual入力もレビュー済みmain履歴のSHAを指定する。
 
+## 画面 ID の照合前に受け取った完了情報
+
+[#141](https://github.com/sauna-studio/sauna-api/issues/141) の `checkout_completion_observations` は、決済試行と同じ施設・予約の組に限って1行を保持する。DB が最初の記録時刻を付ける。[一覧からの復旧](CHECKOUT_ATTEMPTS.md)で画面 ID の照合を終える前に通信が切れても、後の未払い応答で解放しないために参照する。既存の試行の制約・権限は変更しない。
+
+[SQL 試験](../db/tests/012_checkout_attempts.sql) では、通常のアプリが施設 ID と予約 ID だけを追加・参照できること、時刻の指定や読み取り、更新、削除、別施設の試行への参照、重複が拒否されることを検査する。Swift 試験の使い捨て DB では後始末のため削除を許可する。直接 SQL を実行できる主体による誤った保護記録の追加は防げない。保護記録だけで入金・返金を認めない。
+
 ## 初期段階の正本と手順（履歴）
 
 `db/schema.sql`を正本とし、Atlas Communityで`db/migrations`のforward-only SQLと`atlas.sum`を生成する。生成後の過去SQLを編集せず、修正はschema更新と新しいmigrationで行う。既存開発DBやvolumeをresetしない。

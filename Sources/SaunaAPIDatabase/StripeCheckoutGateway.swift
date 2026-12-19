@@ -1,6 +1,5 @@
 import Crypto
 import Foundation
-import SaunaAPIIdentity
 
 struct StripeCheckoutGateway: CheckoutGateway {
     private static let sessions = "/v1/checkout/sessions"
@@ -68,32 +67,34 @@ struct StripeCheckoutGateway: CheckoutGateway {
     }
 
     private func send(_ request: StripeRequest, order: CheckoutOrder, reference: String,
-                      expectedID: String?) async throws -> CheckoutSnapshot {
-        do {
-            try Task.checkCancellation()
-            let response = try await transport.send(request)
-            try Task.checkCancellation()
-            guard response.status == 200 else { throw InventoryError.unavailable }
-            try rejectDuplicateJSONProperties(response.body, unsignedIntegersAt: [["amount_total"], ["created"], ["expires_at"]])
-            let session = try JSONDecoder().decode(Session.self, from: response.body)
-            guard session.object == "checkout.session", !session.livemode, session.mode == "payment",
-                  session.ui_mode == "hosted_page", session.payment_method_types == ["card"],
-                  session.allowed_payment_method_types == ["card"], !session.adaptive_pricing.enabled,
-                  session.success_url.utf8.elementsEqual(reservationPage.utf8),
-                  session.cancel_url.utf8.elementsEqual(reservationPage.utf8),
-                  session.client_reference_id.utf8.elementsEqual(reference.utf8),
-                  CheckoutAttempt.validID(session.id, prefix: "cs_test_"),
-                  expectedID == nil || session.id == expectedID,
-                  session.amount_total == order.totalMinor, session.currency.utf8.elementsEqual(order.currency.lowercased().utf8),
-                  session.created > 0, session.expires_at >= session.created else {
-                throw InventoryError.unavailable
-            }
-            return .init(order: order, sessionID: session.id, liveMode: false, state: try session.state())
-        } catch {
-            if error is CancellationError || Task.isCancelled { throw CancellationError() }
-            // Neither upstream errors nor decoder diagnostics are safe to log.
+                      expectedID: String?, listed: ListedSession? = nil) async throws -> CheckoutSnapshot {
+        let session = try await transport.decode(request, as: Session.self,
+            unsignedIntegersAt: [["amount_total"], ["created"], ["expires_at"]])
+        guard session.object == "checkout.session", !session.livemode, session.mode == "payment",
+              session.ui_mode == "hosted_page", session.payment_method_types == ["card"],
+              session.allowed_payment_method_types == ["card"], !session.adaptive_pricing.enabled,
+              session.success_url.utf8.elementsEqual(reservationPage.utf8),
+              session.cancel_url.utf8.elementsEqual(reservationPage.utf8),
+              session.client_reference_id.utf8.elementsEqual(reference.utf8),
+              CheckoutAttempt.validID(session.id, prefix: "cs_test_"),
+              expectedID == nil || session.id == expectedID,
+              session.amount_total == order.totalMinor, session.currency.utf8.elementsEqual(order.currency.lowercased().utf8),
+              session.created > 0, session.expires_at >= session.created else {
             throw InventoryError.unavailable
         }
+        var state = try session.state()
+        if let listed {
+            guard session.created == listed.created else { throw InventoryError.unavailable }
+            // An older GET must not turn a completed checkout into an
+            // expirable or releasable one. Only the GET can supply a payment ID.
+            if listed.indicatesCompletion {
+                switch state {
+                case .open, .expiredUnpaid: state = .paymentUnresolved
+                case .paymentUnresolved, .paid, .unknown: break
+                }
+            }
+        }
+        return .init(order: order, sessionID: session.id, liveMode: false, state: state)
     }
 
     private struct Session: Decodable {
@@ -146,12 +147,85 @@ struct StripeCheckoutGateway: CheckoutGateway {
         }
     }
 
-    // No search or refund transport is configured. In particular, a missing
+    // No refund transport is configured. In particular, a missing
     // refund lookup must never be mistaken for permission to issue a refund.
-    func recover(_ order: CheckoutOrder) async throws -> CheckoutSnapshot? { throw InventoryError.unavailable }
     func findRefund(key: UUID) async throws -> CheckoutRefund? { throw InventoryError.unavailable }
     func refund(paymentID: String, currency: String, amountMinor: Int64, key: UUID) async throws -> CheckoutRefund {
         throw InventoryError.unavailable
     }
     func retrieveRefund(refundID: String) async throws -> CheckoutRefund { throw InventoryError.unavailable }
+}
+
+extension StripeCheckoutGateway {
+    private struct ListedSession: Decodable {
+        let id, object, payment_status: String
+        let client_reference_id, status: Session.RequiredNullableString
+        let created: Int64
+        let livemode: Bool
+
+        var indicatesCompletion: Bool { status.value == "complete" || payment_status == "paid" }
+
+        func inScope(since start: Int64) -> Bool {
+            object == "checkout.session" && !livemode && created >= start
+                && CheckoutAttempt.validID(id, prefix: "cs_test_")
+        }
+
+        func matches(_ reference: String) -> Bool {
+            client_reference_id.value?.utf8.elementsEqual(reference.utf8) == true
+        }
+    }
+
+    private struct SessionPage: Decodable {
+        let object, url: String
+        let has_more: Bool
+        let data: [ListedSession]
+    }
+
+    func recover(_ order: CheckoutOrder, createdAt: Date,
+                 onCompletion: @Sendable () async throws -> Void) async throws -> CheckoutSnapshot? {
+        let reference = try reference(for: order)
+        guard let start = Int64(exactly: createdAt.timeIntervalSince1970.rounded(.down)),
+              start > 0, createdAt < order.expiresAt else { throw InventoryError.unavailable }
+        let limit = 10
+        let query = Self.sessions + "?created%5Bgte%5D=\(start)&limit=\(limit)"
+        var cursor = ""
+        var seen = Set<String>()
+        var newest = Int64.max
+        var candidate: ListedSession?
+        for _ in 0..<8 {
+            let page = try await transport.decode(StripeRequest(get: query + cursor), as: SessionPage.self,
+                maximumBytes: 262_144, unsignedIntegersAt: [["data", "created"]])
+            guard page.object == "list", page.url == Self.sessions, page.data.count <= limit,
+                  !page.data.isEmpty || (cursor.isEmpty && !page.has_more) else {
+                throw InventoryError.unavailable
+            }
+            // A repeated ID can itself carry the first evidence of payment.
+            // Preserve the signal even if uniqueness cannot be established.
+            if page.data.contains(where: { $0.inScope(since: start) && $0.matches(reference) && $0.indicatesCompletion }) {
+                try await onCompletion()
+                try Task.checkCancellation()
+            }
+            for item in page.data {
+                guard item.inScope(since: start), seen.insert(item.id).inserted, item.created <= newest else {
+                    throw InventoryError.unavailable
+                }
+                newest = item.created
+                guard item.matches(reference) else { continue }
+                guard candidate == nil, let status = item.status.value,
+                      ["open", "complete", "expired"].contains(status),
+                      ["paid", "unpaid"].contains(item.payment_status) else { throw InventoryError.unavailable }
+                candidate = item
+            }
+            if !page.has_more {
+                guard let candidate else { return nil }
+                let request = StripeRequest(get: try sessionPath(candidate.id))
+                return try await send(request, order: order, reference: reference,
+                                      expectedID: candidate.id, listed: candidate)
+            }
+            guard let last = page.data.last else { throw InventoryError.unavailable }
+            cursor = "&starting_after=" + last.id
+        }
+        // An incomplete search cannot establish that the match is unique.
+        throw InventoryError.unavailable
+    }
 }

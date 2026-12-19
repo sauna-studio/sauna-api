@@ -9,6 +9,8 @@ struct CheckoutAttempt: Sendable {
     let holdID: UUID
     let userID: UUID
 
+    var paymentProtected: Bool { row.state == "payment_unresolved" || row.completionObserved }
+
     func verify(_ remote: CheckoutSnapshot) throws {
         // Synthesized equality treats canonically equivalent Unicode strings
         // as equal, even when the provider did not return the ASCII code.
@@ -90,7 +92,9 @@ struct CheckoutTransaction: Sendable {
                 facilityID: facilityID, reservationID: reservationID, userID: cart.subject.userID))
         }
         let attempt = try await load(context)
-        guard attempt.row.state == "creating" || attempt.row.state == "open" else { throw InventoryError.conflict }
+        guard !attempt.paymentProtected, attempt.row.state == "creating" || attempt.row.state == "open" else {
+            throw InventoryError.conflict
+        }
         if let response {
             try attempt.verify(response)
             guard attempt.row.state == "open" else { throw InventoryError.conflict }
