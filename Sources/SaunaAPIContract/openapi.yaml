@@ -1517,6 +1517,47 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /webhooks/stripe/checkout:
+    post:
+      operationId: receiveStripeCheckoutEvent
+      tags: [Checkout]
+      summary: Record a signed Stripe test Checkout event
+      description: >-
+        Accept one Stripe-Signature field and the original UTF-8 JSON bytes, up to
+        65536 bytes. Reject query parameters, encoded bodies and duplicate keys.
+        Verify the delivery timestamp within 300 seconds of receiving the body.
+        Only single-account test events for the configured API version are supported.
+        No browser session is used. An acknowledgement covers a committed receipt or a
+        matching redelivery. It cannot confirm a reservation or authorize a refund.
+        The executable returns 503 while the endpoint is unconfigured.
+      security: [{StripeSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StripeCheckoutEvent'}
+      responses:
+        '204':
+          description: Receipt committed or the same event already recorded.
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, pattern: '^no-store$'}
+        '400':
+          description: Malformed delivery, invalid signature or unsupported event.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/LocalFacilityProblem'}
+        '413':
+          description: The raw body exceeds the delivery size limit.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/LocalFacilityProblem'}
+        '503':
+          description: Receipt unavailable, including a session still being saved or an unresolved conflict.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/ServiceUnavailableProblem'}
   /facilities/{facilityID}/inventory-holds/{holdID}/cancel:
     post:
       operationId: cancelInventoryHold
@@ -1597,6 +1638,44 @@ components:
                 title: Service Unavailable
                 status: 503
   schemas:
+    StripeCheckoutEvent:
+      type: object
+      description: >-
+        Test-mode snapshot of a Checkout Session. Both livemode values must be false.
+        Events scoped to a connected account or organization are unsupported.
+        A paid completion or asynchronous success requires a payment_intent ID.
+        Expiration and asynchronous failure require an unpaid session.
+      required: [id, object, type, api_version, livemode, data]
+      properties:
+        id: {type: string, maxLength: 255, pattern: '^evt_[A-Za-z0-9_-]+(?![\s\S])'}
+        object: {type: string, enum: [event]}
+        type:
+          type: string
+          enum: [checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, checkout.session.expired]
+        api_version: {type: string, enum: ['2026-12-16.endive']}
+        livemode: {type: boolean, enum: [false]}
+        data:
+          type: object
+          required: [object]
+          properties:
+            object:
+              type: object
+              required: [id, object, mode, status, payment_status, amount_total, currency, livemode]
+              properties:
+                id: {type: string, maxLength: 255, pattern: '^cs_test_[A-Za-z0-9_-]+(?![\s\S])'}
+                object: {type: string, enum: [checkout.session]}
+                mode: {type: string, enum: [payment]}
+                status: {type: string, enum: [complete, expired]}
+                payment_status: {type: string, enum: [paid, unpaid]}
+                amount_total:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  maximum: 9223372036854775807
+                  description: Positive minor units written as decimal digits without fraction or exponent.
+                currency: {type: string, pattern: '^[a-z]{3}(?![\s\S])'}
+                payment_intent: {type: [string, 'null'], maxLength: 255, pattern: '^pi_[A-Za-z0-9_-]+(?![\s\S])'}
+                livemode: {type: boolean, enum: [false]}
     CheckoutSessionRequest:
       type: object
       additionalProperties: false
@@ -2031,6 +2110,11 @@ components:
           items:
             $ref: '#/components/schemas/ManagedPasskey'
   securitySchemes:
+    StripeSignature:
+      type: apiKey
+      in: header
+      name: Stripe-Signature
+      description: Single signed delivery header with one timestamp and at least one matching v1 signature. Maximum 8192 bytes.
     CustomerSession:
       type: apiKey
       in: cookie

@@ -1,4 +1,4 @@
-"""Only the reservation identifier is accepted to start hosted checkout."""
+"""Hosted checkout and signed event delivery use separate trust boundaries."""
 import unittest
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -69,3 +69,45 @@ class CheckoutContractTests(unittest.TestCase):
         conflict.validate(problem)
         self.assertFalse(conflict.is_valid({**problem, 'detail': 'private'}))
         self.assertEqual(responses['503'], {'$ref': '#/components/responses/LocalFacilityUnavailable'})
+
+    def test_checkout_webhook_uses_only_a_signature_and_acknowledges_without_a_body(self):
+        hook = self.document['paths']['/webhooks/stripe/checkout']['post']
+        self.assertEqual(hook['operationId'], 'receiveStripeCheckoutEvent')
+        self.assertEqual(hook['security'], [{'StripeSignature': []}])
+        signature = self.document['components']['securitySchemes']['StripeSignature']
+        self.assertEqual((signature['type'], signature['in'], signature['name']),
+                         ('apiKey', 'header', 'Stripe-Signature'))
+        self.assertTrue(hook['requestBody']['required'])
+        self.assertEqual(set(hook['requestBody']['content']), {'application/json'})
+        responses = hook['responses']
+        self.assertEqual(set(responses), {'204', '400', '413', '503'})
+        self.assertNotIn('content', responses['204'])
+        header = responses['204']['headers']['Cache-Control']
+        self.assertTrue(header['required'])
+        self.validator(header['schema']).validate('no-store')
+        for status, title in [(400, 'Bad Request'), (413, 'Payload Too Large'), (503, 'Service Unavailable')]:
+            schema = responses[str(status)]['content']['application/problem+json']['schema']
+            problem = {'type': 'about:blank', 'title': title, 'status': status}
+            self.validator(schema).validate(problem)
+            self.assertFalse(self.validator(schema).is_valid({**problem, 'detail': 'private'}))
+
+    def test_checkout_webhook_requires_test_mode_event_and_nested_session(self):
+        hook = self.document['paths']['/webhooks/stripe/checkout']['post']
+        validator = self.validator(hook['requestBody']['content']['application/json']['schema'])
+        session = {'object': 'checkout.session', 'mode': 'payment', 'id': 'cs_test_one', 'livemode': False,
+                   'status': 'complete', 'payment_status': 'paid', 'payment_intent': 'pi_one',
+                   'amount_total': 3200, 'currency': 'jpy'}
+        event = {'object': 'event', 'id': 'evt_one', 'type': 'checkout.session.completed', 'livemode': False,
+                 'api_version': '2026-12-16.endive', 'data': {'object': session}}
+        validator.validate(event)
+        validator.validate({**event, 'data': {'object': {**session, 'payment_status': 'unpaid',
+                                                         'payment_intent': None}}})
+        for key in event:
+            self.assertFalse(validator.is_valid({k: v for k, v in event.items() if k != key}))
+        for change in [{'livemode': True}, {'type': 'charge.succeeded'}, {'api_version': 'other'}, {'data': {}},
+                       {'id': 'evt_one\n'}]:
+            self.assertFalse(validator.is_valid({**event, **change}))
+        for change in [{'livemode': True}, {'mode': 'setup'}, {'id': 'cs_live_one'}, {'currency': 'JPY'},
+                       {'id': 'cs_test_one\n'}, {'currency': 'jpy\n'}, {'payment_intent': 'pi_one\n'},
+                       {'amount_total': 2**63}, {'amount_total': 0}, {'amount_total': '3200'}, {'payment_intent': 'other'}]:
+            self.assertFalse(validator.is_valid({**event, 'data': {'object': {**session, **change}}}))

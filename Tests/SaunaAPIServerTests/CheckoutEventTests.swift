@@ -25,14 +25,20 @@ struct CheckoutEventFixture: Sendable {
         """
     }
 
+    // Public RFC 4231 case 1 test bytes, shared with the independent fixed-vector test.
+    static let testKey = Data(repeating: 0x0b, count: 20)
+
+    static func signature(for body: Data, at seconds: Int64) -> String {
+        let digest = HMAC<SHA256>.authenticationCode(for: Data("\(seconds).".utf8) + body,
+                                                     using: SymmetricKey(data: testKey))
+        let signature = digest.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+        return "t=\(seconds),v1=\(signature)"
+    }
+
     func signed(_ source: String? = nil, at seconds: Int64 = 1_700_000_100) throws -> SignedStripeDelivery {
         let body = Data((source ?? json).utf8)
-        // Public RFC 4231 case 1 test bytes, shared with the independent fixed-vector test.
-        let key = SymmetricKey(data: Data(repeating: 0x0b, count: 20))
-        let digest = HMAC<SHA256>.authenticationCode(for: Data("\(seconds).".utf8) + body, using: key)
-        let signature = digest.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
-        return try SignedStripeDelivery(body: body, signatureHeaders: ["t=\(seconds),v1=\(signature)"],
-                                        endpointKey: key, now: seconds)
+        return try SignedStripeDelivery(body: body, signatureHeaders: [Self.signature(for: body, at: seconds)],
+                                        endpointKey: SymmetricKey(data: Self.testKey), now: seconds)
     }
 }
 

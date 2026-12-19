@@ -41,7 +41,7 @@
 ## 検証と残作業
 
 ```sh
-.venv/bin/python scripts/local_integration_db.py --filter 'CheckoutHTTPTests|CheckoutReconciliationSchedulerTests|CheckoutEventTests|SignedStripeDeliveryTests|InventoryExpiryTests|ReservationHTTPTests'
+.venv/bin/python scripts/local_integration_db.py --filter 'CheckoutHTTPTests|CheckoutReconciliationSchedulerTests|CheckoutEventTests|SignedStripeDeliveryTests|StripeWebhookHTTPTests|InventoryExpiryTests|ReservationHTTPTests'
 .venv/bin/python scripts/migration_ci.py --runtime apple --base "$(git rev-parse origin/main)"
 ```
 
@@ -71,7 +71,10 @@
 
 ## 通知の署名と時刻の照合
 
-[API #121](https://github.com/sauna-studio/sauna-api/issues/121) では [Stripe の署名検証手順](https://docs.stripe.com/webhooks#verify-official-libraries) をサーバー内部の `SignedStripeDelivery` で検証する。現在のアプリには通知を受けるHTTPルートや署名鍵を設定する機能はない。
+[API #121](https://github.com/sauna-studio/sauna-api/issues/121) の `SignedStripeDelivery` を [API #147](https://github.com/sauna-studio/sauna-api/issues/147) の `POST /webhooks/stripe/checkout` で使用する。通常起動では受信先が未設定のため 503 を返す。公開の起動設定や環境変数で署名鍵を指定する経路はない。隔離試験でのみ受信処理を組み込み、[Stripe の署名検証手順](https://docs.stripe.com/webhooks/signature) に従って合成通知を検証する。
+
+- 署名を検証する操作だけを OpenAPI の型への変換とセッション認証の前に処理する。Cookie やブラウザの戻り先に権限は与えない。署名付き通知は顧客やスタッフの操作を代行できない。
+- クエリと Content-Encoding を許可しない。本文は UTF-8 の `application/json` とし、任意の `charset=utf-8` を許可する。既知の本文長と各チャンクの合計に65,536バイトの上限を設ける。本文受信と DB 操作にはそれぞれ10秒の期限を設け、取り消し後の後片付けも待つ。
 
 - 検証には本文の元のバイト列、単一の `Stripe-Signature` ヘッダー、対象の受信先の署名鍵、信頼する現在時刻（Unix秒）を渡す。内部の入力制限としてヘッダーは8,192バイト以内、時刻は先頭ゼロのない正の十進整数1件に限る。ヘッダー、鍵、本文をログに記録しない。
 - 時刻の文字列、ピリオド、本文の順でHMAC-SHA256を求める。本文をJSONに変換する前に照合する。複数のv1がある場合は正しい長さで復号できた各署名と照合し、一致するものが1件以上必要になる。他の方式やデバッグ情報は署名の根拠にできない。
@@ -96,7 +99,16 @@
 
 新しい入金の記録と受領は同じ DB 取引で行う。未照合の入金は `payment_unresolved` で在庫を保護し、未払い通知や古い失効照会でも維持する。同じ決済の成功を別のイベントが伝えても、判定済みの状態を戻さない。受領処理自体は決済先を呼び出さない。テストでは別途 `CheckoutCoordinator` に模擬応答を渡し、成立時刻に応じた判断を確認する。未入金で失効が完了した後の入金通知は競合として拒否し、再取得や自動確定は行わない。
 
-使い捨て DB の試験では、並行した8件の再送、未払い完了から非同期入金への遷移、失効照会との競合、返金完了後の再送、別の決済試行との ID 衝突時のロールバックと再送を確認する。コミット応答が失われる障害の注入、実際の配信・受付は含まない。
+使い捨て DB の試験では、並行した8件の再送、未払い完了から非同期入金への遷移、失効照会との競合、返金完了後の再送、別の決済試行との ID 衝突時のロールバックと再送を確認する。HTTP でも4つのサーバーに同じ通知を送り、記録が1件であることを確認する。コミット応答の喪失、実際の Stripe 配信や公開環境での受信は試験に含まない。
+
+| HTTP | 応答の条件 |
+|---|---|
+| 204 | 新規受領か一致する再送の DB 取引が完了。本文なし。予約確定や返金を意味しない |
+| 400 | 形式、署名、時刻、対象環境などの検証に失敗 |
+| 413 | 通知本文のサイズ上限を超過 |
+| 503 | 未設定、決済画面を保存中、対象の不一致、取引失敗、処理中断など。再送時にあらためて署名と記録を照合する |
+
+応答には `Cache-Control: no-store` を設定する。処理中断時は応答できる場合に限り、他の失敗と同じ固定形式で返す。例外、通知本文、署名、決済情報を応答に含めない。
 
 ## 失効要求前の再確認
 
