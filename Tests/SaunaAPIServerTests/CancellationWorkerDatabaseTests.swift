@@ -23,6 +23,7 @@ struct CancellationWorkerDatabaseTests {
               let workerPath = env["SAUNA_CANCELLATION_TEST_WORKER_FILE"],
               let dispatchPath = env["SAUNA_CANCELLATION_TEST_DISPATCH_FILE"],
               let releasePath = env["SAUNA_CANCELLATION_TEST_RELEASE_FILE"],
+              let deliveryPath = env["SAUNA_CANCELLATION_TEST_DELIVERY_FILE"],
               let sessionPath = env["SAUNA_CANCELLATION_TEST_SESSIONS_FILE"],
               env["PGPASSWORD_FILE"] == nil, env["SAUNA_CONFIRMATION_TEST_RUN"] == nil,
               URL(fileURLWithPath: customerPath).deletingLastPathComponent() ==
@@ -31,6 +32,8 @@ struct CancellationWorkerDatabaseTests {
                 URL(fileURLWithPath: dispatchPath).deletingLastPathComponent(),
               URL(fileURLWithPath: customerPath).deletingLastPathComponent() ==
                 URL(fileURLWithPath: releasePath).deletingLastPathComponent(),
+              URL(fileURLWithPath: customerPath).deletingLastPathComponent() ==
+                URL(fileURLWithPath: deliveryPath).deletingLastPathComponent(),
               URL(fileURLWithPath: customerPath).deletingLastPathComponent() ==
                 URL(fileURLWithPath: sessionPath).deletingLastPathComponent(),
               let run = env["SAUNA_CANCELLATION_TEST_RUN"], UUID(uuidString: run)?.uuidString.lowercased() == run else {
@@ -41,8 +44,9 @@ struct CancellationWorkerDatabaseTests {
             let worker = try WorkerDatabaseFile.cancellation.password(workerPath)
             let dispatcher = try WorkerDatabaseFile.dispatch.password(dispatchPath)
             let releaser = try WorkerDatabaseFile.release.password(releasePath)
+            let delivery = try WorkerDatabaseFile.delivery.password(deliveryPath)
             let sessions = try WorkerDatabaseFile.customerSessions(sessionPath)
-            guard Set([customer, worker, dispatcher, releaser]).count == 4 else {
+            guard Set([customer, worker, dispatcher, releaser, delivery]).count == 5 else {
                 throw LocalDatabaseError.invalidConfiguration
             }
             let app = client(user: "sauna_app", password: customer)
@@ -52,14 +56,15 @@ struct CancellationWorkerDatabaseTests {
             let observer = client(user: "sauna_dispatch_east", password: dispatcher)
             let release = client(user: "sauna_release_east", password: releaser)
             let concurrent = client(user: "sauna_release_east", password: releaser)
+            let receiver = client(user: "sauna_delivery_test", password: delivery)
             try await withThrowingTaskGroup(of: Bool.self) { group in
-                for client in [app, writer, peer, sender, observer, release, concurrent] {
+                for client in [app, writer, peer, sender, observer, release, concurrent, receiver] {
                     group.addTask { await client.run(); return false }
                 }
                 group.addTask {
                     try await CancellationScenarios(app: app, writer: writer, peer: peer,
                         sender: sender, observer: observer, release: release, concurrent: concurrent,
-                        run: run, sessions: sessions).verify()
+                        receiver: receiver, run: run, sessions: sessions).verify()
                     return true
                 }
                 group.addTask {
@@ -89,6 +94,7 @@ private struct InterceptCancellation: CustomerCancellationProcessing {
 struct CancellationScenarios: Sendable {
     let app, writer, peer, sender, observer: PostgresClient
     let release, concurrent: PostgresClient
+    let receiver: PostgresClient
     let run: String
     let sessions: [AuthSessionToken]
     let east = UUID(uuidString: "02000000-0000-4000-8000-000000000001")!
@@ -131,8 +137,11 @@ struct CancellationScenarios: Sendable {
               AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace
                   AND relkind IN ('r','p','v','m','f') AND (
                     has_table_privilege(oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
-                    OR ((current_user<>'sauna_app' OR relname NOT IN ('reservations','auth_sessions','passkey_credentials'))
-                         AND has_any_column_privilege(oid,'SELECT,INSERT,UPDATE,REFERENCES'))))
+                    OR (has_any_column_privilege(oid,'SELECT,INSERT,UPDATE,REFERENCES') AND NOT (
+                        (current_user='sauna_app' AND relname IN ('reservations','auth_sessions','passkey_credentials'))
+                        OR (current_user='sauna_delivery_test' AND relname IN ('facilities','reservation_holds',
+                            'inventory_holds','cart_quotes','reservations','checkout_attempts','checkout_event_receipts',
+                            'checkout_completion_observations','checkout_refund_evidence'))))))
             """, on: connection)
         guard rows.count == 1 else { throw LocalDatabaseError.invalidConfiguration }
         return try rows[0].decode(Int32.self)
@@ -356,5 +365,6 @@ struct CancellationScenarios: Sendable {
         try await revokeDuringAuthorization(15, credential: true)
         try await verifyDispatch()
         try await verifyReleases()
+        try await verifyRedelivery()
     }
 }

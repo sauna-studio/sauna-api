@@ -106,7 +106,7 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                 worker.run_swift([], integration.ROOT, Path('synthetic'), 'current')
             with self.assertRaises(RuntimeError):
                 cancellation_database.run_swift([], integration.ROOT, Path('first'), Path('second'),
-                                                Path('third'), Path('fourth'), Path('fifth'), 'current')
+                                                Path('third'), Path('fourth'), Path('fifth'), Path('sixth'), 'current')
         self.assertEqual(self.output.getvalue() + self.errors.getvalue(), '')
 
     def test_only_isolated_credentials_reach_worker_and_failure_cleans_up(self):
@@ -172,8 +172,8 @@ class ConfirmationIntegrationTests(unittest.TestCase):
             self.cleanup.reset_mock()
             directory = owner = None
             events = []
-            names = ['cancellation-password', 'customer-password', 'dispatch-password', 'release-password',
-                     'session-digests']
+            names = ['cancellation-password', 'customer-password', 'delivery-password', 'dispatch-password',
+                     'release-password', 'session-digests']
 
             def boot(args, **_):
                 nonlocal directory, owner
@@ -205,7 +205,7 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                 for path in [*(private / name for name in names), directory / 'customer-sessions']:
                     self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
                     self.assertEqual(path.stat().st_nlink, 1)
-                self.assertEqual(len({(private / name).read_bytes() for name in names[:4]}), 4)
+                self.assertEqual(len({(private / name).read_bytes() for name in names[:5]}), 5)
                 sessions = (directory / 'customer-sessions').read_bytes()
                 self.assertEqual(len(sessions), 28 * 32)
                 tokens = [sessions[i:i + 32] for i in range(0, len(sessions), 32)]
@@ -229,6 +229,7 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                     'SAUNA_CANCELLATION_TEST_WORKER_FILE': str(directory / 'cancellation-password'),
                     'SAUNA_CANCELLATION_TEST_DISPATCH_FILE': str(directory / 'dispatch-password'),
                     'SAUNA_CANCELLATION_TEST_RELEASE_FILE': str(directory / 'release-password'),
+                    'SAUNA_CANCELLATION_TEST_DELIVERY_FILE': str(directory / 'delivery-password'),
                     'SAUNA_CANCELLATION_TEST_SESSIONS_FILE': str(directory / 'customer-sessions')})
                 self.assertEqual(args, ['xcrun', 'swift', 'test', '--force-resolved-versions', '--scratch-path', 'build',
                                         '--filter', 'CancellationWorkerDatabaseTests'])
