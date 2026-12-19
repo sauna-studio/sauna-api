@@ -6,6 +6,8 @@ import SaunaAPIDatabase
 @testable import SaunaAPIIdentity
 
 actor AuthFixtureRecords {
+    let assertions: PasskeyAssertionClient
+    init(assertions: PasskeyAssertionClient) { self.assertions = assertions }
     var challenges: [UUID] = []
     var users: [UUID] = []
     func challenge(_ id: UUID) { challenges.append(id) }
@@ -17,8 +19,8 @@ struct TestOptions: Decodable {
     let user: User?
 }
 func withAuthDatabase(_ body: @escaping @Sendable (PostgresClient, AuthFixtureRecords) async throws -> Void) async throws {
-    try await FixtureDatabase.withClient(timeout: .seconds(25)) { client in
-        let records = AuthFixtureRecords()
+    try await FixtureDatabase.withAuthentication { client, assertions in
+        let records = AuthFixtureRecords(assertions: assertions)
         func cleanup() async throws {
             for user in await records.users {
                 _ = try await client.query("DELETE FROM public.passkey_management_intents WHERE user_id=\(user)").collect()
@@ -76,10 +78,9 @@ func rejected(_ body: () async throws -> Void) async {
     catch { let fixed = error as? AuthenticationError == .rejected; #expect(fixed) }
 }
 
-func checkStoredPublicKey(_ publicKey: Data, credentialID: Data, user: UUID, client: PostgresClient) async throws {
-    let saved = try await client.query("""
-        SELECT public_key_cose=\(publicKey) FROM public.passkey_credentials
-        WHERE id=\(credentialID) AND user_id=\(user) AND revoked_at IS NULL
+func checkStoredPublicKey(_ publicKey: Data, credentialID: Data, user: UUID, assertions: PasskeyAssertionClient) async throws {
+    let saved = try await assertions.pool.query("""
+        SELECT public_key_cose=\(publicKey) FROM passkey_assertion.lock_credential(\(user),\(credentialID))
         """)
     var matches = [Bool]()
     for try await match in saved.decode(Bool.self) { matches.append(match) }
@@ -93,7 +94,7 @@ struct AuthenticationStoreTests {
             let (fixture, options, binding) = try await registration(client: client, records: records, finish: false)
             let payload = try JSONDecoder().decode(TestOptions.self, from: options.optionsJSON)
             let challenge = try authDecode(payload.challenge)
-            let auth = try PasskeyAuthService(client: client, relyingParty: .customer)
+            let auth = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
             let invalid = try fixture.key.registration(challenge: challenge, publicKey: fixture.key.withSyntheticPrivateField)
             await rejected {
                 try await auth.finishRegistration(challengeID: options.challengeID, binding: binding, credentialJSON: invalid)
@@ -117,7 +118,7 @@ struct AuthenticationStoreTests {
             let publicKey = fixture.key.cose
             try await auth.finishRegistration(challengeID: freshOptions.challengeID, binding: freshBinding,
                 credentialJSON: fixture.key.registration(challenge: authDecode(newPayload.challenge), publicKey: publicKey))
-            try await checkStoredPublicKey(publicKey, credentialID: fixture.key.id, user: fresh.user, client: client)
+            try await checkStoredPublicKey(publicKey, credentialID: fixture.key.id, user: fresh.user, assertions: records.assertions)
         }
     }
 
@@ -138,7 +139,7 @@ struct AuthenticationStoreTests {
             let (fixture, _, _) = try await registration(client: client, records: records)
             let counts = try await client.query("SELECT count(*) FROM public.auth_sessions WHERE user_id=\(fixture.user)")
             for try await count in counts.decode(Int.self) { #expect(count == 0) }
-            let service = try PasskeyAuthService(client: client, relyingParty: .customer)
+            let service = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
             let sessions = SessionStore(client: client, relyingParty: .customer)
             let grant = try await signedLogin(fixture, service: service, records: records, counter: 1)
             let session = try await sessions.resolve(token: grant.token)
@@ -157,7 +158,7 @@ struct AuthenticationStoreTests {
     func rejectedSignatureSpendsChallengeWithoutCounterOrSession() async throws {
         try await withAuthDatabase { client, records in
             let (fixture, _, _) = try await registration(client: client, records: records)
-            let service = try PasskeyAuthService(client: client, relyingParty: .customer)
+            let service = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
             let (options, binding, nonce) = try await loginOptions(service, records: records)
             await rejected { _ = try await service.finishAuthentication(challengeID: options.challengeID, binding: binding,
                 credentialJSON: fixture.key.assertion(challenge: nonce, counter: 1, handle: fixture.handle, tamperSignature: true)) }
@@ -174,7 +175,7 @@ struct AuthenticationStoreTests {
             let (original, _, _) = try await registration(client: client, records: records)
             let (other, options, binding) = try await registration(client: client, records: records, key: original.key, finish: false)
             let payload = try JSONDecoder().decode(TestOptions.self, from: options.optionsJSON)
-            let service = try PasskeyAuthService(client: client, relyingParty: .customer)
+            let service = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
             await rejected { try await service.finishRegistration(challengeID: options.challengeID, binding: binding, credentialJSON: original.key.registration(challenge: authDecode(payload.challenge))) }
             let rows = try await client.query("SELECT count(*) FROM public.users WHERE id=\(other.user)")
             for try await count in rows.decode(Int.self) { #expect(count == 0) }
@@ -185,7 +186,7 @@ struct AuthenticationStoreTests {
     func simultaneousNonzeroCounterHasOneSessionWinner() async throws {
         try await withAuthDatabase { client, records in
             let (fixture, _, _) = try await registration(client: client, records: records)
-            let service = try PasskeyAuthService(client: client, relyingParty: .customer)
+            let service = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
             let first = try await loginOptions(service, records: records)
             let second = try await loginOptions(service, records: records)
             let results = await withTaskGroup(of: Int.self, returning: [Int].self) { group in
@@ -204,6 +205,20 @@ struct AuthenticationStoreTests {
             #expect(results.filter { $0 == 1 }.count == 1)
             #expect(results.filter { $0 == 0 }.count == 1)
             #expect(!results.contains(-1))
+            let spent = try await client.query("""
+                SELECT 1 FROM public.webauthn_challenges
+                WHERE id IN (\(first.0.challengeID), \(second.0.challengeID)) AND consumed_at IS NOT NULL
+                """).collect()
+            #expect(spent.count == 2)
+            let saved = try await client.query("""
+                SELECT c.sign_count, (SELECT count(*) FROM public.auth_sessions WHERE user_id=c.user_id)
+                FROM public.passkey_credentials c WHERE c.user_id=\(fixture.user) AND c.id=\(fixture.key.id)
+                """)
+            var state = [Bool]()
+            for try await (counter, sessions) in saved.decode((Int64, Int64).self) {
+                state.append(counter == 1 && sessions == 1)
+            }
+            #expect(state == [true])
         }
     }
 
@@ -211,7 +226,7 @@ struct AuthenticationStoreTests {
     func expiryCredentialRevocationAndLogoutAllTakeEffect() async throws {
         try await withAuthDatabase { client, records in
             let (fixture, _, _) = try await registration(client: client, records: records)
-            let service = try PasskeyAuthService(client: client, relyingParty: .customer)
+            let service = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
             let sessions = SessionStore(client: client, relyingParty: .customer)
             let first = try await signedLogin(fixture, service: service, records: records, counter: 1)
             let second = try await signedLogin(fixture, service: service, records: records, counter: 2)

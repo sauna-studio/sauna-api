@@ -41,8 +41,13 @@ cp /input/prerequisites-bootstrap.sql "$run_dir/prerequisites-bootstrap.sql"
 cp /input/prerequisites-verify.sql "$run_dir/prerequisites-verify.sql"
 cp /approved/app-password "$run_dir/app-password"
 chmod 600 "$run_dir/app-password"
+if [ "${2:-restricted}" = fixture ]; then
+    cp /approved/assertion-password "$run_dir/assertion-password"
+    chmod 600 "$run_dir/assertion-password"
+    cp /input/001_grants.sql /input/002_verification.sql /input/003_verify.sql "$run_dir/"
+fi
 chown -R postgres:postgres "$run_dir"
-exec gosu postgres env -i PATH=/usr/lib/postgresql/18/bin:/usr/local/bin:/usr/bin:/bin HOME="$run_dir" LANG=C.UTF-8 /bin/bash "$run_dir/start.sh" "$run_dir" "${1:-0.0.0.0}" "${2:-restricted}"
+exec gosu postgres env -i PATH=/usr/lib/postgresql/18/bin:/usr/local/bin:/usr/bin:/bin HOME="$run_dir" LANG=C.UTF-8 /bin/bash "$run_dir/start.sh" "$run_dir" "${1:-0.0.0.0}" "${2:-restricted}" "${3:-}"
 '''
 
 START = r'''set -euo pipefail
@@ -50,9 +55,12 @@ umask 077
 run_dir=$1
 listen=$2
 audit=$3
+run_id=${4:-}
 case "$audit" in
-  restricted) database=__RESTRICTED_DATABASE__ ;;
-  fixture) database=sauna_atlas_replay ;;
+  restricted) database=__RESTRICTED_DATABASE__; [[ -z $run_id ]] ;;
+  fixture)
+    database=sauna_atlas_replay
+    [[ $run_id =~ ^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$ ]] ;;
   *) exit 1 ;;
 esac
 case "$listen" in
@@ -65,8 +73,16 @@ socket="$run_dir/socket"
 mkdir -m 700 "$socket"
 initdb --pgdata="$cluster" --auth-local=peer --auth-host=reject > "$run_dir/init.log" 2>&1
 printf 'sauna_ci postgres sauna_admin\n' > "$cluster/pg_ident.conf"
-printf 'local all postgres peer\nlocal all sauna_admin peer map=sauna_ci\nhost %s sauna_app %s scram-sha-256\nhost all all 0.0.0.0/0 reject\nhost all all ::0/0 reject\n' "$database" "$cidr" > "$cluster/pg_hba.conf"
-pg_ctl --pgdata="$cluster" --log="$run_dir/server.log" --options="-c listen_addresses='$listen' -c unix_socket_directories='$socket' -c unix_socket_permissions=0700 -c password_encryption=scram-sha-256 -c log_statement=none -c log_min_error_statement=panic -c log_error_verbosity=terse -c sauna.disposable_integration=on" --wait start > /dev/null
+printf 'local all postgres peer\nlocal all sauna_admin peer map=sauna_ci\n' > "$cluster/pg_hba.conf"
+options="-c unix_socket_directories='$socket' -c unix_socket_permissions=0700 -c password_encryption=scram-sha-256 -c log_statement=none -c log_min_error_statement=panic -c log_error_verbosity=terse -c sauna.disposable_integration=on"
+logins=sauna_app
+if [[ -n $run_id ]]; then
+    printf 'sauna_install postgres sauna_assertion_install\n' >> "$cluster/pg_ident.conf"
+    printf 'local sauna_atlas_replay sauna_assertion_install peer map=sauna_install\n' >> "$cluster/pg_hba.conf"
+    logins=sauna_app,sauna_assertion
+    options="$options -c sauna.integration_run=$run_id"
+fi
+pg_ctl --pgdata="$cluster" --log="$run_dir/server.log" --options="-c listen_addresses='' $options" --wait start > /dev/null
 trap 'pg_ctl --pgdata="$cluster" --mode=immediate --wait stop > /dev/null 2>&1 || true' EXIT
 psql --no-password --no-psqlrc --host="$socket" --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 <<SQL > "$run_dir/setup.log" 2>&1
 CREATE ROLE sauna_admin LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
@@ -90,6 +106,24 @@ END;
 $body$;
 SQL
 rm "$run_dir/app-password"
+if [[ -n $run_id ]]; then
+    psql -X -w -q -h "$socket" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+        -v secret_file="$run_dir/assertion-password" <<'SQL' >> "$run_dir/setup.log" 2>&1
+CREATE ROLE sauna_assertion_owner NOLOGIN NOINHERIT;
+CREATE ROLE sauna_assertion LOGIN NOINHERIT;
+CREATE ROLE sauna_assertion_install LOGIN NOINHERIT;
+GRANT sauna_assertion_owner TO sauna_assertion_install WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
+SELECT set_config('sauna.integration_password_file', :'secret_file', false);
+DO $body$
+DECLARE value text := pg_read_file(current_setting('sauna.integration_password_file'));
+BEGIN
+ IF value !~ '^[A-Za-z0-9_-]{48}$' THEN RAISE EXCEPTION 'Invalid assertion password file'; END IF;
+ EXECUTE format('ALTER ROLE sauna_assertion PASSWORD %L', value);
+END;
+$body$;
+SQL
+    rm "$run_dir/assertion-password"
+fi
 # Do not allow psql's single-backslash-command mode for candidate input.
 schema_sql=$(cat "$run_dir/schema.sql")
 psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 --command="SET statement_timeout='10s';
@@ -124,7 +158,7 @@ GRANT INSERT (id, challenge, binding_hash, rp_id, origin, purpose, created_at, e
 GRANT UPDATE (consumed_at) ON public.webauthn_challenges TO sauna_app;
 REVOKE ALL ON public.passkey_credentials FROM PUBLIC, sauna_app;
 REVOKE ALL (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, is_backed_up, created_at, last_used_at, revoked_at) ON public.passkey_credentials FROM PUBLIC, sauna_app;
-GRANT SELECT (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, created_at, last_used_at, revoked_at) ON public.passkey_credentials TO sauna_app;
+GRANT SELECT (id, user_id, user_handle, sign_count, backup_eligible, created_at, last_used_at, revoked_at) ON public.passkey_credentials TO sauna_app;
 GRANT INSERT (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, is_backed_up) ON public.passkey_credentials TO sauna_app;
 GRANT UPDATE (sign_count, is_backed_up, last_used_at, revoked_at) ON public.passkey_credentials TO sauna_app;
 REVOKE INSERT,UPDATE,DELETE ON public.checkout_attempts FROM sauna_app;
@@ -178,6 +212,26 @@ COMMIT;
 SQL
 # Only disposable fixtures may edit operating hours, remove holds or inspect audit rows.
 if [[ "$audit" == fixture ]]; then
+    grants=$(cat "$run_dir/001_grants.sql")
+    definitions=$(cat "$run_dir/002_verification.sql")
+    verify=$(cat "$run_dir/003_verify.sql")
+    permission_query() {
+        psql -X -w -qAt -h "$socket" -U "$1" -d "$database" -v ON_ERROR_STOP=1 -c "SET statement_timeout='10s'; $2"
+    }
+    {
+        permission_query sauna_admin "BEGIN;
+            CREATE SCHEMA passkey_assertion;
+            REVOKE ALL ON SCHEMA passkey_assertion FROM PUBLIC;
+            GRANT CREATE ON SCHEMA passkey_assertion TO sauna_assertion_owner;
+            $grants COMMIT;"
+        permission_query sauna_assertion_install "BEGIN; SET LOCAL ROLE sauna_assertion_owner; $definitions COMMIT;"
+        permission_query sauna_admin 'REVOKE CREATE ON SCHEMA passkey_assertion FROM sauna_assertion_owner'
+        psql -X -w -q -h "$socket" -U postgres -d postgres -v ON_ERROR_STOP=1 -c '
+            REVOKE sauna_assertion_owner FROM sauna_assertion_install;
+            ALTER ROLE sauna_assertion_install NOLOGIN;'
+        verified=$(permission_query sauna_admin "$verify")
+        [[ $verified == t ]]
+    } >> "$run_dir/grants.log" 2>&1
     psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 \
       --command='GRANT SELECT, DELETE ON public.workspace_employment_revocation_audit TO sauna_app;
                  GRANT DELETE ON public.webauthn_challenges, public.passkey_credentials TO sauna_app;
@@ -201,6 +255,22 @@ if [[ "$audit" == fixture ]]; then
                      public.inventory_blocks TO sauna_app;' >> "$run_dir/grants.log" 2>&1
 fi
 [[ $(psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 --tuples-only --no-align --command="$verify_sql") == 1 ]]
+# Keep TCP closed until object privileges, installer revocation and file removal have completed.
+printf 'sauna_ci postgres sauna_admin\n' > "$cluster/pg_ident.conf"
+printf 'local all postgres peer\nlocal all sauna_admin peer map=sauna_ci\nhost %s %s %s scram-sha-256\nhost all all 0.0.0.0/0 reject\nhost all all ::0/0 reject\n' "$database" "$logins" "$cidr" > "$cluster/pg_hba.conf"
+pg_ctl --pgdata="$cluster" --mode=fast --log="$run_dir/server.log" --options="-c listen_addresses='$listen' $options" --wait restart > /dev/null
+verified=$(psql -X -w -qAt -h "$socket" -U postgres -d postgres -v ON_ERROR_STOP=1 -c "
+    SELECT current_setting('listen_addresses')='$listen' AND current_setting('data_directory')='$cluster'
+        AND coalesce(current_setting('sauna.integration_run',true),'')='$run_id'
+        AND count(*) FILTER (WHERE error IS NOT NULL)=0
+        AND count(*) FILTER (WHERE type <> 'local' AND auth_method <> 'reject')=1
+        AND count(*) FILTER (WHERE type='host' AND auth_method='scram-sha-256'
+            AND database=ARRAY['$database'] AND user_name=string_to_array('$logins',','))=1
+        AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE rolname='sauna_assertion_install'
+            AND (rolcanlogin OR EXISTS (SELECT 1 FROM pg_auth_members WHERE r.oid IN (roleid,member))))
+        AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE usename='sauna_assertion_install')
+    FROM pg_hba_file_rules")
+[[ $verified == t ]]
 touch /tmp/sauna-integration-ready
 while sleep 30; do :; done
 '''.replace('__RESTRICTED_DATABASE__', RESTRICTED_DATABASE)
@@ -354,7 +424,7 @@ exec env -i PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=
 SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint,
        count(DISTINCT a.pid), count(DISTINCT l.pid), current_setting('max_connections')
 FROM pg_stat_activity a LEFT JOIN pg_locks l ON l.pid = a.pid AND NOT l.granted
-WHERE a.datname = current_database() AND a.usename = 'sauna_app';
+WHERE a.datname = current_database() AND a.usename IN ('sauna_app','sauna_assertion');
 SQL
 '''
 
@@ -489,6 +559,12 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
                 (public / 'start.sh').write_text(START)
                 bootstrap = [BOOTSTRAP, 'integration-db', '0.0.0.0', mode]
                 credentials = [(password, private / 'app-password')]
+                if mode == 'fixture':
+                    for relative in migration_ci.ASSERTION_SQL:
+                        (public / Path(relative).name).write_bytes(snapshot[relative])
+                    assertion = worker_database.create_password(directory, 'assertion-password')
+                    credentials.append((assertion, private / 'assertion-password'))
+                    bootstrap.append(owner)
             for source, staged in credentials:
                 stage_password(source, staged)
         try:
@@ -533,10 +609,12 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
                     return cancellation_database.run_swift(args, ROOT, customer, cancellation, dispatch,
                                                            release, delivery, sessions, owner)
             env = {key: value for key, value in os.environ.items()
-                   if not key.startswith(('SAUNA_CONFIRMATION_TEST_', 'SAUNA_CANCELLATION_TEST_'))}
+                   if not key.startswith(('SAUNA_', 'PG'))}
             env.update(PGHOST='127.0.0.1', PGPORT=str(PORT), PGUSER='sauna_app',
                        PGDATABASE=RESTRICTED_DATABASE if restrict_employment_audit else 'sauna_atlas_replay',
                        PGPASSWORD_FILE=str(password))
+            if mode == 'fixture':
+                env.update(SAUNA_ASSERTION_PASSWORD_FILE=str(assertion), SAUNA_ASSERTION_RUN_ID=owner)
             if test_filter:
                 args += ['--filter', test_filter]
             print('Swift tests use a new owned PostgreSQL VM on loopback:55433; existing DBs are unchanged', flush=True)

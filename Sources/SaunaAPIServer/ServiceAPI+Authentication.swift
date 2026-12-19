@@ -7,7 +7,7 @@ extension ServiceAPI {
     guard let client = authenticationClient else { throw AuthenticationError.unavailable }
     guard let context = AuthRequestContext.current else { throw AuthenticationError.rejected }
     return (
-      context, try .init(client: client, relyingParty: context.relyingParty),
+      context, try .init(client: client, relyingParty: context.relyingParty, assertionClient: assertionClient),
       .init(client: client, relyingParty: context.relyingParty)
     )
   }

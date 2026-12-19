@@ -93,7 +93,7 @@ private func matchesCredentialList(_ data: Data, pool: PostgresClient, user: UUI
 struct PasskeyManagementHTTPTests {
   @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires local PostgreSQL password file"))
   func realHTTPManagementRequiresSessionAndCSRFAndClearsCookieAfterChanges() async throws {
-    try await FixtureDatabase.withClient(timeout: .seconds(25)) { pool in
+    try await FixtureDatabase.withAuthentication { pool, assertions in
       let userID = UUID(), handle = authRandomBytes(), first = HTTPVirtualPasskey(), second = HTTPVirtualPasskey()
       let otherUser = UUID()
       let records = HTTPManagementRecords()
@@ -114,7 +114,7 @@ struct PasskeyManagementHTTPTests {
             VALUES (\(key.id),\(user),\(accountHandle),\(key.cose),0,false,false)
             """).collect()
         }
-        let login = try PasskeyAuthService(client: pool, relyingParty: .customer)
+        let login = try PasskeyAuthService(client: pool, relyingParty: .customer, assertionClient: assertions)
         @Sendable func signedLogin(_ key: HTTPVirtualPasskey) async throws -> SessionGrant {
           let binding = PasskeyFlowBinding.generate()
           let options = try await login.beginAuthentication(binding: binding)
@@ -123,7 +123,7 @@ struct PasskeyManagementHTTPTests {
           return try await login.finishAuthentication(challengeID: options.challengeID, binding: binding, credentialJSON: key.assertion(authDecode(payload.challenge), handle: handle))
         }
         let grant = try await signedLogin(first)
-        let app = try makeApplication(configuration: .init(), api: .init(authenticationClient: pool))
+        let app = try makeApplication(configuration: .init(), api: .init(authenticationClient: pool, assertionClient: assertions))
         try await app.test(.live) { client in
           let sessionCookie = "__Host-sauna-customer-session=" + grant.token.encoded
           let headers: HTTPFields = [.origin: "http://localhost:5173", .cookie: sessionCookie, HTTPField.Name("X-Sauna-CSRF")!: grant.session.csrfToken, .contentType: "application/json"]
@@ -196,6 +196,90 @@ struct PasskeyManagementHTTPTests {
         }
         try await cleanup()
       } catch { try await cleanup(); throw error }
+    }
+  }
+}
+
+private struct HTTPSignedSession: Decodable, Equatable {
+  let userID: UUID
+  let csrfToken: String
+  let expiresAtUnixSeconds: Int64
+}
+
+extension AuthenticationHTTPTests {
+  @Test(.enabled(if: FixtureDatabase.isTarget(ProcessInfo.processInfo.environment),
+                 "Requires the isolated PostgreSQL integration fixture"))
+  func signedLoginRequiresVerificationAndIssuesOneUsableSession() async throws {
+    try await FixtureDatabase.withAuthentication { pool, assertions in
+      let user = UUID(), handle = authRandomBytes(), key = HTTPVirtualPasskey()
+      let auth = try PasskeyAuthService(client: pool, relyingParty: .customer)
+      let binding = PasskeyFlowBinding.generate()
+      let request = try await auth.beginAuthentication(binding: binding)
+      func cleanup() async throws {
+        _ = try await pool.query("DELETE FROM public.auth_sessions WHERE user_id=\(user)").collect()
+        _ = try await pool.query("DELETE FROM public.passkey_credentials WHERE user_id=\(user)").collect()
+        _ = try await pool.query("DELETE FROM public.passkey_accounts WHERE user_id=\(user)").collect()
+        _ = try await pool.query("DELETE FROM public.users WHERE id=\(user)").collect()
+        _ = try await pool.query("DELETE FROM public.webauthn_challenges WHERE id=\(request.challengeID)").collect()
+      }
+      do {
+        _ = try await pool.query("INSERT INTO public.users(id) VALUES (\(user))").collect()
+        _ = try await pool.query("INSERT INTO public.passkey_accounts(user_id,user_handle) VALUES (\(user),\(handle))").collect()
+        _ = try await pool.query("""
+          INSERT INTO public.passkey_credentials(id,user_id,user_handle,public_key_cose,sign_count,backup_eligible,is_backed_up)
+          VALUES (\(key.id),\(user),\(handle),\(key.cose),0,false,false)
+          """).collect()
+        let options = HTTPManagementOptions(challengeID: request.challengeID,
+          publicKey: try JSONDecoder().decode(HTTPManagementOptions.Options.self, from: request.optionsJSON))
+        let body = try options.finish(key.assertion(options.nonce, handle: handle))
+        let path = "/auth/passkeys/authentication/finish"
+        let headers: HTTPFields = [.origin: "http://localhost:5173", .contentType: "application/json",
+                                   .cookie: "__Host-sauna-customer-flow=" + binding.encoded]
+        let missing = try makeApplication(configuration: .init(), api: .init(authenticationClient: pool))
+        try await missing.test(.live) { client in
+          try await client.execute(uri: path, method: .post, headers: headers, body: .init(string: body)) { response in
+            #expect(response.status == .serviceUnavailable)
+            let safe = response.headers[.setCookie] == nil && response.headers[.cacheControl] == "no-store"
+              && String(decoding: response.body.readableBytesView, as: UTF8.self)
+                 == #"{"type":"about:blank","title":"Service Unavailable","status":503}"#
+            #expect(safe)
+          }
+        }
+        let ready = try makeApplication(configuration: .init(), api: .init(authenticationClient: pool, assertionClient: assertions))
+        try await ready.test(.live) { client in
+          let (session, cookie) = try await client.execute(uri: path, method: .post, headers: headers,
+            body: .init(string: body)) { response -> (HTTPSignedSession, String) in
+            #expect(response.status == .ok)
+            let raw = response.headers[.setCookie] ?? ""
+            let protected = raw.hasPrefix("__Host-sauna-customer-session=") && raw.contains("; Path=/;")
+              && raw.contains("; Secure; HttpOnly; SameSite=Strict") && !raw.contains("Domain=")
+              && response.headers[.cacheControl] == "no-store"
+            #expect(protected)
+            let session = try JSONDecoder().decode(HTTPSignedSession.self, from: Data(response.body.readableBytesView))
+            let correct = session.userID == user && !session.csrfToken.isEmpty
+            #expect(correct)
+            return (session, String(raw.prefix(while: { $0 != ";" })))
+          }
+          try await client.execute(uri: path, method: .post, headers: headers, body: .init(string: body)) { response in
+            #expect(response.status == .unauthorized)
+            let rejected = response.headers[.setCookie] == nil && response.headers[.cacheControl] == "no-store"
+            #expect(rejected)
+          }
+          try await client.execute(uri: "/auth/session", method: .get,
+            headers: [.origin: "http://localhost:5173", .cookie: cookie]) { response in
+            #expect(response.status == .ok)
+            let current = try JSONDecoder().decode(HTTPSignedSession.self, from: Data(response.body.readableBytesView))
+            let unchanged = current == session
+            #expect(unchanged)
+          }
+        }
+        let sessions = try await pool.query("SELECT 1 FROM public.auth_sessions WHERE user_id=\(user)").collect()
+        #expect(sessions.count == 1)
+      } catch {
+        try await cleanup()
+        throw error
+      }
+      try await cleanup()
     }
   }
 }

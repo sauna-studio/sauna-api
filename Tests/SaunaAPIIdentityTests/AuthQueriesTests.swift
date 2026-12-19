@@ -6,15 +6,18 @@ import Testing
 struct AuthQueriesTests {
     @Test func credentialLookupUsesTypedProjectionBoundIDAndRowLock() throws {
         let id = Data(repeating: 0x11, count: 32) // public synthetic test vector
-        let query = try AuthQueries.credentialForAuthentication(id: id)
-        #expect(query.sql.hasSuffix("FOR UPDATE"))
-        #expect(query.sql.contains("revoked_at"))
-        #expect(query.sql.contains("$1"))
-        #expect(query.binds.count == 1)
+        let user = UUID()
+        let query = try AuthQueries.credentialForAuthentication(userID: user, id: id)
+        let management = try AuthQueries.assertionCredential(userID: user, id: id)
         var expected = PostgresBindings()
+        expected.append(user)
         try expected.append(id)
-        let correctBinding = query.binds == expected
-        #expect(correctBinding)
+        for lookup in [query, management] {
+            #expect(lookup.sql.contains("passkey_assertion.lock_credential($1::uuid, $2::bytea)"))
+            #expect(lookup.binds.count == 2)
+            let correctBinding = lookup.binds == expected
+            #expect(correctBinding)
+        }
         let count = try AuthQueries.credentialAvailability(id: id)
         #expect(count.sql.lowercased().contains("count("))
         #expect(count.binds.count == 1)

@@ -37,6 +37,109 @@ struct DatabaseTests {
         }
     }
 
+    @Test func assertionRoleIsOptInAndRejectsSharedOrUnprotectedFilesBeforeConnecting() throws {
+        try withFixture { env, appFile in
+            let directory = appFile.deletingLastPathComponent()
+            let path = directory.appendingPathComponent("assertion-password")
+            let manager = FileManager.default
+            let appValue = Data(repeating: 65, count: 48)
+            let separate = Data(repeating: 66, count: 48)
+            try appValue.write(to: appFile)
+            let database = try LocalDatabaseConfiguration(environment: env)
+            let client = database.makeClient()
+            let missing = try database.makeAssertionClient(for: client, passwordFile: nil, runID: nil) == nil
+            #expect(missing)
+            func reject(_ file: String?, _ runID: String? = nil, environment: [String: String]? = nil) throws {
+                let config = try environment.map { try LocalDatabaseConfiguration(environment: $0) } ?? database
+                do {
+                    _ = try config.makeAssertionClient(for: client, passwordFile: file, runID: runID)
+                    Issue.record("Unsafe assertion configuration accepted")
+                } catch LocalDatabaseError.invalidConfiguration {}
+            }
+            try reject(nil, UUID().uuidString.lowercased())
+            try reject("")
+            try reject("assertion-password")
+            try reject(appFile.path)
+            try reject(path.path)
+            let target = directory.appendingPathComponent("separate-synthetic-fixture")
+            try separate.write(to: target)
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            try manager.createSymbolicLink(at: path, withDestinationURL: target)
+            try reject(path.path)
+            try manager.removeItem(at: path)
+            try manager.linkItem(at: appFile, to: path)
+            try reject(path.path)
+            try manager.removeItem(at: path)
+            for bytes in [appValue, Data(separate.dropLast()), separate + Data([10]), Data(repeating: 0, count: 48)] {
+                try bytes.write(to: path)
+                try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+                try reject(path.path)
+            }
+            try separate.write(to: path)
+            try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path.path)
+            try reject(path.path)
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+            let linked = directory.appendingPathComponent("other-link")
+            try manager.linkItem(at: path, to: linked)
+            try reject(path.path)
+            try manager.removeItem(at: linked)
+            try manager.setAttributes([.posixPermissions: 0o750], ofItemAtPath: directory.path)
+            try reject(path.path)
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            try reject(directory.path + "/./assertion-password")
+            try reject(directory.path + "/../" + directory.lastPathComponent + "/assertion-password")
+            do {
+                _ = try LocalDatabaseConfiguration(environment: ["PGPASSWORD_FILE": path.path])
+                Issue.record("Accepted the verification file as an application password")
+            } catch LocalDatabaseError.invalidConfiguration {}
+            try reject(path.path, "not-a-run")
+            let replay = directory.appendingPathComponent("sauna-integration-db-" + UUID().uuidString)
+            try manager.createDirectory(at: replay, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let temporary = replay.appendingPathComponent("assertion-password")
+            try separate.write(to: temporary)
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+            let runID = UUID().uuidString.lowercased()
+            try reject(temporary.path)
+            let reserved = directory.appendingPathComponent("SAUNA-INTEGRATION-DB-" + UUID().uuidString)
+            try manager.createDirectory(at: reserved, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let reservedFile = reserved.appendingPathComponent("assertion-password")
+            try separate.write(to: reservedFile)
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: reservedFile.path)
+            try reject(reservedFile.path)
+            let upper = directory.appendingPathComponent("synthetic-upper")
+            try manager.createDirectory(at: upper, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let upperFile = upper.appendingPathComponent("ASSERTION-PASSWORD")
+            try separate.write(to: upperFile)
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: upperFile.path)
+            do {
+                _ = try LocalDatabaseConfiguration(environment: ["PGPASSWORD_FILE": upperFile.path])
+                Issue.record("Accepted the reserved verification file name in upper case")
+            } catch LocalDatabaseError.invalidConfiguration {}
+            var changed = env
+            changed["PGDATABASE"] = "sauna_atlas_replay"
+            changed["PGPORT"] = "55433"
+            try reject(temporary.path, environment: changed)
+            try reject(temporary.path, "not-a-run", environment: changed)
+            try reject(temporary.path, runID.uppercased() + " ", environment: changed)
+            try reject(nil, runID, environment: changed)
+            try reject(path.path, runID, environment: changed)
+            let fixture = try LocalDatabaseConfiguration(environment: changed)
+            let configured = try fixture.makeAssertionClient(for: fixture.makeClient(),
+                passwordFile: temporary.path, runID: runID) != nil
+            #expect(configured)
+            changed["PGDATABASE"] = "sauna_employment_worker_test"
+            try reject(temporary.path, runID, environment: changed)
+            var wrongPort = env
+            wrongPort["PGPORT"] = "55433"
+            try reject(path.path, environment: wrongPort)
+            guard let assertions = try database.makeAssertionClient(for: client, passwordFile: path.path, runID: nil)
+            else { throw LocalDatabaseError.invalidConfiguration }
+            let redacted = String(describing: assertions) == "PasskeyAssertionClient(<redacted>)"
+                && String(reflecting: assertions) == "PasskeyAssertionClient(<redacted>)"
+            #expect(redacted)
+        }
+    }
+
     @Test func adminRoleIsRejected() throws {
         try withFixture { env, _ in
             var invalid = env

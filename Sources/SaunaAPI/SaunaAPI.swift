@@ -1,5 +1,6 @@
 import Foundation
 import Hummingbird
+import PostgresNIO
 import SaunaAPIServer
 import SaunaAPIDatabase
 import SaunaAPIIdentity
@@ -33,7 +34,12 @@ struct SaunaAPICommand {
                 guard configuration.bindHost == "127.0.0.1" || configuration.bindHost == "::1" else { throw AuthenticationError.invalidInput }
                 let database = try LocalDatabaseConfiguration(environment: environment)
                 let client = database.makeClient()
-                var localServices: [any Service] = [client]
+                let assertions = try database.makeAssertionClient(
+                    for: client, passwordFile: environment["SAUNA_ASSERTION_PASSWORD_FILE"],
+                    runID: environment["SAUNA_ASSERTION_RUN_ID"]
+                )
+                var localServices: [any Service] = []
+                if assertions == nil { localServices.append(client) }
                 if let expiryFacilityID {
                     localServices.append(InventoryExpiryScheduler(
                         store: InventoryExpiryStore(client: client, facilityID: expiryFacilityID)
@@ -52,11 +58,22 @@ struct SaunaAPICommand {
                 let holdLifetime = ServerConfiguration.parseInventoryHoldLifetime(environment["SAUNA_INVENTORY_HOLD_LIFETIME_SECONDS"])
                 let app = try makeApplication(
                     configuration: configuration,
-                    api: .init(authenticationClient: client, cartQuoteLifetimeSeconds: lifetime,
+                    api: .init(authenticationClient: client, assertionClient: assertions, cartQuoteLifetimeSeconds: lifetime,
                                inventoryHoldLifetimeSeconds: holdLifetime),
                     services: services + localServices, traceHTTP: tracing != nil
                 )
-                try await app.runService()
+                if let assertions {
+                    // A server-start callback would race schedulers that also use the database.
+                    try await withThrowingDiscardingTaskGroup { group in
+                        group.addTask { await client.run() }
+                        group.addTask { await assertions.pool.run() }
+                        defer { group.cancelAll() }
+                        try await assertions.verifyConnections()
+                        try await app.runService()
+                    }
+                } else {
+                    try await app.runService()
+                }
             } else {
                 let app = try makeApplication(configuration: configuration, services: services, traceHTTP: tracing != nil)
                 try await app.runService()

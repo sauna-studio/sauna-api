@@ -27,7 +27,8 @@ class LinuxProbeTests(unittest.TestCase):
                 return json.dumps([{'configuration': {'mode': 'hostOnly'}, 'status': {'ipv4Subnet': '192.168.64.0/24'}}])
             if 'sauna-db' in args:
                 source = next(x for x in args if 'target=/input,' in x).split('source=')[1].split(',')[0]
-                self.assertIn(f'restricted) database={self.database} ;;', (Path(source) / 'start.sh').read_text())
+                self.assertIn(f'restricted) database={self.database}; [[ -z $run_id ]] ;;', (Path(source) / 'start.sh').read_text())
+                self.assertFalse((Path(source) / '002_verification.sql').exists())
             if 'sauna-sql' in args:
                 self.assertEqual([arg for arg in popen.call_args.args[0] if arg.startswith('PGDATABASE=')],
                                  ['PGDATABASE=' + self.database])

@@ -2,11 +2,11 @@
 
 ## Coverage
 
-Production SQL is inventoried in Sources. There are 136 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
+Production SQL is inventoried in Sources. There are 138 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
 
 | Namespace | Target | Statements | Source |
 | --- | --- | ---: | --- |
-| AuthQueries | SaunaAPIIdentity | 45 | db/queries/auth.sql |
+| AuthQueries | SaunaAPIIdentity | 47 | db/queries/auth.sql |
 | FacilityQueries | SaunaAPIDatabase | 3 | db/queries/facility.sql |
 | CatalogQueries | SaunaAPIDatabase | 12 | db/queries/catalog.sql |
 | InventoryQueries | SaunaAPIDatabase | 76 | db/queries/inventory.sql |
@@ -35,7 +35,9 @@ python3 -m unittest discover -s scripts -p 'test_sql_query_coverage.py' -v
 swift build --force-resolved-versions
 ```
 
-Run the full Swift suite against a fresh owned PostgreSQL18 VM with `python scripts/local_integration_db.py`. The helper reuses only the approved local app password file, preserves existing DBs, and publishes loopback55433. Its separate `--restrict-employment-audit` run verifies restricted-worker privileges. An unconfigured integration-test skip is not DB success.
+Run the full Swift suite against a fresh owned PostgreSQL 18 VM with `python scripts/local_integration_db.py`. The helper reuses the approved local app password file and creates a separate temporary file for the assertion login. It preserves existing databases and publishes only on loopback port 55433. Its separate `--restrict-employment-audit` run verifies restricted-worker privileges. A skipped integration test provides no evidence of database behavior.
+
+`CheckPasskeyConnection` checks the current login and transaction settings on each path. `LockVerificationAccount`, `CredentialForAuthentication`, and `AssertionCredential` call the [dedicated verification functions](LOCAL_MIGRATIONS.md#署名検証用の接続と公開鍵の権限) installed after schema creation. The queries declare the projected types explicitly. The application login cannot read the public key column or invoke those functions.
 
 Use [the dedicated confirmation run](LOCAL_MIGRATIONS.md#入金照合ワーカーの接続試験) for `ConfirmationCandidates`, `ConfirmationApply`, and `ConfirmationOutcome`. It uses a separate disposable login. The role setup installs these functions after schema creation, so the queries declare all output types explicitly. PostgreSQL converts each timestamp to integer Unix microseconds before the generated Swift code decodes it as `Int64`. Both result queries bind the same fourteen values. Each caller passes its own generated row type to the shared decoder.
 

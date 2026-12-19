@@ -201,7 +201,7 @@ GRANT INSERT (id, challenge, binding_hash, rp_id, origin, purpose, created_at, e
 GRANT UPDATE (consumed_at) ON public.webauthn_challenges TO sauna_app;
 REVOKE ALL ON public.passkey_credentials FROM PUBLIC, sauna_app;
 REVOKE ALL (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, is_backed_up, created_at, last_used_at, revoked_at) ON public.passkey_credentials FROM PUBLIC, sauna_app;
-GRANT SELECT (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, created_at, last_used_at, revoked_at) ON public.passkey_credentials TO sauna_app;
+GRANT SELECT (id, user_id, user_handle, sign_count, backup_eligible, created_at, last_used_at, revoked_at) ON public.passkey_credentials TO sauna_app;
 GRANT INSERT (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, is_backed_up) ON public.passkey_credentials TO sauna_app;
 GRANT UPDATE (sign_count, is_backed_up, last_used_at, revoked_at) ON public.passkey_credentials TO sauna_app;
 REVOKE INSERT,UPDATE,DELETE ON public.checkout_attempts FROM sauna_app;

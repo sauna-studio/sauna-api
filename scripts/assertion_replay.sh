@@ -41,7 +41,11 @@ assertion_definitions() {
     query sauna_admin -c "SELECT pg_get_functiondef(oid) FROM pg_proc
         WHERE pronamespace='passkey_assertion'::regnamespace ORDER BY proname"
 }
+# Exercise the old column grant even after the fresh bootstrap stopped granting it.
+query sauna_admin -c 'GRANT SELECT (public_key_cose) ON public.passkey_credentials TO sauna_app'
+assert_result sauna_admin "SELECT has_column_privilege('sauna_app','public.passkey_credentials','public_key_cose','SELECT')" t
 install_assertion
+assert_result sauna_admin "SELECT has_column_privilege('sauna_app','public.passkey_credentials','public_key_cose','SELECT')" f
 original=$(assertion_definitions)
 [[ -n $original ]]
 install_assertion
