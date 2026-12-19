@@ -90,6 +90,7 @@ schema_sql=$(cat "$run_dir/schema.sql")
 psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 --command="SET statement_timeout='10s';
 $schema_sql" > "$run_dir/schema.log" 2>&1
 psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 <<'SQL' > "$run_dir/grants.log" 2>&1
+BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, sauna_app;
 GRANT USAGE ON SCHEMA public TO sauna_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO sauna_app;
@@ -106,9 +107,13 @@ GRANT UPDATE (state, session_id, payment_id, paid_at, refund_id, refund_started_
 REVOKE ALL ON public.checkout_event_receipts FROM PUBLIC, sauna_app;
 GRANT SELECT ON public.checkout_event_receipts TO sauna_app;
 GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id) ON public.checkout_event_receipts TO sauna_app;
+REVOKE ALL ON public.checkout_refund_history FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) ON public.checkout_refund_history FROM PUBLIC, sauna_app;
+GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON public.workspace_employment_revocation_audit TO sauna_app;
+COMMIT;
 SQL
 # Only disposable fixtures may edit operating hours, remove holds or inspect audit rows.
 if [[ "$audit" == fixture ]]; then
@@ -121,6 +126,7 @@ if [[ "$audit" == fixture ]]; then
                  GRANT UPDATE (payment_status) ON public.reservation_holds TO sauna_app;
                  GRANT DELETE ON public.checkout_attempts TO sauna_app;
                  GRANT DELETE ON public.checkout_event_receipts TO sauna_app;
+                 GRANT SELECT, DELETE ON public.checkout_refund_history TO sauna_app;
                  GRANT UPDATE (created_at, expires_at) ON public.inventory_holds TO sauna_app;
                  GRANT UPDATE, DELETE ON public.inventory_hold_expirations TO sauna_app;
                  GRANT INSERT, UPDATE, DELETE ON public.product_sales_rules, public.product_openings,

@@ -133,6 +133,7 @@ class MigrationPolicyTests(unittest.TestCase):
         for name in migrations.RESERVATION_LINKS:
             self.assertNotIn('public.' + name, crud_grant)
         self.assertNotIn('public.checkout_attempts', crud_grant)
+        self.assertNotIn('public.checkout_refund_history', crud_grant)
         self.assertIn('REVOKE ALL ON public.checkout_attempts FROM PUBLIC, sauna_app;', sql)
         self.assertIn('GRANT SELECT ON public.checkout_attempts TO sauna_app;', sql)
         self.assertIn('GRANT INSERT (facility_id, reservation_id, user_id, reservation_status, create_key, refund_key, currency, total_minor, expires_at, created_at) ON public.checkout_attempts TO sauna_app;', sql)
@@ -159,6 +160,24 @@ class MigrationPolicyTests(unittest.TestCase):
                                  expected)
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_event_receipts' in line],
                          ['GRANT DELETE ON public.checkout_event_receipts TO sauna_app;'])
+
+    def test_refund_history_is_write_only_outside_disposable_fixtures(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        expected = [
+            'REVOKE ALL ON public.checkout_refund_history FROM PUBLIC, sauna_app;',
+            'REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) '
+            'ON public.checkout_refund_history FROM PUBLIC, sauna_app;',
+            'GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;',
+        ]
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                self.assertEqual([line.strip() for line in script.splitlines() if 'checkout_refund_history' in line],
+                                 expected)
+        self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_refund_history' in line],
+                         ['GRANT SELECT, DELETE ON public.checkout_refund_history TO sauna_app;'])
 
     def test_password_file_shell_keeps_pgpassfile_name(self):
         with patch.object(db, 'owned'), patch.object(db, 'command', return_value='1') as command:

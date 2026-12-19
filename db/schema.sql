@@ -461,6 +461,26 @@ CREATE TABLE public.checkout_event_receipts (
 );
 CREATE INDEX checkout_receipt_target_idx ON public.checkout_event_receipts (facility_id, reservation_id);
 
+CREATE TABLE public.checkout_refund_history (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    previous_state text NOT NULL,
+    state text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, reservation_id, state),
+    CONSTRAINT checkout_history_attempt_fk FOREIGN KEY (facility_id, reservation_id)
+        REFERENCES public.checkout_attempts (facility_id, reservation_id),
+    CONSTRAINT checkout_history_transition_valid CHECK (
+        (previous_state IN ('open','payment_unresolved') AND state = 'refunding')
+        OR (previous_state = 'refunding' AND state IN ('refund_pending','refunded','refund_failed'))
+        OR (previous_state = 'refund_pending' AND state IN ('refunded','refund_failed'))
+    ),
+    CONSTRAINT checkout_history_time_valid CHECK (isfinite(recorded_at))
+);
+-- Distinct terminal states would both fit the primary key.
+CREATE UNIQUE INDEX checkout_history_one_outcome_idx ON public.checkout_refund_history (facility_id, reservation_id)
+    WHERE state IN ('refunded','refund_failed');
+
 -- Public WebAuthn challenge state, not a credential or authenticated session.
 -- The browser's independent flow secret is stored only as a SHA-256 digest.
 CREATE TABLE public.webauthn_challenges (

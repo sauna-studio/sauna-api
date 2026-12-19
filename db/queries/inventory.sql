@@ -440,6 +440,15 @@ WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservat
   AND a.create_key=sqlc.arg(create_key) AND a.state='creating'
 RETURNING create_key;
 
+-- name: AppendCheckoutRefundHistory :one
+INSERT INTO public.checkout_refund_history (facility_id,reservation_id,previous_state,state)
+SELECT a.facility_id,a.reservation_id,a.state,sqlc.arg(next_state)::text
+FROM public.checkout_attempts AS a
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+  AND a.user_id=sqlc.arg(user_id) AND a.reservation_status='pending_payment'
+  AND a.create_key=sqlc.arg(create_key) AND a.refund_key=sqlc.arg(refund_key)
+RETURNING 1::integer AS recorded;
+
 -- name: RecordCheckoutPayment :one
 UPDATE public.checkout_attempts AS a
 SET payment_id=sqlc.arg(payment_id),paid_at=sqlc.arg(paid_at),state=sqlc.arg(next_state),

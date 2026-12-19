@@ -102,8 +102,10 @@ struct CheckoutCoordinator: Sendable {
                     return nil
                 }
                 let late = paidAt >= latest.order.expiresAt
+                let state = late ? "refunding" : "paid_on_time"
+                if late { try await store.appendRefundHistory(state, for: latest) }
                 try await store.apply(InventoryQueries.recordCheckoutPayment(paymentID: paymentID, paidAt: paidAt,
-                    nextState: late ? "refunding" : "paid_on_time", refundStartedAt: late ? now : nil,
+                    nextState: state, refundStartedAt: late ? now : nil,
                     facilityID: target.facilityID, reservationID: target.reservationID,
                     createKey: latest.order.createKey, sessionID: verified.sessionID))
                 guard late else { return nil }
@@ -115,19 +117,15 @@ struct CheckoutCoordinator: Sendable {
 
     private func prepareExpiry(_ snapshot: CheckoutSnapshot, for attempt: CheckoutAttempt,
                                target: Target) async throws -> Bool {
-        do {
-            return try await target.transaction { store in
-                guard let latest = try await store.current(),
-                      latest.row.state == "creating" || latest.row.state == "open" else { return false }
-                try latest.verifySession(snapshot, for: attempt)
-                // A recovered session must pass the unique ID constraint
-                // before a request can expire it at the provider.
-                try await store.recordSession(snapshot, for: latest)
-                let checkedAt = try await target.sampleTime(store)
-                return checkedAt >= latest.order.expiresAt
-            }
-        } catch is PSQLError {
-            throw InventoryError.unavailable
+        try await target.transaction { store in
+            guard let latest = try await store.current(),
+                  latest.row.state == "creating" || latest.row.state == "open" else { return false }
+            try latest.verifySession(snapshot, for: attempt)
+            // A recovered session must pass the unique ID constraint
+            // before a request can expire it at the provider.
+            try await store.recordSession(snapshot, for: latest)
+            let checkedAt = try await target.sampleTime(store)
+            return checkedAt >= latest.order.expiresAt
         }
     }
 
@@ -186,6 +184,8 @@ struct CheckoutCoordinator: Sendable {
             case .pending: "refund_pending"
             case .failed: "refund_failed"
             }
+            guard state != latest.row.state else { return }
+            try await store.appendRefundHistory(state, for: latest)
             try await store.apply(InventoryQueries.recordCheckoutRefund(nextState: state,
                 refundID: result.refundID, facilityID: target.facilityID, reservationID: target.reservationID,
                 refundKey: latest.row.refundKey, paymentID: paymentID))
@@ -210,13 +210,17 @@ struct CheckoutCoordinator: Sendable {
         func transaction<T: Sendable>(
             _ operation: @escaping @concurrent @Sendable (CheckoutTransaction) async throws -> T
         ) async throws -> T {
-            try await authenticationDeadline {
-                try await authenticationTransaction(client) { connection in
-                    let store = CheckoutTransaction(connection: connection, facilityID: facilityID,
-                                                    reservationID: reservationID)
-                    _ = try await store.query(InventoryQueries.boundExpiryLockWait())
-                    return try await operation(store)
+            do {
+                return try await authenticationDeadline {
+                    try await authenticationTransaction(client) { connection in
+                        let store = CheckoutTransaction(connection: connection, facilityID: facilityID,
+                                                        reservationID: reservationID)
+                        _ = try await store.query(InventoryQueries.boundExpiryLockWait())
+                        return try await operation(store)
+                    }
                 }
+            } catch is PSQLError {
+                throw InventoryError.unavailable
             }
         }
     }

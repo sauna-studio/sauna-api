@@ -225,6 +225,8 @@ extension CheckoutHTTPTests {
             #expect(await rounds.attempts == [1, 1, 1, 0])
             #expect(await rounds.failures == [1, 0, 0, 0])
             try await f.checkCheckout(booking, state: "refunded", released: true)
+            try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refund_pending",
+                                                     "refund_pending -> refunded"])
             try await f.checkReceipts(booking, count: 0)
             #expect(await gateway.refundCount == 1)
             #expect(await gateway.refundLookups == 1)
@@ -262,6 +264,7 @@ extension CheckoutHTTPTests {
             #expect(resolved.failed == 0)
             #expect(await gateway.expirations == 1)
             try await f.checkCheckout(booking, state: "expired", released: true)
+            try await f.checkRefundHistory(booking, [])
             let done = try await store.reconcile()
             #expect(done.attempted == 0)
         }
