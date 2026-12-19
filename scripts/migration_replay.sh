@@ -22,12 +22,18 @@ sauna_ci postgres sauna_admin
 sauna_ci postgres sauna_app
 sauna_audit postgres sauna_audit_reviewer
 sauna_confirmation postgres sauna_confirmation_test
+sauna_worker postgres sauna_checkout_east
+sauna_worker postgres sauna_checkout_west
+sauna_worker postgres sauna_checkout_unused
+sauna_worker postgres sauna_checkout_install
 CONF
 cat > "$cluster/pg_hba.conf" <<'CONF'
 local sauna_audit_sandbox sauna_audit_reviewer peer map=sauna_audit
 local all sauna_audit_reviewer reject
 local sauna_atlas_replay sauna_confirmation_test peer map=sauna_confirmation
 local all sauna_confirmation_test reject
+local sauna_atlas_replay sauna_checkout_east,sauna_checkout_west,sauna_checkout_unused,sauna_checkout_install peer map=sauna_worker
+local all sauna_checkout_east,sauna_checkout_west,sauna_checkout_unused,sauna_checkout_install reject
 local all all peer map=sauna_ci
 host all all 0.0.0.0/0 reject
 host all all ::0/0 reject
@@ -182,6 +188,8 @@ GRANT SELECT (facility_id, reservation_id, kind, charge_digest), INSERT (facilit
 REVOKE ALL ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;
+REVOKE ALL ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
+REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, kind, event_id, session_id, payment_id, paid, currency, total_minor, created_at, expires_at, paid_at, reservation_status, recorded_at) ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
@@ -242,6 +250,8 @@ END $$;
 SQL
 # Rolled-back fixture tests cannot leave synthetic business rows behind.
 [[ $(psql_cmd sauna_admin sauna_atlas_replay -c 'SELECT (SELECT count(*) FROM public.facilities)+(SELECT count(*) FROM public.users)') == 0 ]]
+# The next fixtures commit synthetic data for visibility across different logins.
+/bin/bash "$run_dir/scripts/confirmation_replay.sh" "$run_dir"
 # Run the actual retention SQL against three synthetic events after checking ownership refusal.
 retention_file="$run_dir/audit-retention-apply.sql"
 expect_retention_refusal() {

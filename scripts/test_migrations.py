@@ -208,6 +208,7 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertNotIn('public.checkout_refund_evidence', crud_grant)
         self.assertNotIn('public.checkout_refund_history', crud_grant)
         self.assertNotIn('public.checkout_confirmation_history', crud_grant)
+        self.assertNotIn('public.checkout_confirmation_roles', crud_grant)
         self.assertNotIn('public.webauthn_challenges', crud_grant)
         self.assertNotIn('public.passkey_credentials', crud_grant)
         self.assertNotIn('public.passkey_request_windows', crud_grant)
@@ -342,6 +343,19 @@ class MigrationPolicyTests(unittest.TestCase):
             with self.subTest(name=name):
                 lines = [line.strip() for line in script.splitlines() if table in line and 'sauna_app' in line]
                 self.assertEqual(lines, expected)
+
+    def test_confirmation_bindings_are_private_in_all_app_environments(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        self.assertIn('checkout_confirmation_roles', migrations.CHECKOUT_TABLES)
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', integration.START)]:
+            with self.subTest(name=name):
+                lines = [line.strip() for line in script.splitlines() if 'checkout_confirmation_roles' in line]
+                self.assertEqual(lines, [
+                    'REVOKE ALL ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;',
+                    'REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;',
+                ])
 
     def test_password_file_shell_keeps_pgpassfile_name(self):
         with patch.object(db, 'owned'), patch.object(db, 'command', return_value='1') as command:

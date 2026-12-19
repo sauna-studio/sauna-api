@@ -45,7 +45,7 @@ migration_base=$(git rev-parse refs/remotes/origin/main)
 .venv/bin/python scripts/migration_ci.py --runtime apple --base "$migration_base"
 ```
 
-入力はtrackedなschema.sql/migration SQL/atlas.sum/SQL tests/replay scriptだけを先に検証し、symlink・非regular・未追跡入力を拒否してbyte snapshotへ固定する。private fileや.gitはstageしない。candidateのatlas.sum symlinkがhost側のAtlas hashで外部fileを書き換えないよう、canary作成前にこの検査を行う。
+入力は追跡済みの schema.sql、migration SQL、atlas.sum、SQL 試験、replay スクリプト、明示した確定用関数・権限・試験データに限定する。symlink・非regular・未追跡入力を拒否し、検査後のバイト列を固定する。private fileや.gitはstageしない。candidateのatlas.sum symlinkがhost側のAtlas hashで外部fileを書き換えないよう、canary作成前にこの検査を行う。
 
 trusted base の guard を Git から取り出し、既存 migration SQL のバイト列、14桁の版番号の一意性、新規の版がすべて基準より後に続くこと、許可した DDL を検査する。Atlas hash/validate で再計算した履歴改変と破壊的 DDL の検出も試す。方針の拡張は新しい SQL を提出する前に独立した PR でレビューする。workflow 自体の改変へ耐える保証とは区別し、通常のレビュー・必須 check を維持する。
 
@@ -64,6 +64,16 @@ trusted base の guard を Git から取り出し、既存 migration SQL のバ�
 [返金履歴の試験](../db/tests/014_checkout_refund_history.sql) では施設と予約の組み合わせ、遷移、重複、成功と失敗の競合を検査する。アプリには施設、予約、変更前後の状態の4列への追加だけを許可し、時刻の指定、閲覧、更新、削除を拒否する。権限の設定は一つの取引で完了させる。Swift 統合試験の使い捨て DB では、結果の確認と片付けのために閲覧と削除も許可する。
 
 CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだけfetched origin/main）、manual実行の必須base_shaから選ぶ。完全SHA・commit存在・HEADのancestor・過去migrationの存在を検証し、HEAD自身への暗黙fallbackは設けない。manual入力もレビュー済みmain履歴のSHAを指定する。
+
+## 施設ごとの入金確定候補
+
+[#160](https://github.com/sauna-studio/sauna-api/issues/160) の施設とロールの対応表は Atlas の対象とし、通常アプリに権限を与えない。表の作成だけでは候補取得は有効にならない。[試験スクリプト](../scripts/confirmation_replay.sh)が、通常の SQL 試験のロールバックを確認した後に同じ使い捨てクラスタで別接続の検査を行う。2施設を使う[合成データ](../scripts/fixtures/confirmation_candidates.sql)は接続をまたいで観測するためにコミットし、クラスタとともに破棄する。
+
+- [列ごとの参照権限](../db/confirmation/001_reader_grants.sql)は通常の DB 管理ロール、[候補取得関数](../db/confirmation/001_candidates.sql)は一時的な導入用接続から専用の非管理者に切り替えて設定する。これらのファイルをスーパーユーザーで実行しない。関数作成と同じ取引で PUBLIC の実行権限を取り消し、候補取得だけを試験用 LOGIN に許可する。導入後はロール切替権限、導入用のログイン、所有者が専用スキーマ内にオブジェクトを作る権限を取り除く。
+- 所有者の列権限、関数の引数・戻り値・定義・検索パス・実行権限を確認する。再適用で定義が同一であること、余計な権限が残る場合に検査が失敗することも確認する。これは Atlas のスキーマ差分検査と別に行う。
+- 同一名で再作成したロール、登録名との不一致、未登録、権限失効後の同じ接続、他施設、指定外の分離レベルでの拒否を確認する。通常アプリからの関数呼出し、ワーカーからの直接の業務表操作も許可しない。
+
+実環境にロールや関数を導入する手順ではない。既存 DB や Swift の通常の統合試験 VM には、これらの LOGIN を追加しない。
 
 ## 画面 ID の照合前に受け取った完了情報
 

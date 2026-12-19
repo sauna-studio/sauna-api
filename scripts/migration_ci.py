@@ -129,6 +129,8 @@ def validated_inputs():
     selected += sorted((ROOT / 'db/migrations').glob('*.sql'))
     selected += sorted((ROOT / 'db/tests').glob('*.sql'))
     selected += [ROOT / 'scripts/migration_replay.sh']
+    selected += [ROOT / 'db/confirmation/001_candidates.sql', ROOT / 'db/confirmation/001_reader_grants.sql',
+                 ROOT / 'scripts/confirmation_replay.sh', ROOT / 'scripts/fixtures/confirmation_candidates.sql']
     if not list((ROOT / 'db/tests').glob('*.sql')):
         raise RuntimeError('SQL test suites are required')
     snapshot = {}
