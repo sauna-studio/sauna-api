@@ -67,9 +67,10 @@ struct StripeCheckoutGateway: CheckoutGateway {
     }
 
     func verifyPayment(sessionID: String, paymentID: String, order: CheckoutOrder,
-                       createdBetween: ClosedRange<Int64>) async throws {
+                       createdBetween: ClosedRange<Int64>, forCancellation: Bool = false) async throws {
         let snapshot = try await send(StripeRequest(get: sessionPath(sessionID)), order: order,
-            reference: reference(for: order), expectedID: sessionID, createdBetween: createdBetween)
+            reference: reference(for: order), expectedID: sessionID, createdBetween: createdBetween,
+            cancellationPayment: forCancellation ? paymentID : nil)
         guard case .paid(let id, _) = snapshot.state, id.utf8.elementsEqual(paymentID.utf8) else {
             throw InventoryError.unavailable
         }
@@ -77,9 +78,14 @@ struct StripeCheckoutGateway: CheckoutGateway {
 
     private func send(_ request: StripeRequest, order: CheckoutOrder, reference: String,
                       expectedID: String?, listed: ListedSession? = nil,
-                      createdBetween: ClosedRange<Int64>? = nil) async throws -> CheckoutSnapshot {
+                      createdBetween: ClosedRange<Int64>? = nil,
+                      cancellationPayment: String? = nil) async throws -> CheckoutSnapshot {
         let session = try await transport.decode(request, as: Session.self,
             unsignedIntegersAt: [["amount_total"], ["created"], ["expires_at"]])
+        if let cancellationPayment, let actual = session.payment_intent.value,
+           !actual.utf8.elementsEqual(cancellationPayment.utf8) {
+            throw CancellationRefundStop.conflict
+        }
         guard session.object == "checkout.session", !session.livemode, session.mode == "payment",
               session.ui_mode == "hosted_page", session.payment_method_types == ["card"],
               session.allowed_payment_method_types == ["card"], !session.adaptive_pricing.enabled,
@@ -91,6 +97,7 @@ struct StripeCheckoutGateway: CheckoutGateway {
               session.amount_total == order.totalMinor, session.currency.utf8.elementsEqual(order.currency.lowercased().utf8),
               session.created > 0, session.expires_at >= session.created,
               createdBetween?.contains(session.created) != false else {
+            if cancellationPayment != nil { throw CancellationRefundStop.conflict }
             throw InventoryError.unavailable
         }
         var state = try session.state()

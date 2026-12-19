@@ -155,10 +155,14 @@ struct CheckoutTransaction: Sendable {
             paymentID: attempt.row.paymentID))
     }
 
-    func bindRefundCharge(_ id: String, for attempt: CheckoutAttempt) async throws {
+    static func refundChargeDigest(_ id: String) throws -> Data {
         guard CheckoutAttempt.validID(id, prefix: "ch_") else { throw InventoryError.unavailable }
         // Compare across facilities without storing the raw provider ID.
-        let digest = Data(SHA256.hash(data: Data(("sauna-test-charge-v1|" + id).utf8)))
+        return Data(SHA256.hash(data: Data(("sauna-test-charge-v1|" + id).utf8)))
+    }
+
+    func bindRefundCharge(_ id: String, for attempt: CheckoutAttempt) async throws {
+        let digest = try Self.refundChargeDigest(id)
         if let stored = attempt.row.chargeDigest {
             guard stored == digest else { throw InventoryError.unavailable }
             return
