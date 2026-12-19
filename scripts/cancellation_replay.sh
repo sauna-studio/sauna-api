@@ -23,13 +23,32 @@ for actor in sauna_cancel_east sauna_cancel_west sauna_cancel_unused sauna_cance
 done
 
 verify_cancellation_owner() {
-    local checked
-    checked=$(query sauna_admin -c "
-        WITH allowed(rel,readable,writable,appendable) AS (VALUES
+    local checked specific account=${1:?Missing account}
+    case "$account" in
+    sauna_cancellation_owner)
+        specific="
             ('cancellation_request_roles','role_oid role_name facility_id enabled','role_oid',NULL),
-            ('facilities','id','id',NULL),
             ('auth_sessions','token_hash user_id credential_id origin created_at expires_at revoked_at','revoked_at',NULL),
             ('passkey_credentials','id user_id created_at revoked_at','revoked_at',NULL),
+            ('inventory_claims','facility_id id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots created_at released_at','id',NULL),
+            ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id currency total_minor fee_minor refund_minor accepted_at',NULL,'facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor'),
+            ('cancellation_claim_snapshots','facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor',NULL,'facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor')"
+        ;;
+    sauna_release_owner)
+        specific="
+            ('cancellation_release_roles','role_oid role_name facility_id enabled','role_oid',NULL),
+            ('inventory_claims','facility_id id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots created_at released_at','released_at',NULL),
+            ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor',NULL,NULL),
+            ('cancellation_claim_snapshots','facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor',NULL,NULL),
+            ('cancellation_refund_starts','facility_id reservation_id',NULL,NULL),
+            ('cancellation_refund_results','facility_id reservation_id request_id refund_minor accepted_at result resolved_at',NULL,'facility_id reservation_id request_id refund_minor accepted_at result resolved_at'),
+            ('cancellation_inventory_releases','facility_id reservation_id request_id hold_id resolved_at released_at',NULL,'facility_id reservation_id request_id hold_id resolved_at released_at')"
+        ;;
+    *) return 1 ;;
+    esac
+    checked=$(query sauna_admin -c "
+        WITH allowed(rel,readable,writable,appendable) AS (VALUES
+            ('facilities','id','id',NULL),
             ('inventory_holds','facility_id id user_id quote_id state created_at expires_at','id',NULL),
             ('reservations','facility_id id user_id status currency total_minor created_at','id',NULL),
             ('reservation_holds','facility_id reservation_id user_id hold_id reservation_status payment_status','reservation_id',NULL),
@@ -39,15 +58,13 @@ verify_cancellation_owner() {
             ('reservation_items','facility_id id reservation_id product_id quantity unit_price_minor starts_at ends_at','id',NULL),
             ('reservation_item_positions','facility_id reservation_id position item_id','position',NULL),
             ('inventory_hold_claims','facility_id hold_id quote_id position claim_id','claim_id',NULL),
-            ('inventory_claims','facility_id id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots created_at released_at','id',NULL),
             ('checkout_event_receipts','facility_id reservation_id paid payment_id',NULL,NULL),
             ('checkout_confirmation_history','facility_id reservation_id kind payment_id currency total_minor created_at expires_at paid_at recorded_at',NULL,NULL),
             ('checkout_refund_evidence','facility_id reservation_id',NULL,NULL),
             ('checkout_refund_history','facility_id reservation_id',NULL,NULL),
             ('reservation_cancellation_terms','facility_id reservation_id user_id reservation_created_at policy_effective_at customer_rule closure_rule',NULL,NULL),
             ('facility_cancellation_policies','facility_id effective_at customer_rule closure_rule',NULL,NULL),
-            ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id currency total_minor fee_minor refund_minor accepted_at',NULL,'facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor'),
-            ('cancellation_claim_snapshots','facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor',NULL,'facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor')
+            $specific
         ), tables AS (
             SELECT oid,relname::text AS rel,relowner FROM pg_class
             WHERE relnamespace='public'::regnamespace AND relkind IN ('r','v','m','p','f')
@@ -58,21 +75,21 @@ verify_cancellation_owner() {
             SELECT t.rel,g.priv,a.attname::text AS col FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
             CROSS JOIN (VALUES ('SELECT'),('UPDATE'),('INSERT')) AS g(priv)
             WHERE a.attnum>0 AND NOT a.attisdropped
-              AND has_column_privilege('sauna_cancellation_owner',t.oid,a.attnum,g.priv)
+              AND has_column_privilege('$account',t.oid,a.attnum,g.priv)
         )
         SELECT NOT EXISTS (SELECT FROM tables t
-            WHERE t.relowner='sauna_cancellation_owner'::regrole OR
-              has_table_privilege('sauna_cancellation_owner',t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
-              OR has_any_column_privilege('sauna_cancellation_owner',t.oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
+            WHERE t.relowner='$account'::regrole OR
+              has_table_privilege('$account',t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+              OR has_any_column_privilege('$account',t.oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
           AND NOT EXISTS (TABLE actual EXCEPT TABLE expected)
           AND NOT EXISTS (TABLE expected EXCEPT TABLE actual)")
     [[ $checked == t ]]
 }
-verify_cancellation_owner
+verify_cancellation_owner sauna_cancellation_owner
 query sauna_admin -c 'GRANT SELECT (sign_count) ON public.passkey_credentials TO sauna_cancellation_owner'
-if verify_cancellation_owner; then exit 1; fi
+if verify_cancellation_owner sauna_cancellation_owner; then exit 1; fi
 query sauna_admin -c 'REVOKE SELECT (sign_count) ON public.passkey_credentials FROM sauna_cancellation_owner'
-verify_cancellation_owner
+verify_cancellation_owner sauna_cancellation_owner
 
 # Replacing a role with one of the same name must not inherit its old scope.
 query sauna_admin -c "$(cat "$run_dir/scripts/fixtures/cancellation_requests.sql")"
@@ -91,6 +108,10 @@ install_cancellation() {
         $(cat "$run_dir/db/cancellation/001_access.sql")
         $(cat "$run_dir/db/cancellation/002_allocations.sql")
         $(cat "$run_dir/db/cancellation/002_accept.sql")
+        GRANT EXECUTE ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid),
+            customer_cancellation.booking_basis(uuid,uuid,uuid),
+            customer_cancellation.current_claims(uuid,uuid,uuid,uuid),
+            customer_cancellation.claims_match(uuid,uuid,uuid,uuid) TO sauna_release_owner;
         GRANT EXECUTE ON FUNCTION $accept_signature,$receipt_signature
             TO sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused;
         COMMIT;"
@@ -101,6 +122,7 @@ cancel_definitions() {
 }
 verify_cancellation_functions() {
     local checked
+    local shared="ARRAY(SELECT oid FROM pg_roles WHERE rolname IN ('sauna_cancellation_owner','sauna_release_owner') ORDER BY oid)"
     checked=$(query sauna_admin -c "
         WITH functions AS (
             SELECT p.* FROM pg_proc p WHERE pronamespace='customer_cancellation'::regnamespace
@@ -109,7 +131,7 @@ verify_cancellation_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=9 AND count(*)=9 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=10 AND count(*)=10 AND bool_and((
             p.proowner='sauna_cancellation_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND a.restricted AND NOT p.proleakproof
@@ -127,16 +149,21 @@ verify_cancellation_functions() {
                         ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
                         ORDER BY oid)
                 WHEN p.oid='customer_cancellation.current_claims(uuid,uuid,uuid,uuid)'::regprocedure THEN
-                    NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND a.grantees=ARRAY[p.proowner]
+                    NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND a.grantees=$shared
                     AND p.prorettype='public.cancellation_claim_snapshots'::regtype
                 WHEN p.oid='customer_cancellation.claims_match(uuid,uuid,uuid,uuid)'::regprocedure THEN
-                    NOT p.prosecdef AND p.provolatile='s' AND NOT p.proretset AND a.grantees=ARRAY[p.proowner]
+                    NOT p.prosecdef AND p.provolatile='s' AND NOT p.proretset AND a.grantees=$shared
+                    AND p.prorettype='boolean'::regtype
+                WHEN p.oid='customer_cancellation.booking_basis(uuid,uuid,uuid)'::regprocedure THEN
+                    NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND a.grantees=$shared
+                    AND p.prorettype='record'::regtype
+                WHEN p.oid='customer_cancellation.lock_booking(uuid,uuid,uuid)'::regprocedure THEN
+                    NOT p.prosecdef AND p.provolatile='v' AND NOT p.proretset AND a.grantees=$shared
                     AND p.prorettype='boolean'::regtype
                 WHEN p.oid IN ('customer_cancellation.require_facility(uuid)'::regprocedure,
                                'customer_cancellation.lock_scope(uuid)'::regprocedure,
                                'customer_cancellation.owns_booking(uuid,uuid,uuid,bytea,timestamptz)'::regprocedure,
-                               'customer_cancellation.lock_customer(uuid,bytea)'::regprocedure,
-                               'customer_cancellation.lock_booking(uuid,uuid,uuid)'::regprocedure)
+                               'customer_cancellation.lock_customer(uuid,bytea)'::regprocedure)
                     THEN NOT p.prosecdef AND NOT p.proretset AND a.grantees=ARRAY[p.proowner]
                 ELSE false END) IS TRUE)
         FROM functions p JOIN access a ON a.oid=p.oid")
@@ -297,7 +324,7 @@ REVOKE sauna_cancellation_owner FROM sauna_cancel_install;
 ALTER ROLE sauna_cancel_install NOLOGIN;
 SQL
 verify_cancellation_functions
-verify_cancellation_owner
+verify_cancellation_owner sauna_cancellation_owner
 verify_owner
 verify_private_cancellation_tables() {
     local checked
@@ -310,6 +337,7 @@ verify_private_cancellation_tables() {
                 'sauna_cancel_unused','sauna_cancel_retired'
             ]::regrole[]) AS actor(id) CROSS JOIN unnest(ARRAY[
                 'public.cancellation_request_roles','public.reservation_cancellations','public.cancellation_refund_starts',
+                'public.cancellation_release_roles',
                 'public.cancellation_refund_results','public.cancellation_inventory_releases','public.cancellation_claim_snapshots'
             ]::regclass[]) AS relation(id)
             WHERE has_schema_privilege(actor.id,'customer_cancellation','CREATE')

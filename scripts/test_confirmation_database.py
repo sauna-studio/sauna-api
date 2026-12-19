@@ -189,8 +189,12 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                                           f'type=bind,source={directory}/credential,target=/approved,readonly'])
                 self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
                 files = {str(p.relative_to(directory / 'public')) for p in (directory / 'public').rglob('*') if p.is_file()}
-                self.assertEqual(files, {*cancellation_database.INPUTS, 'start.sh', 'schema.sql',
-                                         'prerequisites-bootstrap.sql', 'prerequisites-verify.sql'})
+                self.assertEqual(files, {
+                    'db/confirmation/002_allocations.sql', 'db/cancellation/001_access.sql',
+                    'db/cancellation/001_grants.sql', 'db/cancellation/002_allocations.sql',
+                    'db/cancellation/002_accept.sql', 'scripts/fixtures/cancellation_requests.sql',
+                    'start.sh', 'schema.sql', 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
+                })
                 private = directory / 'credential'
                 self.assertEqual(sorted(p.name for p in private.iterdir()), names)
                 for path in [*(private / name for name in names), directory / 'customer-sessions']:

@@ -413,7 +413,7 @@ class MigrationPolicyTests(unittest.TestCase):
     def test_cancellation_history_is_private_even_in_the_integration_fixture(self):
         tables = ('reservation_cancellations', 'cancellation_refund_starts',
                   'cancellation_refund_results', 'cancellation_inventory_releases', 'cancellation_request_roles',
-                  'cancellation_claim_snapshots')
+                  'cancellation_claim_snapshots', 'cancellation_release_roles')
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
             migrations.grant_app()
         replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
