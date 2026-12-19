@@ -83,6 +83,14 @@ struct CancellationWorkerDatabaseTests {
     }
 }
 
+private struct InterceptPreview: CustomerCancellationPreviewing {
+    let check: @Sendable (CustomerCancellationPreviewRequest) async throws -> CustomerCancellationPreview?
+
+    func preview(_ request: CustomerCancellationPreviewRequest) async throws -> CustomerCancellationPreview? {
+        try await check(request)
+    }
+}
+
 private struct InterceptCancellation: CustomerCancellationProcessing {
     let dispatch: @Sendable (CustomerCancellationRequest) async throws -> CustomerCancellationReceipt?
 
@@ -161,6 +169,8 @@ struct CancellationScenarios: Sendable {
             _ = try await backend(connection, user: "sauna_app")
             try await denied("SET ROLE sauna_cancel_east", on: connection)
             try await denied("SELECT request_id FROM public.reservation_cancellations", on: connection)
+            try await denied(InventoryQueries.previewCancellation(facilityID: east, reservationID: id(1, 1),
+                userID: id(2, 1), tokenHash: Data()), on: connection)
             try await denied(InventoryQueries.cancellationOutcome(facilityID: east, reservationID: id(1, 1),
                 requestID: id(3, 1), userID: id(2, 1), tokenHash: Data()), on: connection)
         }
@@ -170,6 +180,9 @@ struct CancellationScenarios: Sendable {
                 try await denied("SET ROLE sauna_app", on: connection)
                 try await denied("SET ROLE sauna_cancellation_owner", on: connection)
                 try await denied("SELECT token_hash FROM public.auth_sessions LIMIT 1", on: connection)
+                try await denied("SELECT * FROM customer_cancellation.offer(NULL,NULL,NULL,NULL)", on: connection)
+                try await denied(InventoryQueries.previewCancellation(facilityID: west, reservationID: id(1, 18),
+                    userID: id(2, 18), tokenHash: token(18).digest), on: connection)
                 try await denied(InventoryQueries.acceptCancellation(facilityID: west, reservationID: id(1, 18),
                     requestID: id(3, 18), userID: id(2, 18), tokenHash: token(18).digest,
                     currency: "JPY", feeMinor: 0, refundMinor: 1000), on: connection)
@@ -201,11 +214,74 @@ struct CancellationScenarios: Sendable {
         }
     }
 
+    private func preview(_ number: Int, customer: Int? = nil, site: UUID? = nil,
+                         csrf: String? = nil, party: LocalPasskeyRelyingParty = .customer,
+                         via authority: (any CustomerCancellationPreviewing)? = nil) async throws
+        -> CustomerCancellationPreview? {
+        let session = try token(customer ?? number)
+        return try await FacilityService(client: app, token: session, relyingParty: party)
+            .customerCancellationPreview(facilityID: site ?? east, reservationID: id(1, number),
+                csrfToken: csrf ?? session.csrfToken,
+                using: authority ?? CustomerCancellationStore(client: writer, facilityID: east))
+    }
+
+    private func verifyPreviews() async throws {
+        let unexpected = InterceptPreview { _ in throw LocalDatabaseError.unavailable }
+        for number in [9, 10] {
+            do {
+                _ = try await preview(number, via: unexpected)
+                throw LocalDatabaseError.unavailable
+            } catch AuthenticationError.rejected {}
+        }
+        do {
+            _ = try await preview(1, csrf: token(2).csrfToken, via: unexpected)
+            throw LocalDatabaseError.unavailable
+        } catch AuthenticationError.rejected {}
+        do {
+            _ = try await preview(1, party: .staff, via: unexpected)
+            throw LocalDatabaseError.unavailable
+        } catch AuthenticationError.rejected {}
+        do {
+            _ = try await preview(1, customer: 2, via: unexpected)
+            throw LocalDatabaseError.unavailable
+        } catch InventoryError.notAvailable {}
+        do {
+            _ = try await preview(1, site: west, via: unexpected)
+            throw LocalDatabaseError.unavailable
+        } catch InventoryError.notAvailable {}
+        do {
+            _ = try await preview(18, site: west)
+            throw LocalDatabaseError.unavailable
+        } catch InventoryError.invalidInput {}
+        let intercept = InterceptPreview { request in
+            guard String(describing: request) == "CustomerCancellationPreviewRequest(<redacted>)",
+                  String(reflecting: request) == "CustomerCancellationPreviewRequest(<redacted>)" else {
+                throw LocalDatabaseError.unavailable
+            }
+            // The only application connection must be free before the protected read.
+            return try await app.withConnection { connection in
+                _ = try await backend(connection, user: "sauna_app")
+                return try await CustomerCancellationStore(client: peer, facilityID: east).preview(request)
+            }
+        }
+        guard let offer = try await preview(1, via: intercept), offer.amount == full,
+              offer.rule == .atLeast24HoursBefore, offer.firstUseMicroseconds > 0,
+              try await preview(1)?.firstUseMicroseconds == offer.firstUseMicroseconds,
+              try await submit(1, .outcome) == nil,
+              let old = try await preview(5), old.amount == full, old.rule == .beforeStart,
+              let late = try await preview(6), late.amount == kept, late.rule == .atLeast24HoursBefore,
+              old.firstUseMicroseconds == late.firstUseMicroseconds else { throw LocalDatabaseError.unavailable }
+        for number in [3, 4, 7, 8, 25, 27] {
+            guard try await preview(number) == nil else { throw LocalDatabaseError.unavailable }
+        }
+    }
+
     private func verifyReceipts() async throws {
         let changed = CancellationSnapshot.Estimate.calculated(currency: "USD", feeMinor: 0, refundMinor: 1000)
         guard try await submit(1, .outcome) == nil, try await submit(1, .accept(kept)) == nil,
               try await submit(1, .accept(changed)) == nil, try await submit(1, .outcome) == nil,
               let first = try await submit(1, .accept(full)), first.amount == full,
+              try await preview(1) == nil,
               first.acceptedMicroseconds > 0, try await submit(1, .outcome, using: peer) == first,
               try await submit(1, .accept(full)) == first, try await submit(1, .accept(kept)) == nil,
               try await submit(1, .accept(changed)) == nil, try await submit(1, .outcome, request: 101) == nil,
@@ -226,6 +302,7 @@ struct CancellationScenarios: Sendable {
         guard try await submit(5, .accept(full))?.amount == full,
               try await submit(6, .accept(full)) == nil,
               let receipt = try await submit(6, .accept(kept)), receipt.amount == kept,
+              try await preview(6) == nil,
               try await submit(6, .outcome) == receipt else { throw LocalDatabaseError.unavailable }
         for number in [9, 10] {
             for action in [CustomerCancellationAction.accept(full), .outcome] {
@@ -358,6 +435,7 @@ struct CancellationScenarios: Sendable {
         try await verifyAccess()
         try await verifyDispatchAccess()
         try await verifyReleaseAccess()
+        try await verifyPreviews()
         try await verifyReceipts()
         try await verifyLoss(12, at: .commit)
         try await verifyLoss(13, at: .apply)

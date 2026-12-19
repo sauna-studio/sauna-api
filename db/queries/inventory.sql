@@ -721,6 +721,15 @@ SELECT r.id FROM public.reservations AS r
 WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id)
   AND r.user_id=sqlc.arg(user_id) AND r.status='confirmed';
 
+-- name: PreviewCancellation :many
+SELECT result.currency::text AS currency, result.fee_minor::bigint AS fee_minor,
+       result.refund_minor::bigint AS refund_minor, result.customer_rule::text AS customer_rule,
+       (extract(epoch FROM result.first_use::timestamptz)*1000000)::bigint AS first_use_microseconds
+FROM customer_cancellation.preview(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid,
+    sqlc.arg(user_id)::uuid, sqlc.arg(token_hash)::bytea
+) AS result;
+
 -- name: AcceptCancellation :many
 SELECT result.currency::text AS currency, result.fee_minor::bigint AS fee_minor,
        result.refund_minor::bigint AS refund_minor,

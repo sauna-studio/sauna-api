@@ -155,7 +155,9 @@ psql -X -w --single-transaction --set=ON_ERROR_STOP=1 \
 
 [#190](https://github.com/sauna-studio/sauna-api/issues/190) で追加した `cancellation_request_roles` は施設ごとの接続と有効状態を管理する。移行直後は空で、追加時の既定は無効。ロール名と OID の両方を照合する。ロールを作り直す場合は旧対応を無効にし、既存の接続を終了して、管理者が新たな対応を検証する。対応の自動引き継ぎはない。
 
-使い捨ての socket 専用クラスタでは [権限と競合の検証](../scripts/cancellation_replay.sh) が `customer_cancellation` を作成する。入金確定・通常アプリ・取消の接続を分ける。権限を継承せず所属のない専用ログインは、対応する一施設で [受理](../db/cancellation/002_accept.sql) と [結果照会](../db/cancellation/001_access.sql) だけを呼び出せる。分離レベルは READ COMMITTED を要求する。スキーマ内の関数は検索先を固定し、非ログイン所有者に [列権限](../db/cancellation/001_grants.sql) と割当照合の実行権限を与える。行ロックに必要な UPDATE も列を指定する。設置用の所属と CREATE 権限は設置後に取り消す。
+使い捨ての socket 専用クラスタでは [権限と競合の検証](../scripts/cancellation_replay.sh) が `customer_cancellation` を作成する。入金確定・通常アプリ・取消の接続を分ける。権限を継承せず所属のない専用ログインは、対応する一施設で [試算と受理](../db/cancellation/002_accept.sql)、[結果照会](../db/cancellation/001_access.sql) だけを呼び出せる。分離レベルは READ COMMITTED を要求する。スキーマ内の関数は検索先を固定し、非ログイン所有者に [列権限](../db/cancellation/001_grants.sql) と割当照合の実行権限を与える。行ロックに必要な UPDATE も列を指定する。設置用の所属と CREATE 権限は設置後に取り消す。
+
+[#218](https://github.com/sauna-studio/sauna-api/issues/218) は試算と新規受理だけが使う内部関数 `offer` の直接呼出を関数所有者に限定する。全13関数のうち申請ログイン用は3関数。試算後に利用開始を48時間動かした合成明細で、ロック待機前に確認した旧額を拒否することを検査する。実際の DB 時刻の経過を待つのはセッション期限の試験。24時間ちょうどと1マイクロ秒後の差は履歴の制約と Swift の単体試験で確認する。
 
 設置後に列単位の余分な付与、関数の定義・公開範囲、他の接続からの直接アクセスを検査する。別接続の競合は `pg_blocking_pids` で待機を確認してから確定またはロールバックする。対象外の照会による認証行の保持は別接続からの `FOR UPDATE NOWAIT` で検出する。通常の Swift 統合 DB と入金確定ワーカーにはこの設置用スクリプトや合成データを渡さない。
 
@@ -170,6 +172,8 @@ psql -X -w --single-transaction --set=ON_ERROR_STOP=1 \
 [ADR-0047](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0047-cancellation-allocation-snapshot.md) の受理時の保存と照合が対象。返金と在庫解放は実行しない。
 
 ### 顧客の取消申請と受理結果を Swift から検証する
+
+試算では本人、CSRF と施設を検査し、専用接続を使う時点で上限1の通常接続を再取得できることを確認する。旧版と24時間規定、開始済みや受理済みの拒否を同じ予約での申請・照会と組み合わせる。
 
 [#193](https://github.com/sauna-studio/sauna-api/issues/193) の結合試験は `python3 scripts/local_integration_db.py --cancellation-worker` で単独実行する。通常・監査制限・入金確定用の試験と同じホストポート 55433 を使うため、並行実行しない。テスト名のフィルターや観測モードは指定できない。
 

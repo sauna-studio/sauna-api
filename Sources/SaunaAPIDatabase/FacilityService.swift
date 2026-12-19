@@ -163,6 +163,18 @@ extension FacilityService {
         }
     }
 
+    func customerCancellationPreview(facilityID: UUID, reservationID: UUID, csrfToken: String,
+        using authority: any CustomerCancellationPreviewing
+    ) async throws -> CustomerCancellationPreview? {
+        let request = try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
+            try await CustomerCancellationPreviewRequest.authorize(cart: cart, reservationID: reservationID)
+        }
+        try Task.checkCancellation()
+        let preview = try await authority.preview(request)
+        try Task.checkCancellation()
+        return preview
+    }
+
     func customerCancellation(facilityID: UUID, reservationID: UUID, requestID: UUID, csrfToken: String,
         action: CustomerCancellationAction, using authority: any CustomerCancellationProcessing
     ) async throws -> CustomerCancellationReceipt? {
@@ -222,11 +234,44 @@ extension FacilityService {
     }
 }
 
+private struct CancellationOwner: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    let facilityID, reservationID: UUID
+    let subject: VerifiedSubject
+    let proof: Data
+
+    var description: String { "CancellationOwner(<redacted>)" }
+    var debugDescription: String { description }
+
+    init(cart: CartQuoteStore, reservationID: UUID) async throws {
+        try await ReservationReader(cart: cart).requireCancellationOwner(id: reservationID)
+        facilityID = cart.facilityID
+        self.reservationID = reservationID
+        subject = cart.subject
+        proof = cart.token.digest
+    }
+}
+
+struct CustomerCancellationPreviewRequest: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    private let owner: CancellationOwner
+    var facilityID: UUID { owner.facilityID }
+
+    var description: String { "CustomerCancellationPreviewRequest(<redacted>)" }
+    var debugDescription: String { description }
+
+    fileprivate static func authorize(cart: CartQuoteStore, reservationID: UUID) async throws -> Self {
+        try await Self(owner: CancellationOwner(cart: cart, reservationID: reservationID))
+    }
+
+    func query() throws -> PostgresQuery {
+        try InventoryQueries.previewCancellation(facilityID: facilityID, reservationID: owner.reservationID,
+            userID: owner.subject.userID, tokenHash: owner.proof)
+    }
+}
+
 struct CustomerCancellationRequest: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    let facilityID: UUID
-    private let reservationID, requestID: UUID
-    private let subject: VerifiedSubject
-    private let proof: Data
+    private let owner: CancellationOwner
+    private let requestID: UUID
+    var facilityID: UUID { owner.facilityID }
     let action: CustomerCancellationAction
 
     var description: String { "CustomerCancellationRequest(<redacted>)" }
@@ -237,20 +282,19 @@ struct CustomerCancellationRequest: Sendable, CustomStringConvertible, CustomDeb
         if case let .accept(amount) = action, !amount.isCustomerCancellationAmount {
             throw InventoryError.invalidInput
         }
-        try await ReservationReader(cart: cart).requireCancellationOwner(id: reservationID)
-        return Self(facilityID: cart.facilityID, reservationID: reservationID, requestID: requestID,
-                    subject: cart.subject, proof: cart.token.digest, action: action)
+        let owner = try await CancellationOwner(cart: cart, reservationID: reservationID)
+        return Self(owner: owner, requestID: requestID, action: action)
     }
 
     func acceptQuery() throws -> PostgresQuery {
         guard case let .accept(.calculated(currency, fee, refund)) = action else { throw InventoryError.invalidInput }
-        return try InventoryQueries.acceptCancellation(facilityID: facilityID, reservationID: reservationID,
-            requestID: requestID, userID: subject.userID, tokenHash: proof, currency: currency,
+        return try InventoryQueries.acceptCancellation(facilityID: facilityID, reservationID: owner.reservationID,
+            requestID: requestID, userID: owner.subject.userID, tokenHash: owner.proof, currency: currency,
             feeMinor: fee, refundMinor: refund)
     }
 
     func outcomeQuery() throws -> PostgresQuery {
-        try InventoryQueries.cancellationOutcome(facilityID: facilityID, reservationID: reservationID,
-            requestID: requestID, userID: subject.userID, tokenHash: proof)
+        try InventoryQueries.cancellationOutcome(facilityID: facilityID, reservationID: owner.reservationID,
+            requestID: requestID, userID: owner.subject.userID, tokenHash: owner.proof)
     }
 }

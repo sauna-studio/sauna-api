@@ -119,6 +119,69 @@ SET search_path = pg_catalog, pg_temp AS $basis$
 $basis$;
 REVOKE ALL ON FUNCTION customer_cancellation.booking_basis(uuid,uuid,uuid,boolean) FROM PUBLIC;
 
+-- Existing receipts and release workers must remain readable after a
+-- cancellation. Only a preview or a new acceptance needs this exclusion.
+CREATE OR REPLACE FUNCTION customer_cancellation.offer(
+    requested uuid, booking uuid, customer uuid, proof bytea
+)
+RETURNS TABLE (
+    hold_id uuid, payment_id text, currency text, total_minor bigint, booked timestamptz,
+    attempted timestamptz, expires_at timestamptz, confirmed timestamptz, policy_effective_at timestamptz,
+    customer_rule text, first_item uuid, first_use timestamptz, evaluated_at timestamptz, refund_minor bigint
+)
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp AS $offer$
+DECLARE
+    basis record;
+    instant timestamptz;
+BEGIN
+    IF NOT customer_cancellation.lock_booking(requested,booking,customer) THEN RETURN; END IF;
+    IF NOT customer_cancellation.lock_customer(customer,proof) THEN RETURN; END IF;
+
+    SELECT b.* INTO basis FROM customer_cancellation.booking_basis(
+        customer_cancellation.require_facility(requested),booking,customer,false
+    ) AS b WHERE NOT EXISTS (
+        SELECT FROM public.reservation_cancellations AS r
+        WHERE r.facility_id=requested AND r.reservation_id=booking
+    );
+    IF NOT FOUND THEN RETURN; END IF;
+
+    instant := clock_timestamp();
+    IF NOT customer_cancellation.owns_booking(requested,booking,customer,proof,instant)
+       OR instant<basis.confirmed OR instant>=basis.first_use THEN RETURN; END IF;
+    -- The confirmation check compares all seats but does not constrain
+    -- creation time. The acceptance snapshot cannot contain a future seat.
+    IF EXISTS (
+        SELECT FROM public.inventory_hold_claims AS hc
+        JOIN public.inventory_claims AS c ON c.facility_id=hc.facility_id AND c.id=hc.claim_id
+        WHERE hc.facility_id=requested AND hc.hold_id=basis.hold_id AND c.created_at>instant
+    ) THEN RETURN; END IF;
+
+    RETURN QUERY SELECT basis.hold_id,basis.payment_id,basis.currency,basis.total_minor,basis.booked,
+        basis.attempted,basis.expires_at,basis.confirmed,basis.policy_effective_at,
+        basis.customer_rule,basis.first_item,basis.first_use,instant,
+        CASE WHEN basis.customer_rule='before_start' OR basis.first_use-instant>=interval '24 hours'
+             THEN basis.total_minor ELSE 0 END;
+END;
+$offer$;
+REVOKE ALL ON FUNCTION customer_cancellation.offer(uuid,uuid,uuid,bytea) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION customer_cancellation.preview(
+    requested uuid, booking uuid, customer uuid, proof bytea
+)
+RETURNS TABLE (currency text, fee_minor bigint, refund_minor bigint, customer_rule text, first_use timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $preview$
+BEGIN
+    PERFORM customer_cancellation.lock_scope(requested);
+    IF NOT customer_cancellation.owns_booking(requested,booking,customer,proof,clock_timestamp()) THEN RETURN; END IF;
+    RETURN QUERY
+    SELECT b.currency,b.total_minor-b.refund_minor,b.refund_minor,b.customer_rule,b.first_use
+    FROM customer_cancellation.offer(requested,booking,customer,proof) AS b;
+END;
+$preview$;
+REVOKE ALL ON FUNCTION customer_cancellation.preview(uuid,uuid,uuid,bytea) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION customer_cancellation.accept(
     requested uuid, booking uuid, application uuid, customer uuid, proof bytea,
     expected_currency text, expected_fee bigint, expected_refund bigint
@@ -147,19 +210,11 @@ BEGIN
         WHERE o.currency COLLATE "C"=expected_currency AND o.fee_minor=expected_fee AND o.refund_minor=expected_refund;
         RETURN;
     END IF;
-    IF NOT customer_cancellation.lock_booking(requested,booking,customer) THEN RETURN; END IF;
-    IF NOT customer_cancellation.lock_customer(customer,proof) THEN RETURN; END IF;
-
-    SELECT b.* INTO basis FROM customer_cancellation.booking_basis(
-        customer_cancellation.require_facility(requested),booking,customer,false
-    ) AS b WHERE b.currency COLLATE "C"=expected_currency;
+    SELECT b.* INTO basis FROM customer_cancellation.offer(requested,booking,customer,proof) AS b
+    WHERE b.currency COLLATE "C"=expected_currency;
     IF NOT FOUND THEN RETURN; END IF;
-
-    instant := clock_timestamp();
-    IF NOT customer_cancellation.owns_booking(requested,booking,customer,proof,instant)
-       OR instant<basis.confirmed OR instant>=basis.first_use THEN RETURN; END IF;
-    refund := CASE WHEN basis.customer_rule='before_start' OR basis.first_use-instant>=interval '24 hours'
-                   THEN basis.total_minor ELSE 0 END;
+    instant := basis.evaluated_at;
+    refund := basis.refund_minor;
     IF expected_fee IS DISTINCT FROM basis.total_minor-refund OR expected_refund IS DISTINCT FROM refund THEN
         RETURN;
     END IF;
