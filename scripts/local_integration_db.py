@@ -25,6 +25,7 @@ from pglast import parse_sql, enums
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = 55433
+PORT_WAIT_SECONDS = 35
 LABEL = 'studio.sauna.integration-db'
 
 BOOTSTRAP = r'''set -eu
@@ -175,21 +176,33 @@ def stage_password(source, destination):
 
 
 def ensure_port_free():
-    # The next VM may start while the forwarding port is still being released
-    # (#111). Never force reuse of an occupied port.
-    deadline = time.monotonic() + 2
+    # After a server-side close, a plain bind remained busy for ~30 s on
+    # macOS (#111). Reuse options could mask an unrelated listener.
+    start = time.monotonic()
+    deadline = start + PORT_WAIT_SECONDS
+    announced = False
     while True:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             try:
                 probe.bind(('127.0.0.1', PORT))
-                return
             except OSError as error:
                 if error.errno != errno.EADDRINUSE:
                     raise
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError('Dedicated integration port 55433 is occupied; no listener was stopped')
-        time.sleep(min(0.1, remaining))
+            else:
+                if time.monotonic() < deadline:
+                    return
+                break
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        if not announced and now - start >= 2:
+            print(f'Waiting for loopback port {PORT} (EADDRINUSE, {PORT_WAIT_SECONDS}s total limit)',
+                  file=sys.stderr, flush=True)
+            announced = True
+        time.sleep(min(0.5 if announced else 0.1, deadline - now))
+        if time.monotonic() >= deadline:
+            break
+    raise RuntimeError('Integration port check timed out; no listener was stopped')
 
 
 def validate_schema(content):

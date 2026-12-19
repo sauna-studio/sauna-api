@@ -37,17 +37,20 @@ class IntegrationDatabaseSafetyTests(unittest.TestCase):
             listener.bind(('127.0.0.1', 0))
             listener.listen()
             with patch.object(integration, 'PORT', listener.getsockname()[1]), \
-                 patch.object(integration.time, 'monotonic', side_effect=[0, 1, 2]), \
+                 patch.object(integration.time, 'monotonic', side_effect=[0, 1, 35]), \
                  patch.object(integration.time, 'sleep') as sleep, \
                  patch.object(integration.platform, 'system', return_value='Darwin'), \
                  patch.object(integration, 'approved_password') as credential, \
                  patch.object(integration, 'command') as command:
-                with self.assertRaisesRegex(RuntimeError, 'occupied'), redirect_stderr(StringIO()) as errors:
+                with self.assertRaisesRegex(RuntimeError, 'port check timed out'), redirect_stderr(StringIO()) as errors:
                     integration.run_tests()
                 self.assertEqual(errors.getvalue(), 'Local integration failed (fixture, port check)\n')
                 sleep.assert_called_once_with(0.1)
                 credential.assert_not_called()
                 command.assert_not_called()
+                listener.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    listener.accept()
 
     def test_port_released_after_teardown_can_be_used_without_forcing_reuse(self):
         with socket.socket() as listener:
@@ -57,6 +60,87 @@ class IntegrationDatabaseSafetyTests(unittest.TestCase):
                  patch.object(integration.time, 'sleep', side_effect=lambda _: listener.close()) as sleep:
                 integration.ensure_port_free()
                 sleep.assert_called_once_with(0.1)
+
+    def test_slow_release_retries_plain_loopback_bind_and_reports_the_wait_once(self):
+        now = 100.0
+
+        def advance(delay):
+            nonlocal now
+            self.assertGreater(delay, 0)
+            self.assertLessEqual(delay, 0.5)
+            now += delay
+
+        def bind(address):
+            self.assertEqual(address, ('127.0.0.1', integration.PORT))
+            if now < 130.4:
+                raise OSError(errno.EADDRINUSE, 'synthetic bind detail')
+
+        with patch.object(integration.socket, 'socket') as factory, \
+             patch.object(integration.time, 'monotonic', side_effect=lambda: now), \
+             patch.object(integration.time, 'sleep', side_effect=advance), \
+             redirect_stderr(StringIO()) as errors:
+            probe = factory.return_value.__enter__.return_value
+            probe.bind.side_effect = bind
+            integration.ensure_port_free()
+            self.assertGreaterEqual(now, 130.4)
+            self.assertLess(now, 131)
+            self.assertEqual(factory.call_count, factory.return_value.__exit__.call_count)
+            self.assertTrue(all(c.args == (socket.AF_INET, socket.SOCK_STREAM) for c in factory.call_args_list))
+            self.assertEqual({c[0] for c in probe.method_calls}, {'bind'})
+            self.assertEqual(errors.getvalue().count('EADDRINUSE'), 1)
+            self.assertNotIn('synthetic bind detail', errors.getvalue())
+
+    def test_no_retry_after_reaching_the_deadline_even_if_the_port_was_released(self):
+        for wake_time in (35, 37):
+            with self.subTest(wake_time=wake_time), \
+                 patch.object(integration.socket, 'socket') as factory, \
+                 patch.object(integration.time, 'monotonic', side_effect=[0, 34.95, wake_time]), \
+                 patch.object(integration.time, 'sleep') as sleep, \
+                 patch.object(integration.platform, 'system', return_value='Darwin'), \
+                 patch.object(integration, 'approved_password') as credential, \
+                 patch.object(integration, 'command') as command, \
+                 redirect_stderr(StringIO()) as errors:
+                bind = factory.return_value.__enter__.return_value.bind
+                bind.side_effect = [OSError(errno.EADDRINUSE, 'in use'), None]
+                with self.assertRaisesRegex(RuntimeError, 'port check timed out'):
+                    integration.run_tests(restrict_employment_audit=True)
+                bind.assert_called_once()
+                sleep.assert_called_once()
+                self.assertAlmostEqual(sleep.call_args.args[0], 0.05)
+                self.assertIn('restricted, port check', errors.getvalue())
+                credential.assert_not_called()
+                command.assert_not_called()
+
+    def test_a_different_bind_error_during_the_wait_stops_retries(self):
+        with patch.object(integration.socket, 'socket') as factory, patch.object(integration.time, 'sleep') as sleep:
+            bind = factory.return_value.__enter__.return_value.bind
+            bind.side_effect = [OSError(errno.EADDRINUSE, 'in use'), PermissionError(errno.EACCES, 'denied')]
+            with self.assertRaises(PermissionError):
+                integration.ensure_port_free()
+            sleep.assert_called_once_with(0.1)
+            self.assertEqual(bind.call_count, 2)
+
+    def test_bind_finishing_at_the_deadline_cannot_authorize_startup(self):
+        now = 0.0
+
+        def finish_late(_):
+            nonlocal now
+            now = 35
+
+        with patch.object(integration.socket, 'socket') as factory, \
+             patch.object(integration.time, 'monotonic', side_effect=lambda: now), \
+             patch.object(integration.platform, 'system', return_value='Darwin'), \
+             patch.object(integration.migration_ci, 'validated_inputs') as inputs, \
+             patch.object(integration, 'approved_password') as credential, \
+             patch.object(integration, 'command') as command, \
+             redirect_stderr(StringIO()) as errors:
+            factory.return_value.__enter__.return_value.bind.side_effect = finish_late
+            with self.assertRaisesRegex(RuntimeError, 'port check timed out'):
+                integration.run_tests()
+            self.assertIn('fixture, port check', errors.getvalue())
+            inputs.assert_not_called()
+            credential.assert_not_called()
+            command.assert_not_called()
 
     def test_other_bind_failures_are_never_retried(self):
         with patch.object(integration.socket, 'socket') as sock, patch.object(integration.time, 'sleep') as sleep:
