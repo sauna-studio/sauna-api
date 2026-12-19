@@ -3,12 +3,6 @@ import Logging
 import PostgresNIO
 @testable import SaunaAPIDatabase
 import Testing
-#if canImport(Darwin)
-import Darwin
-#else
-import CoreFoundation
-import Glibc
-#endif
 
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["SAUNA_CONFIRMATION_TEST_RUN"] != nil,
                 "Requires the disposable confirmation database"))
@@ -16,35 +10,10 @@ struct ConfirmationWorkerDatabaseTests {
     private static let east = UUID(uuidString: "aaaaaaaa-0000-4000-8000-000000000001")!
     private static let west = UUID(uuidString: "bbbbbbbb-0000-4000-8000-000000000001")!
 
-    private static func password(_ path: String) throws -> String {
-        let file = URL(fileURLWithPath: path)
-        let directory = file.deletingLastPathComponent()
-        guard path.hasPrefix("/"), file.lastPathComponent == "worker-password",
-              directory.lastPathComponent.hasPrefix("sauna-integration-db-") else {
-            throw LocalDatabaseError.invalidConfiguration
-        }
-        let parent = unsafe open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard parent >= 0 else { throw LocalDatabaseError.invalidConfiguration }
-        defer { _ = close(parent) }
-        var info = stat()
-        guard unsafe fstat(parent, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o7777 == 0o700 else {
-            throw LocalDatabaseError.invalidConfiguration
-        }
-        let fd = unsafe openat(parent, "worker-password", O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-        guard fd >= 0 else { throw LocalDatabaseError.invalidConfiguration }
-        defer { _ = close(fd) }
-        guard unsafe fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_nlink == 1,
-              info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o7777 == 0o600, info.st_size == 48,
-              let bytes = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: 49),
-              bytes.count == 48, bytes.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
-                   (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { throw LocalDatabaseError.invalidConfiguration }
-        return String(decoding: bytes, as: UTF8.self)
-    }
-
     private static func client(path: String) throws -> PostgresClient {
         var config = PostgresClient.Configuration(
             host: "127.0.0.1", port: 55433, username: "sauna_checkout_east",
-            password: try password(path), database: "sauna_confirmation_worker_test", tls: .disable)
+            password: try WorkerDatabaseFile.confirmation.password(path), database: "sauna_confirmation_worker_test", tls: .disable)
         config.options.connectTimeout = .seconds(2)
         config.options.maximumConnections = 1
         let logger = Logger(label: "ConfirmationFixture") { _ in SwiftLogNoOpLogHandler() }

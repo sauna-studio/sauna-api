@@ -698,6 +698,31 @@ FROM checkout_confirmation.outcome(
     sqlc.arg(expires_microseconds)::bigint, sqlc.arg(paid_microseconds)::bigint
 ) AS c;
 
+-- name: CancellationOwner :many
+-- A receipt remains readable after the refund or release changes availability.
+SELECT r.id FROM public.reservations AS r
+WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id)
+  AND r.user_id=sqlc.arg(user_id) AND r.status='confirmed';
+
+-- name: AcceptCancellation :many
+SELECT result.currency::text AS currency, result.fee_minor::bigint AS fee_minor,
+       result.refund_minor::bigint AS refund_minor,
+       (extract(epoch FROM result.accepted_at::timestamptz)*1000000)::bigint AS accepted_microseconds
+FROM customer_cancellation.accept(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid,
+    sqlc.arg(user_id)::uuid, sqlc.arg(token_hash)::bytea, sqlc.arg(currency)::text,
+    sqlc.arg(fee_minor)::bigint, sqlc.arg(refund_minor)::bigint
+) AS result;
+
+-- name: CancellationOutcome :many
+SELECT result.currency::text AS currency, result.fee_minor::bigint AS fee_minor,
+       result.refund_minor::bigint AS refund_minor,
+       (extract(epoch FROM result.accepted_at::timestamptz)*1000000)::bigint AS accepted_microseconds
+FROM customer_cancellation.outcome(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid,
+    sqlc.arg(user_id)::uuid, sqlc.arg(token_hash)::bytea
+) AS result;
+
 -- name: CustomerCancellationBasis :many
 -- One statement keeps the validated lines, original rule and payment in the
 -- same snapshot. A second successful event must not duplicate the booking.

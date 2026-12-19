@@ -29,6 +29,16 @@ struct ReservationReader: Sendable {
     private typealias Summary = InventoryQueries.CustomerReservationsRow
     private var userID: UUID { cart.subject.userID }
 
+    func requireCancellationOwner(id: UUID) async throws {
+        let reader = try await lockReader()
+        let rows = try await query(InventoryQueries.cancellationOwner(facilityID: cart.facilityID,
+            reservationID: id, userID: userID))
+        _ = try await checkTime(reader)
+        guard rows.count == 1, try InventoryQueries.CancellationOwnerRow(row: rows[0]).id == id else {
+            throw InventoryError.notAvailable
+        }
+    }
+
     func cancellationBasis(id: UUID) async throws -> (basis: CustomerCancellationBasis, now: Date) {
         let reader = try await lockReader()
         let rows = try await query(InventoryQueries.customerCancellationBasis(facilityID: cart.facilityID,

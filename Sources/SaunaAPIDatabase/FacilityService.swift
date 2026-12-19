@@ -163,6 +163,21 @@ extension FacilityService {
         }
     }
 
+    func customerCancellation(facilityID: UUID, reservationID: UUID, requestID: UUID, csrfToken: String,
+        action: CustomerCancellationAction, using authority: any CustomerCancellationProcessing
+    ) async throws -> CustomerCancellationReceipt? {
+        let request = try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
+            try await CustomerCancellationRequest.authorize(cart: cart, reservationID: reservationID,
+                requestID: requestID, action: action)
+        }
+        // Waiting on the authority with an open session transaction would
+        // also hold up logout and could exhaust a one-connection pool.
+        try Task.checkCancellation()
+        let receipt = try await authority.process(request)
+        try Task.checkCancellation()
+        return receipt
+    }
+
     private func withCustomerInventory<Value: Sendable>(
         facilityID: UUID, csrfToken: String,
         operation: @escaping @concurrent @Sendable (CartQuoteStore) async throws -> Value
@@ -204,5 +219,38 @@ extension FacilityService {
                         facilityID: facilityID, subject: session.subject, token: token)))
                 }
         } catch { throw catalogError(error) }
+    }
+}
+
+struct CustomerCancellationRequest: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    let facilityID: UUID
+    private let reservationID, requestID: UUID
+    private let subject: VerifiedSubject
+    private let proof: Data
+    let action: CustomerCancellationAction
+
+    var description: String { "CustomerCancellationRequest(<redacted>)" }
+    var debugDescription: String { description }
+
+    fileprivate static func authorize(cart: CartQuoteStore, reservationID: UUID, requestID: UUID,
+                          action: CustomerCancellationAction) async throws -> Self {
+        if case let .accept(amount) = action, !amount.isCustomerCancellationAmount {
+            throw InventoryError.invalidInput
+        }
+        try await ReservationReader(cart: cart).requireCancellationOwner(id: reservationID)
+        return Self(facilityID: cart.facilityID, reservationID: reservationID, requestID: requestID,
+                    subject: cart.subject, proof: cart.token.digest, action: action)
+    }
+
+    func acceptQuery() throws -> PostgresQuery {
+        guard case let .accept(.calculated(currency, fee, refund)) = action else { throw InventoryError.invalidInput }
+        return try InventoryQueries.acceptCancellation(facilityID: facilityID, reservationID: reservationID,
+            requestID: requestID, userID: subject.userID, tokenHash: proof, currency: currency,
+            feeMinor: fee, refundMinor: refund)
+    }
+
+    func outcomeQuery() throws -> PostgresQuery {
+        try InventoryQueries.cancellationOutcome(facilityID: facilityID, reservationID: reservationID,
+            requestID: requestID, userID: subject.userID, tokenHash: proof)
     }
 }

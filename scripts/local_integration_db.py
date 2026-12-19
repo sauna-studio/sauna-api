@@ -19,9 +19,11 @@ import threading
 import time
 import uuid
 
+import cancellation_database
 import confirmation_database
 import migration_ci
 import postgresql_prerequisites as prerequisites
+import worker_database
 from pglast import parse_sql, enums
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -413,10 +415,15 @@ def run_swift(args, env, name, mode, observe):
         return status or int(not observed)
 
 
-def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, observe=False, confirmation_worker=False):
-    if confirmation_worker and (test_filter is not None or restrict_employment_audit or observe):
-        raise RuntimeError('Confirmation tests require an isolated run')
-    mode = 'worker' if confirmation_worker else ('restricted' if restrict_employment_audit else 'fixture')
+def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, observe=False,
+              confirmation_worker=False, cancellation_worker=False):
+    isolated = confirmation_worker or cancellation_worker
+    if isolated and (test_filter is not None or restrict_employment_audit or observe or
+                     (confirmation_worker and cancellation_worker)):
+        raise RuntimeError('Worker tests require an isolated run')
+    mode = 'restricted' if restrict_employment_audit else 'fixture'
+    if isolated:
+        mode = 'cancellation' if cancellation_worker else 'worker'
     with phase(mode, 'platform'):
         if platform.system() != 'Darwin':
             raise RuntimeError('Local integration tests require Apple container on macOS')
@@ -426,7 +433,7 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
         snapshot = migration_ci.validated_inputs()
         validate_schema(snapshot['db/schema.sql'])
         prerequisites.validate_manifest(snapshot.get('db/postgresql-prerequisites.json'))
-    if not confirmation_worker:
+    if not isolated:
         with phase(mode, 'credential check'):
             password = approved_password()
     owner = str(uuid.uuid4())
@@ -442,20 +449,28 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
             (public / 'schema.sql').write_bytes(snapshot['db/schema.sql'])
             (public / 'prerequisites-bootstrap.sql').write_text(prerequisites.BOOTSTRAP_SQL)
             (public / 'prerequisites-verify.sql').write_text(prerequisites.VERIFY_SQL)
-            if confirmation_worker:
-                for relative in migration_ci.CONFIRMATION_INPUTS:
+            if isolated:
+                fixture = cancellation_database if cancellation_worker else confirmation_database
+                for relative in (cancellation_database.INPUTS if cancellation_worker else migration_ci.CONFIRMATION_INPUTS):
                     destination = public / relative
                     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     destination.write_bytes(snapshot[relative])
-                (public / 'start.sh').write_text(confirmation_database.START)
-                bootstrap = [confirmation_database.BOOTSTRAP, 'integration-db', '0.0.0.0', mode, owner]
-                password = confirmation_database.create_password(directory)
-                staged = private / 'worker-password'
+                (public / 'start.sh').write_text(fixture.START)
+                bootstrap = [fixture.BOOTSTRAP, 'integration-db', '0.0.0.0', mode, owner]
+                if cancellation_worker:
+                    customer = worker_database.create_password(directory, 'customer-password')
+                    cancellation = worker_database.create_password(directory, 'cancellation-password')
+                    sessions, digests = cancellation_database.create_sessions(directory, private)
+                    credentials = [(customer, private / customer.name), (cancellation, private / cancellation.name)]
+                else:
+                    password = confirmation_database.create_password(directory)
+                    credentials = [(password, private / 'worker-password')]
             else:
                 (public / 'start.sh').write_text(START)
                 bootstrap = [BOOTSTRAP, 'integration-db', '0.0.0.0', mode]
-                staged = private / 'app-password'
-            stage_password(password, staged)
+                credentials = [(password, private / 'app-password')]
+            for source, staged in credentials:
+                stage_password(source, staged)
         try:
             with phase(mode, 'VM startup'):
                 command(['container', 'run', '--detach', '--rm', '--name', name,
@@ -477,7 +492,10 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
                         raise RuntimeError('Fresh integration database did not become ready; logs remain private')
                     time.sleep(0.5)
             with phase(mode, 'staged file removal'):
-                staged.unlink()
+                for _, staged in credentials:
+                    staged.unlink()
+                if cancellation_worker:
+                    digests.unlink()
             with phase(mode, 'guest clock change'):
                 print('Waiting for the disposable VM clock to change before starting Swift tests', flush=True)
                 result = command(['container', 'exec', '--user', 'postgres', name,
@@ -490,7 +508,11 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
             if confirmation_worker:
                 with phase(mode, 'Swift tests'):
                     return confirmation_database.run_swift(args, ROOT, password, owner)
-            env = {key: value for key, value in os.environ.items() if not key.startswith('SAUNA_CONFIRMATION_TEST_')}
+            if cancellation_worker:
+                with phase(mode, 'Swift tests'):
+                    return cancellation_database.run_swift(args, ROOT, customer, cancellation, sessions, owner)
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith(('SAUNA_CONFIRMATION_TEST_', 'SAUNA_CANCELLATION_TEST_'))}
             env.update(PGHOST='127.0.0.1', PGPORT=str(PORT), PGUSER='sauna_app',
                        PGDATABASE=RESTRICTED_DATABASE if restrict_employment_audit else 'sauna_atlas_replay',
                        PGPASSWORD_FILE=str(password))
@@ -510,17 +532,22 @@ def main():
     parser.add_argument('--observe', action='store_true', help='Sample aggregate counts in the disposable database')
     parser.add_argument('--restrict-employment-audit', action='store_true',
                         help='Use INSERT-only audit privileges instead of Swift fixture privileges')
-    parser.add_argument('--confirmation-worker', action='store_true',
-                        help='Run only the isolated facility confirmation role tests')
+    workers = parser.add_mutually_exclusive_group()
+    workers.add_argument('--confirmation-worker', action='store_true',
+                         help='Run only the isolated facility confirmation role tests')
+    workers.add_argument('--cancellation-worker', action='store_true',
+                         help='Run only the isolated customer and cancellation role tests')
     args = parser.parse_args()
-    if args.confirmation_worker and (args.filter is not None or args.restrict_employment_audit or args.observe):
-        parser.error('--confirmation-worker cannot be combined with --filter, --restrict-employment-audit or --observe')
+    if ((args.confirmation_worker or args.cancellation_worker)
+            and (args.filter is not None or args.restrict_employment_audit or args.observe)):
+        parser.error('Worker tests cannot be combined with --filter, --restrict-employment-audit or --observe')
     if args.restrict_employment_audit and args.filter is None:
         args.filter = 'executableStartsSyntheticEmploymentWorkerAndExitsWithSIGTERM'
     def terminate(_signal, _frame):
         raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM, terminate)
-    return run_tests(args.scratch_path, args.filter, args.restrict_employment_audit, args.observe, args.confirmation_worker)
+    return run_tests(args.scratch_path, args.filter, args.restrict_employment_audit, args.observe,
+                     args.confirmation_worker, args.cancellation_worker)
 
 
 if __name__ == '__main__':
