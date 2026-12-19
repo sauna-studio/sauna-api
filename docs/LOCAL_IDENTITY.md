@@ -43,6 +43,14 @@ clientDataの未知propertyは[WebAuthn Level 3 CollectedClientData](https://www
 
 この制限は列単位で、同じ DB ロールを使う処理同士の読み取りを分離しない。直接 SQL を発行できる主体による別の行の追加、許可列の値の巻き戻しも防げない。発行と一度だけの消費、署名・UV、所有者、カウンターの単調性、管理操作の再認証は引き続き認証サービスと条件付きの SQL で検査する。
 
+### 公開鍵の読取を分離する先行試験
+
+[#223](https://github.com/sauna-studio/sauna-api/issues/223) では、[ADR-0052](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0052-passkey-assertion-roles.md) の切替後の権限を[ソケット専用の使い捨て環境](LOCAL_MIGRATIONS.md#署名検証用の接続と公開鍵の権限)で検査する。上の表は切替前の通常環境に適用される。この段階では Swift の接続も既存の DB も変更しない。
+
+切替後の通常接続は公開鍵を登録できるが、読み出せない。署名検証用の `sauna_assertion` はログイン完了、追加認可、失効に必要な列と二つの関数を使う。どちらもアカウントを先にロックする。鍵を取得する関数はアカウントと認証情報の両方が一致し、未失効の場合だけ検証用の一行を返す。
+
+専用接続では認証情報と所有者の ID を読み、有効な公開鍵を一件ずつ取得できる。両接続にセッションの発行やカウンター・失効時刻の更新権限がある。接続の分離だけで、不正なセッション発行やカウンターの巻き戻しは防げない。署名・UV 検証と、検証した結果の記録は同一の取引で行う必要がある。
+
 ## Challenge・session lifecycle
 
 CSPRNGで32-byte公開nonceと独立した32-byte browser-flow bindingを生成する。bindingはcanonical base64url、DBにはSHA-256 digestのみを保存する。purpose、RP/origin、binding digest、未消費状態、DB時刻の期限を同一statementで検査する。row lock取得後にclock_timestamp()を取得し、lock待機による期限超過も拒否する。TTLは1ms〜5分。challenge消費は署名検証・後続transactionの前にautocommitし、失敗時に再利用可能へ戻さない。

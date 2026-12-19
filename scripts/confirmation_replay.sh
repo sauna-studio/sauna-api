@@ -580,6 +580,14 @@ race() {
         [[ $database == sauna_atlas_replay && $4 == sauna_admin ]]
         query postgres -c 'GRANT sauna_policy_extra TO sauna_admin'
     fi
+    if [[ ${8:-} == assertion_order ]]; then
+        [[ $database == sauna_atlas_replay && $4 == sauna_assertion ]]
+        assert_result sauna_app "${lock_key:?Expected credential lock} NOWAIT" 1
+    fi
+    if [[ ${8:-} == assertion_membership ]]; then
+        [[ $database == sauna_atlas_replay && $4 == sauna_assertion ]]
+        query postgres -c 'GRANT sauna_assertion_extra TO sauna_assertion'
+    fi
     if [[ ${8:-} == refund_advisory ]]; then
         assert_result sauna_admin "SELECT count(*) FROM pg_locks WHERE pid=$second_backend AND NOT granted
             AND locktype='advisory' AND $first_backend=ANY(pg_blocking_pids(pid))" 1
@@ -602,6 +610,9 @@ race() {
     if [[ $6 == revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Confirmation scope unavailable' "$second_file"
+    elif [[ $6 == assertion_revoked ]]; then
+        if wait "$second_process"; then exit 1; fi
+        grep -Fq 'ERROR:  42501: Passkey verification unavailable' "$second_file"
     elif [[ $6 == cancellation_revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Cancellation scope unavailable' "$second_file"
@@ -754,4 +765,8 @@ source "$run_dir/scripts/policy_replay.sh"
     database=sauna_ci_refund_upgrade
     # shellcheck source=scripts/refund_upgrade_replay.sh
     source "$run_dir/scripts/refund_upgrade_replay.sh"
+)
+(
+    # shellcheck source=scripts/assertion_replay.sh
+    source "$run_dir/scripts/assertion_replay.sh"
 )
