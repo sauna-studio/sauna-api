@@ -107,11 +107,11 @@ verify_dispatch_privacy() {
                 'public.cancellation_refund_dispatches','public.cancellation_refund_stops'
             ]::regclass[]) AS t(id)
             WHERE u.rolname LIKE 'sauna_%' AND u.rolname NOT IN
-                ('sauna_admin','sauna_dispatch_owner','sauna_confirmation_owner')
+                ('sauna_admin','sauna_dispatch_owner','sauna_confirmation_owner','sauna_release_owner')
               AND (has_table_privilege(u.oid,t.id,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
                 OR has_any_column_privilege(u.oid,t.id,'SELECT,INSERT,UPDATE,REFERENCES'))
         )")
-    [[ $checked == t ]]
+    [[ $checked == t ]] && verify_cancellation_owner sauna_release_owner
 }
 install_dispatch
 original_dispatch=$(dispatch_definitions)

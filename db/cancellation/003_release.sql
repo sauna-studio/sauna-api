@@ -52,6 +52,48 @@ END;
 $outcome$;
 REVOKE ALL ON FUNCTION cancellation_release.outcome(uuid,uuid,uuid) FROM PUBLIC;
 
+-- Both settlement paths must release exactly the saved seats and
+-- record completion in the same transaction as the last update.
+CREATE OR REPLACE FUNCTION cancellation_release.write_release(
+    requested uuid, booking uuid, application uuid, held uuid, expected bigint,
+    resolved timestamptz, instant timestamptz
+)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp AS $write$
+DECLARE changed bigint;
+BEGIN
+    PERFORM cancellation_release.require_facility(requested);
+    UPDATE public.inventory_claims AS c SET released_at=instant
+    FROM public.cancellation_claim_snapshots AS s
+    WHERE s.facility_id=requested AND s.reservation_id=booking AND s.request_id=application AND s.hold_id=held
+      AND c.facility_id=s.facility_id AND c.id=s.claim_id AND c.released_at IS NULL;
+    GET DIAGNOSTICS changed = ROW_COUNT;
+    IF changed<>expected THEN RAISE EXCEPTION 'Incomplete inventory release'; END IF;
+
+    INSERT INTO public.cancellation_inventory_releases(
+        facility_id,reservation_id,request_id,hold_id,resolved_at,released_at
+    ) VALUES (requested,booking,application,held,resolved,instant);
+    IF NOT FOUND OR NOT EXISTS (
+        SELECT FROM public.cancellation_inventory_releases AS l
+        WHERE l.facility_id=requested AND l.reservation_id=booking AND l.request_id=application
+          AND l.hold_id=held AND l.resolved_at=resolved AND l.released_at=instant
+    ) THEN RAISE EXCEPTION 'Missing release history'; END IF;
+
+    -- An UPDATE trigger can leave the old value while still counting
+    -- the row as changed. Verify the persisted times after both writes.
+    IF (SELECT count(*) FROM public.cancellation_claim_snapshots s
+        JOIN public.inventory_claims c ON c.facility_id=s.facility_id AND c.id=s.claim_id
+        WHERE s.facility_id=requested AND s.reservation_id=booking AND s.request_id=application
+          AND s.hold_id=held AND c.released_at=instant)<>expected THEN
+        RAISE EXCEPTION 'Incomplete inventory release';
+    END IF;
+    PERFORM cancellation_release.require_facility(requested);
+END;
+$write$;
+REVOKE ALL ON FUNCTION cancellation_release.write_release(
+    uuid,uuid,uuid,uuid,bigint,timestamptz,timestamptz
+) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION cancellation_release.complete_without_refund(
     requested uuid, booking uuid, application uuid
 )
@@ -63,7 +105,6 @@ DECLARE
     accepted timestamptz;
     held uuid;
     expected bigint;
-    changed bigint;
     instant timestamptz;
 BEGIN
     PERFORM cancellation_release.lock_scope(requested);
@@ -108,18 +149,110 @@ BEGIN
     ON CONFLICT DO NOTHING;
     IF NOT FOUND THEN RETURN; END IF;
 
-    UPDATE public.inventory_claims AS c SET released_at=instant
-    FROM public.cancellation_claim_snapshots AS s
-    WHERE s.facility_id=requested AND s.reservation_id=booking AND s.request_id=application AND s.hold_id=held
-      AND c.facility_id=s.facility_id AND c.id=s.claim_id AND c.released_at IS NULL;
-    GET DIAGNOSTICS changed = ROW_COUNT;
-    IF changed<>expected THEN RAISE EXCEPTION 'Incomplete inventory release'; END IF;
-    INSERT INTO public.cancellation_inventory_releases(
-        facility_id,reservation_id,request_id,hold_id,resolved_at,released_at
-    ) VALUES (requested,booking,application,held,instant,instant);
-    IF NOT FOUND THEN RAISE EXCEPTION 'Missing release history'; END IF;
-    PERFORM cancellation_release.require_facility(requested);
+    PERFORM cancellation_release.write_release(requested,booking,application,held,expected,instant,instant);
     RETURN QUERY SELECT instant,instant;
 END;
 $complete$;
 REVOKE ALL ON FUNCTION cancellation_release.complete_without_refund(uuid,uuid,uuid) FROM PUBLIC;
+
+-- Historical identity survives a later stop or resale. This is not
+-- permission to release, which also requires a live, locked booking.
+CREATE OR REPLACE FUNCTION cancellation_release.verified_refund(
+    requested uuid, booking uuid, application uuid
+)
+RETURNS TABLE (hold_id uuid, resolved_at timestamptz)
+LANGUAGE sql STABLE SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp AS $refund$
+    SELECT r.hold_id,z.resolved_at
+    FROM public.reservation_cancellations r
+    JOIN public.cancellation_refund_starts s ON s.facility_id=r.facility_id AND s.reservation_id=r.reservation_id
+      AND s.request_id=r.request_id AND s.refund_minor=r.refund_minor AND s.accepted_at=r.accepted_at
+    JOIN public.cancellation_refund_targets t ON t.facility_id=s.facility_id AND t.reservation_id=s.reservation_id
+      AND t.request_id=s.request_id AND t.refund_key=s.refund_key AND t.started_at=s.started_at
+      AND t.refund_minor=s.refund_minor AND t.payment_id=r.payment_id AND t.currency=r.currency
+      AND t.checkout_created_at=r.checkout_created_at AND t.expires_at=r.hold_expires_at
+    JOIN public.cancellation_refund_dispatches d ON d.facility_id=t.facility_id AND d.reservation_id=t.reservation_id
+      AND d.request_id=t.request_id AND d.refund_key=t.refund_key AND d.started_at=t.started_at
+    JOIN public.refund_bindings b ON b.facility_id=t.facility_id AND b.reservation_id=t.reservation_id
+      AND b.request_id=t.request_id AND b.payment_id=t.payment_id AND b.expires_at=t.expires_at AND b.paid_at=t.paid_at
+    JOIN public.cancellation_refund_results z ON z.facility_id=t.facility_id AND z.reservation_id=t.reservation_id
+      AND z.request_id=t.request_id AND z.refund_key=t.refund_key AND z.started_at=t.started_at
+      AND z.accepted_at=r.accepted_at AND z.refund_minor=t.refund_minor AND z.refund_id=b.refund_id
+    WHERE r.facility_id=cancellation_release.require_facility(requested) AND r.reservation_id=booking
+      AND r.request_id=application AND z.result='succeeded' AND r.total_minor=r.refund_minor
+      AND r.total_minor>0 AND r.fee_minor=0 AND t.paid_at<t.expires_at
+      AND r.accepted_at<=s.started_at AND s.started_at<=d.authorized_at AND d.authorized_at<=z.resolved_at;
+$refund$;
+REVOKE ALL ON FUNCTION cancellation_release.verified_refund(uuid,uuid,uuid) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION cancellation_release.refunded_outcome(requested uuid, booking uuid, application uuid)
+RETURNS TABLE (resolved_at timestamptz, released_at timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $outcome$
+BEGIN
+    PERFORM cancellation_release.lock_scope(requested);
+    RETURN QUERY
+    SELECT v.resolved_at,l.released_at
+    FROM cancellation_release.verified_refund(requested,booking,application) v
+    JOIN public.cancellation_inventory_releases l ON l.facility_id=requested AND l.reservation_id=booking
+      AND l.request_id=application AND l.hold_id=v.hold_id AND l.resolved_at=v.resolved_at;
+END;
+$outcome$;
+REVOKE ALL ON FUNCTION cancellation_release.refunded_outcome(uuid,uuid,uuid) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION cancellation_release.complete_after_refund(
+    requested uuid, booking uuid, application uuid
+)
+RETURNS TABLE (resolved_at timestamptz, released_at timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $complete$
+DECLARE
+    customer uuid;
+    held uuid;
+    resolved timestamptz;
+    expected bigint;
+    instant timestamptz;
+BEGIN
+    PERFORM cancellation_release.lock_scope(requested);
+    SELECT r.user_id INTO customer FROM public.reservation_cancellations r
+    WHERE r.facility_id=requested AND r.reservation_id=booking AND r.request_id=application AND r.refund_minor>0;
+    IF NOT FOUND THEN RETURN; END IF;
+    IF NOT customer_cancellation.lock_booking(requested,booking,customer) THEN RETURN; END IF;
+
+    -- The stop writer does not lock the booking. Its target lock and
+    -- the stop FK both conflict with this lock. The release owner
+    -- never needs to update or lock the immutable start separately.
+    PERFORM 1 FROM public.cancellation_refund_targets t
+    WHERE t.facility_id=requested AND t.reservation_id=booking AND t.request_id=application FOR UPDATE;
+    IF NOT FOUND THEN RETURN; END IF;
+    PERFORM cancellation_release.require_facility(requested);
+    RETURN QUERY SELECT * FROM cancellation_release.refunded_outcome(requested,booking,application);
+    IF FOUND THEN RETURN; END IF;
+
+    SELECT r.hold_id,v.resolved_at INTO held,resolved
+    FROM public.reservation_cancellations r
+    JOIN cancellation_release.verified_refund(requested,booking,application) v ON v.hold_id=r.hold_id
+    JOIN customer_cancellation.booking_basis(
+        cancellation_release.require_facility(requested),booking,customer,true
+    ) AS b ON b.hold_id=r.hold_id AND b.payment_id=r.payment_id AND b.currency=r.currency
+      AND b.total_minor=r.total_minor AND b.booked=r.reservation_created_at AND b.attempted=r.checkout_created_at
+      AND b.expires_at=r.hold_expires_at AND b.confirmed=r.confirmed_at AND b.policy_effective_at=r.policy_effective_at
+      AND b.customer_rule=r.customer_rule AND b.first_item=r.first_item_id AND b.first_use=r.first_use_at
+    WHERE r.facility_id=requested AND r.reservation_id=booking AND r.request_id=application AND r.user_id=customer
+      AND r.accepted_at<r.first_use_at AND (r.customer_rule='before_start' OR
+          (r.customer_rule='at_least_24_hours_before' AND r.first_use_at-r.accepted_at>=interval '24 hours'))
+      AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops x
+                      WHERE x.facility_id=requested AND x.reservation_id=booking)
+      AND NOT EXISTS (SELECT FROM public.cancellation_inventory_releases l
+                      WHERE l.facility_id=requested AND l.reservation_id=booking);
+    IF NOT FOUND THEN RETURN; END IF;
+    IF customer_cancellation.claims_match(requested,booking,application,held) IS NOT TRUE THEN RETURN; END IF;
+    SELECT count(*) INTO expected FROM public.cancellation_claim_snapshots s
+    WHERE s.facility_id=requested AND s.reservation_id=booking AND s.request_id=application AND s.hold_id=held;
+    instant := clock_timestamp();
+    IF expected NOT BETWEEN 1 AND 256 OR instant<resolved THEN RETURN; END IF;
+    PERFORM cancellation_release.write_release(requested,booking,application,held,expected,resolved,instant);
+    RETURN QUERY SELECT resolved,instant;
+END;
+$complete$;
+REVOKE ALL ON FUNCTION cancellation_release.complete_after_refund(uuid,uuid,uuid) FROM PUBLIC;

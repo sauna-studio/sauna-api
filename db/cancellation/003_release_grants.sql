@@ -1,5 +1,5 @@
 -- Only released_at is written by the release owner. The other column
--- UPDATE permissions are needed by lock_booking and the scope row lock.
+-- UPDATE permissions are needed by lock_booking and the scope and target locks.
 GRANT USAGE ON SCHEMA public, cancellation_release, customer_cancellation, checkout_confirmation TO sauna_release_owner;
 GRANT SELECT (role_oid,role_name,facility_id,enabled), UPDATE (role_oid)
     ON public.cancellation_release_roles TO sauna_release_owner;
@@ -47,8 +47,17 @@ GRANT SELECT (facility_id,reservation_id,request_id,hold_id,quote_id,position,it
               product_kind,resource_id,resource_capacity,starts_at,ends_at,seat_slots,claim_created_at,
               people,tents,unit_price_minor,quantity,total_minor)
     ON public.cancellation_claim_snapshots TO sauna_release_owner,sauna_dispatch_owner;
-GRANT SELECT (facility_id,reservation_id) ON public.cancellation_refund_starts TO sauna_release_owner;
-GRANT SELECT (facility_id,reservation_id,request_id,refund_minor,accepted_at,result,resolved_at),
+GRANT SELECT (facility_id,reservation_id,request_id,refund_minor,accepted_at,refund_key,started_at)
+    ON public.cancellation_refund_starts TO sauna_release_owner;
+GRANT SELECT (facility_id,reservation_id,request_id,refund_key,started_at,refund_minor,payment_id,currency,
+              checkout_created_at,expires_at,paid_at), UPDATE (reservation_id)
+    ON public.cancellation_refund_targets TO sauna_release_owner;
+GRANT SELECT (facility_id,reservation_id,request_id,refund_key,started_at,authorized_at)
+    ON public.cancellation_refund_dispatches TO sauna_release_owner;
+GRANT SELECT (facility_id,reservation_id) ON public.cancellation_refund_stops TO sauna_release_owner;
+GRANT SELECT (facility_id,reservation_id,request_id,payment_id,expires_at,paid_at,refund_id)
+    ON public.refund_bindings TO sauna_release_owner;
+GRANT SELECT (facility_id,reservation_id,request_id,refund_minor,accepted_at,result,resolved_at,refund_key,started_at,refund_id),
       INSERT (facility_id,reservation_id,request_id,refund_minor,accepted_at,result,resolved_at)
     ON public.cancellation_refund_results TO sauna_release_owner;
 GRANT SELECT (facility_id,reservation_id,request_id,hold_id,resolved_at,released_at),

@@ -41,12 +41,14 @@ verify_cancellation_owner sauna_release_owner
 
 release_signature='cancellation_release.complete_without_refund(uuid,uuid,uuid)'
 release_result='cancellation_release.outcome(uuid,uuid,uuid)'
+refund_release_signature='cancellation_release.complete_after_refund(uuid,uuid,uuid)'
+refund_release_result='cancellation_release.refunded_outcome(uuid,uuid,uuid)'
 query sauna_admin -c 'GRANT USAGE ON SCHEMA cancellation_release TO sauna_release_east,sauna_release_west,sauna_release_unused'
 install_release() {
     query sauna_release_install -c "BEGIN;
         SET LOCAL ROLE sauna_release_owner;
         $(cat "$run_dir/db/cancellation/003_release.sql")
-        GRANT EXECUTE ON FUNCTION $release_signature,$release_result
+        GRANT EXECUTE ON FUNCTION $release_signature,$release_result,$refund_release_signature,$refund_release_result
             TO sauna_release_east,sauna_release_west,sauna_release_unused;
         COMMIT;"
 }
@@ -64,13 +66,15 @@ verify_release_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=4 AND count(*)=4 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=8 AND count(*)=8 AND bool_and((
             p.proowner='sauna_release_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
-            AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+            AND p.prolang=(SELECT oid FROM pg_language WHERE lanname=CASE
+                WHEN p.proname='verified_refund' THEN 'sql' ELSE 'plpgsql' END)
             AND a.restricted AND NOT p.proleakproof
             AND CASE
-                WHEN p.oid IN ('$release_signature'::regprocedure,'$release_result'::regprocedure) THEN
+                WHEN p.oid IN ('$release_signature'::regprocedure,'$release_result'::regprocedure,
+                               '$refund_release_signature'::regprocedure,'$refund_release_result'::regprocedure) THEN
                     p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
                     AND p.proargnames=ARRAY['requested','booking','application','resolved_at','released_at']
                     AND p.proallargtypes=ARRAY['uuid','uuid','uuid','timestamptz','timestamptz']::regtype[]::oid[]
@@ -78,6 +82,15 @@ verify_release_functions() {
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_release_owner','sauna_release_east','sauna_release_west','sauna_release_unused')
                         ORDER BY oid)
+                WHEN p.oid='cancellation_release.verified_refund(uuid,uuid,uuid)'::regprocedure THEN
+                    NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND a.grantees=ARRAY[p.proowner]
+                    AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','booking','application','hold_id','resolved_at']
+                    AND p.proallargtypes=ARRAY['uuid','uuid','uuid','uuid','timestamptz']::regtype[]::oid[]
+                    AND p.proargmodes::text='{i,i,i,t,t}'
+                WHEN p.oid='cancellation_release.write_release(uuid,uuid,uuid,uuid,bigint,timestamptz,timestamptz)'::regprocedure THEN
+                    NOT p.prosecdef AND p.provolatile='v' AND NOT p.proretset AND p.prorettype='void'::regtype
+                    AND a.grantees=ARRAY[p.proowner]
                 WHEN p.oid IN ('cancellation_release.require_facility(uuid)'::regprocedure,
                                'cancellation_release.lock_scope(uuid)'::regprocedure)
                     THEN NOT p.prosecdef AND NOT p.proretset AND a.grantees=ARRAY[p.proowner]

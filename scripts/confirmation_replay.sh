@@ -572,6 +572,10 @@ race() {
         [[ $database == sauna_atlas_replay && $4 == sauna_dispatch_west ]]
         query postgres -c 'GRANT sauna_dispatch_extra TO sauna_dispatch_west'
     fi
+    if [[ ${8:-} == release_membership ]]; then
+        [[ $database == sauna_atlas_replay && $4 == sauna_release_east ]]
+        query postgres -c 'GRANT sauna_release_extra TO sauna_release_east'
+    fi
     if [[ ${8:-} == policy_membership ]]; then
         [[ $database == sauna_atlas_replay && $4 == sauna_admin ]]
         query postgres -c 'GRANT sauna_policy_extra TO sauna_admin'
@@ -742,6 +746,8 @@ source "$run_dir/scripts/release_replay.sh"
 source "$run_dir/scripts/dispatch_replay.sh"
 # shellcheck source=scripts/receipt_replay.sh
 source "$run_dir/scripts/receipt_replay.sh"
+# shellcheck source=scripts/refunded_release_replay.sh
+source "$run_dir/scripts/refunded_release_replay.sh"
 # shellcheck source=scripts/policy_replay.sh
 source "$run_dir/scripts/policy_replay.sh"
 (
