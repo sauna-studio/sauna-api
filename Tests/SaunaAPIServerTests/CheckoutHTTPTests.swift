@@ -8,7 +8,7 @@ import SaunaAPIIdentity
 import Synchronization
 import Testing
 
-private struct GatewayPause: Sendable {
+struct GatewayPause: Sendable {
     private let request = AsyncStream<Void>.makeStream()
     private let reply = AsyncStream<Void>.makeStream()
 
@@ -30,7 +30,7 @@ private struct GatewayPause: Sendable {
     }
 }
 
-private actor CheckoutStub: CheckoutGateway {
+actor CheckoutStub: CheckoutGateway {
     enum Fault: Sendable { case lostResponse, wrongAmount, wrongCurrency, liveMode, foreignHost, otherSession }
     enum RefundFault: Sendable { case lostResponse, wrongAmount, wrongCurrency, wrongPaymentID, noIdentifier }
     enum Failure: Error { case unexpectedRequest, lostResponse }
@@ -45,7 +45,8 @@ private actor CheckoutStub: CheckoutGateway {
     private(set) var refundSearchKeys: [UUID] = []
     var createCount: Int { orders.count }
     var refundCount: Int { refundKeys.count }
-    private(set) var recoveries = 0
+    private var recoveryIDs: [UUID] = []
+    var recoveries: Int { recoveryIDs.count }
     private(set) var retrievals = 0
     private(set) var expirations = 0
     private(set) var refundLookups = 0
@@ -58,6 +59,7 @@ private actor CheckoutStub: CheckoutGateway {
     private var refundState: CheckoutRefund.State = .succeeded
     private var canRecover = false
     private var onCreate: (@Sendable () async throws -> Void)?
+    private var onRecover: (@Sendable () async throws -> Void)?
     private var onRetrieve: (@Sendable () async throws -> Void)?
     private var onExpire: (@Sendable () async throws -> Void)?
     private var onSearchMiss: (@Sendable () async throws -> Void)?
@@ -71,6 +73,8 @@ private actor CheckoutStub: CheckoutGateway {
     }
 
     func whenCreating(_ action: @escaping @Sendable () async throws -> Void) { onCreate = action }
+    func whenRecovering(_ action: @escaping @Sendable () async throws -> Void) { onRecover = action }
+    func recoveredInOrder(_ expected: [UUID]) -> Bool { recoveryIDs == expected }
     func whenRetrieving(_ action: @escaping @Sendable () async throws -> Void) { onRetrieve = action }
     func whenExpiring(_ action: @escaping @Sendable () async throws -> Void) { onExpire = action }
     func whenRefundNotFound(_ action: @escaping @Sendable () async throws -> Void) { onSearchMiss = action }
@@ -98,7 +102,11 @@ private actor CheckoutStub: CheckoutGateway {
     }
 
     func recover(_ order: CheckoutOrder) async throws -> CheckoutSnapshot? {
-        recoveries += 1
+        recoveryIDs.append(order.reservationID)
+        if let action = onRecover {
+            onRecover = nil
+            try await action()
+        }
         guard canRecover, order == orders.first else { return nil }
         return try snapshot()
     }
@@ -189,7 +197,7 @@ private extension ReservationResponse {
     var request: String { #"{"reservationID":"\#(reservationID)"}"# }
 }
 
-private extension CartFixture {
+extension CartFixture {
     var checkoutPath: String { "/facilities/\(facility)/checkout-sessions" }
 
     func checkReceipts(_ booking: ReservationResponse, count: Int64) async throws {
@@ -268,8 +276,10 @@ private func checkLink(_ response: TestResponse, _ booking: ReservationResponse,
     #expect(matches)
 }
 
-@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil,
-                             "Requires isolated PostgreSQL fixture database"))
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["PGDATABASE"] == "sauna_atlas_replay"
+                             && ProcessInfo.processInfo.environment["PGPORT"] == "55433"
+                             && ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil,
+                             "Requires the isolated PostgreSQL integration fixture"))
 struct CheckoutHTTPTests {
     @Test func absentGatewayLeavesTheBookingEligibleForCancellation() async throws {
         try await withCart(holdLifetime: 180) { f, client in
@@ -417,7 +427,7 @@ struct CheckoutHTTPTests {
         }
     }
 
-    private func withOpenCheckout(
+    func withOpenCheckout(
         currency: String = "JPY",
         _ test: @escaping @Sendable (CartFixture, ReservationResponse, CheckoutStub, Date,
                                     @escaping @Sendable (Date) async throws -> Void) async throws -> Void

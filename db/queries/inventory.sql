@@ -398,6 +398,15 @@ RETURNING c.id;
 -- name: BoundExpiryLockWait :exec
 SET LOCAL lock_timeout = '1s';
 
+-- name: CheckoutReconciliationCandidates :many
+SELECT a.reservation_id
+FROM public.checkout_attempts AS a
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_status='pending_payment'
+  AND a.state IN ('creating','open','payment_unresolved','refunding','refund_pending')
+  AND (sqlc.narg(after_id)::uuid IS NULL OR a.reservation_id>sqlc.narg(after_id))
+ORDER BY a.reservation_id
+LIMIT sqlc.arg(page_size)::integer;
+
 -- name: LockCheckoutFacility :one
 SELECT l.hold_id,l.user_id FROM public.facilities AS f
 JOIN public.reservation_holds AS l ON l.facility_id=f.id
