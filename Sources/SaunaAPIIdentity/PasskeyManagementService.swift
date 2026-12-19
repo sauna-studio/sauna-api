@@ -57,7 +57,7 @@ public struct PasskeyManagementService: Sendable {
   private let verifier: LivePasskeyVerifier
   public init(client: PostgresClient, relyingParty: LocalPasskeyRelyingParty) throws {
     self.client = client; self.party = relyingParty
-    self.verifier = try .init(origin: relyingParty.origin)
+    self.verifier = .init(scope: relyingParty.scope)
   }
 
   public func list(token: AuthSessionToken) async throws -> [ManagedPasskey] {

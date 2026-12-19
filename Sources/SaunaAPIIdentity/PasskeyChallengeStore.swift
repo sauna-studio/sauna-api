@@ -16,18 +16,6 @@ public enum PasskeyChallengeError: Error, Equatable, CustomStringConvertible {
   }
 }
 
-/// Local origins are explicit. Production RP/origin configuration is separate work.
-public enum LocalPasskeyRelyingParty: Sendable {
-  case customer, staff
-  public var id: String { "localhost" }
-  public var origin: String {
-    switch self {
-    case .customer: "http://localhost:5173"
-    case .staff: "http://localhost:5174"
-    }
-  }
-}
-
 public enum PasskeyPurpose: String, Sendable {
   case registration, authentication
 }
@@ -83,15 +71,18 @@ public struct PasskeyChallengeStore: Sendable {
     case connection(PostgresConnection)
   }
   private let executor: Executor
-  private let relyingParty: LocalPasskeyRelyingParty
+  private let relyingParty: PasskeyRelyingParty
   public init(client: PostgresClient, relyingParty: LocalPasskeyRelyingParty) {
+    self.init(client: client, scope: relyingParty.scope)
+  }
+  init(client: PostgresClient, scope: PasskeyRelyingParty) {
     self.executor = .client(client)
-    self.relyingParty = relyingParty
+    self.relyingParty = scope
   }
   // Transaction-pinned integration tests only; no escaped borrowed connection API.
   init(connection: PostgresConnection, relyingParty: LocalPasskeyRelyingParty) {
     self.executor = .connection(connection)
-    self.relyingParty = relyingParty
+    self.relyingParty = relyingParty.scope
   }
 
   public func issue(

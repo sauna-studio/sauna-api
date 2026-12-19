@@ -15,7 +15,7 @@ public struct PasskeyAuthService: Sendable {
   public init(client: PostgresClient, relyingParty: LocalPasskeyRelyingParty) throws {
     self.client = client
     self.relyingParty = relyingParty
-    self.verifier = try LivePasskeyVerifier(origin: relyingParty.origin)
+    self.verifier = LivePasskeyVerifier(scope: relyingParty.scope)
   }
   // Tests may inject doubles; production HTTP cannot choose a verifier.
   init(
