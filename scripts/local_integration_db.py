@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 
+import confirmation_database
 import migration_ci
 import postgresql_prerequisites as prerequisites
 from pglast import parse_sql, enums
@@ -393,8 +394,10 @@ def run_swift(args, env, name, mode, observe):
         return status or int(not observed)
 
 
-def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, observe=False):
-    mode = 'restricted' if restrict_employment_audit else 'fixture'
+def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, observe=False, confirmation_worker=False):
+    if confirmation_worker and (test_filter is not None or restrict_employment_audit or observe):
+        raise RuntimeError('Confirmation tests require an isolated run')
+    mode = 'worker' if confirmation_worker else ('restricted' if restrict_employment_audit else 'fixture')
     with phase(mode, 'platform'):
         if platform.system() != 'Darwin':
             raise RuntimeError('Local integration tests require Apple container on macOS')
@@ -404,8 +407,9 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
         snapshot = migration_ci.validated_inputs()
         validate_schema(snapshot['db/schema.sql'])
         prerequisites.validate_manifest(snapshot.get('db/postgresql-prerequisites.json'))
-    with phase(mode, 'credential check'):
-        password = approved_password()
+    if not confirmation_worker:
+        with phase(mode, 'credential check'):
+            password = approved_password()
     owner = str(uuid.uuid4())
     name = 'sauna-integration-db-' + owner
     with tempfile.TemporaryDirectory(prefix='sauna-integration-db-') as temporary:
@@ -417,10 +421,22 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
             public.mkdir(mode=0o700)
             private.mkdir(mode=0o700)
             (public / 'schema.sql').write_bytes(snapshot['db/schema.sql'])
-            (public / 'start.sh').write_text(START)
             (public / 'prerequisites-bootstrap.sql').write_text(prerequisites.BOOTSTRAP_SQL)
             (public / 'prerequisites-verify.sql').write_text(prerequisites.VERIFY_SQL)
-            stage_password(password, private / 'app-password')
+            if confirmation_worker:
+                for relative in migration_ci.CONFIRMATION_INPUTS:
+                    destination = public / relative
+                    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    destination.write_bytes(snapshot[relative])
+                (public / 'start.sh').write_text(confirmation_database.START)
+                bootstrap = [confirmation_database.BOOTSTRAP, 'integration-db', '0.0.0.0', mode, owner]
+                password = confirmation_database.create_password(directory)
+                staged = private / 'worker-password'
+            else:
+                (public / 'start.sh').write_text(START)
+                bootstrap = [BOOTSTRAP, 'integration-db', '0.0.0.0', mode]
+                staged = private / 'app-password'
+            stage_password(password, staged)
         try:
             with phase(mode, 'VM startup'):
                 command(['container', 'run', '--detach', '--rm', '--name', name,
@@ -429,8 +445,7 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
                          '--publish', f'127.0.0.1:{PORT}:5432', '--entrypoint', '/bin/sh',
                          '--mount', f'type=bind,source={public},target=/input,readonly',
                          '--mount', f'type=bind,source={private},target=/approved,readonly',
-                         migration_ci.IMAGE, '-c', BOOTSTRAP, 'integration-db', '0.0.0.0',
-                         mode], timeout=60)
+                         migration_ci.IMAGE, '-c', *bootstrap], timeout=60)
             with phase(mode, 'database readiness'):
                 deadline = time.monotonic() + 40
                 while True:
@@ -443,20 +458,23 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
                         raise RuntimeError('Fresh integration database did not become ready; logs remain private')
                     time.sleep(0.5)
             with phase(mode, 'staged file removal'):
-                (private / 'app-password').unlink()
+                staged.unlink()
             with phase(mode, 'guest clock change'):
                 print('Waiting for the disposable VM clock to change before starting Swift tests', flush=True)
                 result = command(['container', 'exec', '--user', 'postgres', name,
                                   '/usr/bin/env', '-i', '/usr/bin/perl', '-e', WAIT_FOR_CLOCK_STEP], timeout=50)
                 if result != 'clock stepped\n':
                     raise RuntimeError('Guest clock change was not confirmed')
-            env = os.environ.copy()
-            env.update(PGHOST='127.0.0.1', PGPORT=str(PORT), PGUSER='sauna_app',
-                       PGDATABASE=RESTRICTED_DATABASE if restrict_employment_audit else 'sauna_atlas_replay',
-                       PGPASSWORD_FILE=str(password))
             args = ['xcrun', 'swift', 'test', '--force-resolved-versions']
             if scratch:
                 args += ['--scratch-path', scratch]
+            if confirmation_worker:
+                with phase(mode, 'Swift tests'):
+                    return confirmation_database.run_swift(args, ROOT, password, owner)
+            env = {key: value for key, value in os.environ.items() if not key.startswith('SAUNA_CONFIRMATION_TEST_')}
+            env.update(PGHOST='127.0.0.1', PGPORT=str(PORT), PGUSER='sauna_app',
+                       PGDATABASE=RESTRICTED_DATABASE if restrict_employment_audit else 'sauna_atlas_replay',
+                       PGPASSWORD_FILE=str(password))
             if test_filter:
                 args += ['--filter', test_filter]
             print('Swift tests use a new owned PostgreSQL VM on loopback:55433; existing DBs are unchanged', flush=True)
@@ -473,13 +491,17 @@ def main():
     parser.add_argument('--observe', action='store_true', help='Sample aggregate counts in the disposable database')
     parser.add_argument('--restrict-employment-audit', action='store_true',
                         help='Use INSERT-only audit privileges instead of Swift fixture privileges')
+    parser.add_argument('--confirmation-worker', action='store_true',
+                        help='Run only the isolated facility confirmation role tests')
     args = parser.parse_args()
+    if args.confirmation_worker and (args.filter is not None or args.restrict_employment_audit or args.observe):
+        parser.error('--confirmation-worker cannot be combined with --filter, --restrict-employment-audit or --observe')
     if args.restrict_employment_audit and args.filter is None:
         args.filter = 'executableStartsSyntheticEmploymentWorkerAndExitsWithSIGTERM'
     def terminate(_signal, _frame):
         raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM, terminate)
-    return run_tests(args.scratch_path, args.filter, args.restrict_employment_audit, args.observe)
+    return run_tests(args.scratch_path, args.filter, args.restrict_employment_audit, args.observe, args.confirmation_worker)
 
 
 if __name__ == '__main__':

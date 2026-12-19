@@ -78,6 +78,22 @@ CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだ�
 
 実環境にロールや関数を導入する手順ではない。既存 DB や Swift の通常の統合試験 VM には、これらの LOGIN を追加しない。
 
+### 入金照合ワーカーの接続試験
+
+[#167](https://github.com/sauna-studio/sauna-api/issues/167) の [Swift 試験](../Tests/SaunaAPIServerTests/ConfirmationWorkerDatabaseTests.swift)は、Apple container が起動済みの macOS で次を単独実行する。
+
+```sh
+python scripts/local_integration_db.py --confirmation-worker
+```
+
+- [起動処理](../scripts/confirmation_database.py)は新規の PostgreSQL 18 VM を使う。通常の試験と同じ `127.0.0.1:55433` が空いていることを調べ、入力、スキーマ、前提拡張を検査する。今回の VM だけで使う DB パスワードを所有者限定の一時ファイルに生成し、VM の専用ディレクトリに読み取り専用で渡す。既存の認証情報を使わない。
+- TCP を無効にした状態で上記のロール導入、権限・失効の検査、合成データの準備を行う。関数の導入権限とテスト用の peer マッピングを取り除き、専用 DB `sauna_confirmation_worker_test` の `sauna_checkout_east` だけが TCP で接続できる設定で再起動する。コンテナ内は明示的に `0.0.0.0` で待ち受け、ホストでは IPv4 ループバックだけに公開する。
+- 起動後の TCP 接続で、別の DB、担当外の LOGIN、通常アプリ、管理者がパスワード照合前に拒否されることを検査する。Swift にはビルドに使う環境変数と専用のファイルパス、実行 ID だけを渡す。
+- Swift は今回の VM の識別子、DB、接続ロール、分離レベル、直接権限を照合する。担当外施設、直接の読み書き、ロール変更、壊れたカーソルの拒否を SQLSTATE で確認する。担当施設の候補をページ単位で取得し、複数通知の順序と整数マイクロ秒を照合する。
+- `--observe`、`--filter`、`--restrict-employment-audit` との併用を拒否する。Swift の終了成功と、検証完了後に一度だけ出る今回の実行 ID を必要とする。生の出力は表示しない。終了時は所有ラベルを検査した VM と一時ファイルを破棄する。
+
+外部決済の照合や本番への適用を検証する試験には含めない。ソケット専用のマイグレーション試験と通常・制限権限の統合試験も、それぞれ別途実行する。
+
 ## 画面 ID の照合前に受け取った完了情報
 
 [#141](https://github.com/sauna-studio/sauna-api/issues/141) の `checkout_completion_observations` は、決済試行と同じ施設・予約の組に限って1行を保持する。DB が最初の記録時刻を付ける。[一覧からの復旧](CHECKOUT_ATTEMPTS.md)で画面 ID の照合を終える前に通信が切れても、後の未払い応答で解放しないために参照する。既存の試行の制約・権限は変更しない。

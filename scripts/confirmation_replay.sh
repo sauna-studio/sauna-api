@@ -3,7 +3,18 @@ set -euo pipefail
 umask 077
 
 run_dir=${1:?Expected migration replay directory}
-[[ $(id -un) == postgres && $run_dir =~ ^/tmp/sauna-migration-run\.[A-Za-z0-9]+$ ]]
+[[ $(id -un) == postgres ]]
+case ${2:-replay} in
+    replay)
+        [[ $run_dir =~ ^/tmp/sauna-migration-run\.[A-Za-z0-9]+$ ]]
+        database=sauna_atlas_replay
+        ;;
+    worker)
+        [[ $run_dir =~ ^/tmp/sauna-confirmation\.[A-Za-z0-9]+$ ]]
+        database=sauna_confirmation_worker_test
+        ;;
+    *) exit 1 ;;
+esac
 [[ $HOME == "$run_dir" && $(readlink -f "$run_dir") == "$run_dir" ]]
 [[ $(stat -c %u "$run_dir") == "$(id -u)" && $(stat -c %a "$run_dir") == 700 ]]
 [[ ! -L $run_dir/socket && ! -L $run_dir/cluster ]]
@@ -11,11 +22,16 @@ for variable in $(compgen -v); do
     case "$variable" in PG*|ATLAS*) unset "$variable" ;; esac
 done
 query() {
-    psql --no-psqlrc --no-password --host="$run_dir/socket" --username="$1" --dbname=sauna_atlas_replay \
+    local target=$database
+    if [[ $1 == postgres ]]; then target=postgres; fi
+    psql --no-psqlrc --no-password --host="$run_dir/socket" --username="$1" --dbname="$target" \
         --set=ON_ERROR_STOP=1 --set=VERBOSITY=verbose --quiet --tuples-only --no-align "${@:2}"
 }
 [[ $(query postgres -c 'SHOW data_directory') == "$run_dir/cluster" ]]
 [[ $(query postgres -c 'SHOW listen_addresses') == '' ]]
+if [[ $database == sauna_confirmation_worker_test ]]; then
+    [[ $(query postgres -c 'SHOW sauna.disposable_confirmation') == on ]]
+fi
 
 # Only the fixed role lifecycle uses the bootstrap user. Neither the grants
 # file nor the function definitions are evaluated by a superuser.
@@ -296,6 +312,15 @@ check_revocation "SELECT * FROM $first" 50
 printf 'Scoped confirmation candidates verified: role identity, revocation, page boundaries and payment evidence\n'
 
 query sauna_admin -c "SET statement_timeout='10s'; $(cat "$run_dir/scripts/fixtures/confirmation_effects.sql")"
+if [[ $database == sauna_confirmation_worker_test ]]; then
+    # Keep intact bookings for the Swift client. The microsecond must survive
+    # the read and all subsequent binds without a floating-point round trip.
+    query sauna_admin -c "UPDATE public.checkout_attempts SET paid_at=paid_at+interval '1 microsecond'
+        WHERE facility_id='$east' AND reservation_id='20000000-0000-4000-8000-000000000002'"
+    [[ $(query sauna_checkout_east -c "SELECT count(*) FROM checkout_confirmation.candidates(
+        '$east','10000000-0000-4000-8000-000000000002','evt_a2',50)") == 50 ]]
+    exit 0
+fi
 effect_target() {
     local suffix
     printf -v suffix '%012d' "$1"

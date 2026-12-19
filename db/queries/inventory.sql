@@ -587,3 +587,16 @@ WHERE l.facility_id=sqlc.arg(facility_id) AND l.user_id=sqlc.arg(user_id) AND l.
   AND NOT EXISTS (SELECT 1 FROM public.checkout_attempts AS a
                   WHERE a.facility_id=l.facility_id AND a.reservation_id=l.reservation_id)
 ORDER BY p.position;
+
+-- name: ConfirmationCandidates :many
+SELECT c.facility_id::uuid AS facility_id, c.reservation_id::uuid AS reservation_id,
+       c.hold_id::uuid AS hold_id, c.quote_id::uuid AS quote_id, c.create_key::uuid AS create_key,
+       c.event_id::text AS event_id, c.event_type::text AS event_type,
+       c.session_id::text AS session_id, c.payment_id::text AS payment_id,
+       c.currency::text AS currency, c.total_minor::bigint AS total_minor,
+       (extract(epoch FROM c.created_at)*1000000)::bigint AS created_microseconds,
+       (extract(epoch FROM c.expires_at)*1000000)::bigint AS expires_microseconds,
+       (extract(epoch FROM c.paid_at)*1000000)::bigint AS paid_microseconds
+FROM checkout_confirmation.candidates(sqlc.arg(facility_id)::uuid, sqlc.narg(after_reservation)::uuid,
+    sqlc.narg(after_event)::text, sqlc.arg(page_size)::integer) AS c
+ORDER BY c.reservation_id, c.event_id COLLATE "C";
