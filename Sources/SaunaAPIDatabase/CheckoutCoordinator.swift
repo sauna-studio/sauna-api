@@ -10,7 +10,7 @@ struct CheckoutCoordinator: Sendable {
 
     func remember(_ response: CheckoutSnapshot) async throws {
         let target = Target(client: client, facilityID: response.order.facilityID,
-                            reservationID: response.order.reservationID)
+                            reservationID: response.order.reservationID, clock: nil)
         try await target.transaction { store in
             guard let latest = try await store.current(), latest.row.state == "creating" || latest.row.state == "open"
             else { throw InventoryError.conflict }
@@ -22,15 +22,12 @@ struct CheckoutCoordinator: Sendable {
         }
     }
 
-    func reconcile(facilityID: UUID, reservationID: UUID, asOf: Date? = nil) async throws {
-        let target = Target(client: client, facilityID: facilityID, reservationID: reservationID)
+    func reconcile(facilityID: UUID, reservationID: UUID, clock: (@Sendable () -> Date)? = nil) async throws {
+        let target = Target(client: client, facilityID: facilityID, reservationID: reservationID, clock: clock)
         let (current, now) = try await target.transaction { store in
             let attempt = try await store.current()
-            guard let row = try await store.query(CatalogQueries.cartClock()).first else {
-                throw InventoryError.unavailable
-            }
-            let timestamp = try CatalogQueries.CartClockRow(row: row).sampledAt
-            return (attempt, asOf ?? timestamp)
+            let now = try await target.sampleTime(store)
+            return (attempt, now)
         }
         guard let current else { return }
         switch current.row.state {
@@ -106,18 +103,33 @@ struct CheckoutCoordinator: Sendable {
     }
 
     private func reconcileRefund(_ attempt: CheckoutAttempt, target: Target, now: Date) async throws {
-        guard let paymentID = attempt.row.paymentID, let started = attempt.row.refundStartedAt else {
+        guard let sessionID = attempt.row.sessionID, CheckoutAttempt.validID(sessionID, prefix: "cs_test_"),
+              let paymentID = attempt.row.paymentID, CheckoutAttempt.validID(paymentID, prefix: "pi_"),
+              let started = attempt.row.refundStartedAt else {
             throw InventoryError.unavailable
         }
         let result: CheckoutRefund
         if let refundID = attempt.row.refundID {
+            guard CheckoutAttempt.validID(refundID, prefix: "re_") else { throw InventoryError.unavailable }
             result = try await gateway.retrieveRefund(refundID: refundID)
         } else if let found = try await gateway.findRefund(key: attempt.row.refundKey) {
             result = found
         } else {
             // Stripe v1 can prune idempotency keys after 24 hours. Beyond
             // the retry window only look up the original result.
-            guard now >= started, now.timeIntervalSince(started) < 23 * 3600 else { return }
+            let window = started ..< started.addingTimeInterval(23 * 3600)
+            guard window.contains(now) else { return }
+            // Another worker may have recorded a result while the search
+            // was in flight. Sample the clock again after taking the locks.
+            let canSend = try await target.transaction { store in
+                guard let latest = try await store.current(),
+                      latest.row.state == "refunding", latest.row.refundID == nil else { return false }
+                try latest.verifyRefundTarget(attempt)
+                let checkedAt = try await target.sampleTime(store)
+                return window.contains(checkedAt)
+            }
+            guard canSend else { return }
+            try Task.checkCancellation()
             result = try await gateway.refund(paymentID: paymentID, currency: attempt.order.currency,
                 amountMinor: attempt.order.totalMinor, key: attempt.row.refundKey)
         }
@@ -135,9 +147,8 @@ struct CheckoutCoordinator: Sendable {
         try await target.transaction { store in
             guard let latest = try await store.current(),
                   latest.row.state == "refunding" || latest.row.state == "refund_pending" else { return }
-            guard latest.order == attempt.order, latest.row.paymentID == paymentID,
-                  latest.row.refundKey == attempt.row.refundKey,
-                  latest.row.refundID == nil || latest.row.refundID == result.refundID else {
+            try latest.verifyRefundTarget(attempt)
+            guard latest.row.refundID == nil || latest.row.refundID == result.refundID else {
                 throw InventoryError.unavailable
             }
             let state = switch result.state {
@@ -156,6 +167,15 @@ struct CheckoutCoordinator: Sendable {
         let client: PostgresClient
         let facilityID: UUID
         let reservationID: UUID
+        let clock: (@Sendable () -> Date)?
+
+        func sampleTime(_ store: CheckoutTransaction) async throws -> Date {
+            guard let row = try await store.query(CatalogQueries.cartClock()).first else {
+                throw InventoryError.unavailable
+            }
+            let timestamp = try CatalogQueries.CartClockRow(row: row).sampledAt
+            return clock?() ?? timestamp
+        }
 
         func transaction<T: Sendable>(
             _ operation: @escaping @concurrent @Sendable (CheckoutTransaction) async throws -> T
@@ -169,5 +189,14 @@ struct CheckoutCoordinator: Sendable {
                 }
             }
         }
+    }
+}
+
+private extension CheckoutAttempt {
+    func verifyRefundTarget(_ other: CheckoutAttempt) throws {
+        guard order == other.order, userID == other.userID, holdID == other.holdID,
+              row.sessionID == other.row.sessionID, row.paymentID == other.row.paymentID,
+              row.paidAt == other.row.paidAt, row.refundKey == other.row.refundKey,
+              row.refundStartedAt == other.row.refundStartedAt else { throw InventoryError.unavailable }
     }
 }

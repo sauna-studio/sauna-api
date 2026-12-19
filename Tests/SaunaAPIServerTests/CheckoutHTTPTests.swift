@@ -5,6 +5,7 @@ import NIOCore
 import PostgresNIO
 @testable import SaunaAPIDatabase
 import SaunaAPIIdentity
+import Synchronization
 import Testing
 
 private actor CheckoutStub: CheckoutGateway {
@@ -35,6 +36,8 @@ private actor CheckoutStub: CheckoutGateway {
     private var canRecover = false
     private var onCreate: (@Sendable () async throws -> Void)?
     private var onRetrieve: (@Sendable () async throws -> Void)?
+    private var onSearchMiss: (@Sendable () async throws -> Void)?
+    private var onRefund: (@Sendable () async throws -> Void)?
     private var onRefundLookup: (@Sendable () async throws -> Void)?
 
     init(_ fault: Fault? = nil, currency: String = "JPY") {
@@ -44,6 +47,8 @@ private actor CheckoutStub: CheckoutGateway {
 
     func whenCreating(_ action: @escaping @Sendable () async throws -> Void) { onCreate = action }
     func whenRetrieving(_ action: @escaping @Sendable () async throws -> Void) { onRetrieve = action }
+    func whenRefundNotFound(_ action: @escaping @Sendable () async throws -> Void) { onSearchMiss = action }
+    func whenRefunding(_ action: @escaping @Sendable () async throws -> Void) { onRefund = action }
     func whenLookingUpRefund(_ action: @escaping @Sendable () async throws -> Void) { onRefundLookup = action }
     func allowRecovery() { canRecover = true }
     func setSession(_ value: CheckoutSnapshot.State) { state = value }
@@ -110,13 +115,22 @@ private actor CheckoutStub: CheckoutGateway {
               amountMinor == 3200 else { throw Failure.unexpectedRequest }
         refundKeys.append(key)
         if refundFault == .lostResponse { throw Failure.lostResponse }
-        return refundResult
+        let response = refundResult
+        if let action = onRefund {
+            onRefund = nil
+            try await action()
+        }
+        return response
     }
 
     func findRefund(key: UUID) async throws -> CheckoutRefund? {
         refundSearchKeys.append(key)
-        guard canRecover, refundKeys.contains(key) else { return nil }
-        return refundResult
+        if canRecover, refundKeys.contains(key) { return refundResult }
+        if let action = onSearchMiss {
+            onSearchMiss = nil
+            try await action()
+        }
+        return nil
     }
 
     func retrieveRefund(refundID: String) async throws -> CheckoutRefund {
@@ -330,7 +344,8 @@ struct CheckoutHTTPTests {
             checkFailure(try await f.checkout(client, booking), .unauthorized)
             try await f.checkCheckout(booking, state: "open")
             let worker = CheckoutCoordinator(client: f.base.pool, gateway: gateway)
-            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, asOf: booking.deadline)
+            let deadline = try booking.deadline
+            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, clock: { deadline })
             #expect(await gateway.recoveries == 0)
             #expect(await gateway.expirations == 1)
             try await f.checkCheckout(booking, state: "expired", released: true)
@@ -361,10 +376,10 @@ struct CheckoutHTTPTests {
             try await f.checkKeys(booking, gateway: gateway)
             let worker = CheckoutCoordinator(client: f.base.pool, gateway: gateway)
             let deadline = try booking.deadline
-            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, asOf: deadline)
+            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, clock: { deadline })
             try await f.checkCheckout(booking, state: "creating")
             await gateway.allowRecovery()
-            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, asOf: deadline)
+            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, clock: { deadline })
             try await f.checkCheckout(booking, state: "expired", released: true)
             #expect(await gateway.createCount == 1)
         }
@@ -382,7 +397,7 @@ struct CheckoutHTTPTests {
             try await checkLink(f.checkout(client, booking), booking, gateway)
             let worker = CheckoutCoordinator(client: f.base.pool, gateway: gateway)
             try await test(f, booking, gateway, booking.deadline) { date in
-                try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, asOf: date)
+                try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, clock: { date })
             }
             try await f.checkKeys(booking, gateway: gateway)
         }
@@ -711,6 +726,23 @@ struct CheckoutHTTPTests {
         }
     }
 
+    @Test func overlappingDispatchesUseTheSameKeyAndReleaseOnce() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            await gateway.whenRefunding {
+                try await f.checkCheckout(booking, state: "refunding")
+                try await reconcile(deadline.addingTimeInterval(1))
+                try await f.checkCheckout(booking, state: "refunded", released: true)
+            }
+            try await reconcile(deadline)
+            let keys = await gateway.refundKeys
+            #expect(keys.count == 2)
+            let sameKey = Set(keys).count == 1
+            #expect(sameKey)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
     @Test func pendingRefundIsPolledWithoutCreatingAnotherRefund() async throws {
         try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
             let paidAt = deadline.addingTimeInterval(1)
@@ -723,6 +755,150 @@ struct CheckoutHTTPTests {
             #expect(await gateway.refundCount == 1)
             #expect(await gateway.refundLookups == 1)
             try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func refundSearchMustStartAndFinishInsideTheRetryWindowToAllowDispatch() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            await gateway.setRefund(.succeeded, fault: .lostResponse)
+            await #expect(throws: CheckoutStub.Failure.lostResponse) { try await reconcile(deadline) }
+            let worker = CheckoutCoordinator(client: f.base.pool, gateway: gateway)
+            let cutoff = deadline.addingTimeInterval(23 * 3600)
+            let before = cutoff.addingTimeInterval(-1)
+            let earlier = deadline.addingTimeInterval(-1)
+            await gateway.setRefund(.succeeded)
+            for (start, end) in [(before, cutoff), (before, cutoff.addingTimeInterval(1)),
+                                 (before, earlier), (cutoff, before), (earlier, before)] {
+                let now = Mutex(start)
+                await gateway.whenRefundNotFound { now.withLock { $0 = end } }
+                try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID,
+                                           clock: { now.withLock { $0 } })
+                let requests = await gateway.refundCount
+                #expect(requests == 1)
+                try await f.checkCheckout(booking, state: "refunding")
+            }
+            #expect(await gateway.refundSearchKeys.count == 6)
+            await gateway.allowRecovery()
+            try await reconcile(cutoff.addingTimeInterval(3600))
+            #expect(await gateway.refundCount == 1)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func changedRefundTargetInvalidatesTheSearchAndTheDispatchResponse() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            await gateway.setRefund(.succeeded, fault: .lostResponse)
+            await #expect(throws: CheckoutStub.Failure.lostResponse) { try await reconcile(deadline) }
+            await gateway.setRefund(.succeeded)
+            let retryAt = deadline.addingTimeInterval(60)
+            await gateway.whenRefundNotFound {
+                try await f.execute("""
+                    UPDATE public.checkout_attempts SET refund_started_at=refund_started_at + interval '1 second'
+                    WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)
+                    """)
+            }
+            await #expect(throws: InventoryError.unavailable) { try await reconcile(retryAt) }
+            #expect(await gateway.refundCount == 1)
+            try await f.checkCheckout(booking, state: "refunding")
+            await gateway.whenRefunding {
+                try await f.execute("""
+                    UPDATE public.checkout_attempts SET session_id=\("cs_test_" + UUID().uuidString)
+                    WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)
+                    """)
+            }
+            await #expect(throws: InventoryError.unavailable) { try await reconcile(retryAt) }
+            #expect(await gateway.refundCount == 2)
+            try await f.checkCheckout(booking, state: "refunding")
+        }
+    }
+
+    @Test func invalidStoredIdentifiersStopRefundsBeforeGatewayAccess() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            await gateway.setRefund(.succeeded, fault: .lostResponse)
+            await #expect(throws: CheckoutStub.Failure.lostResponse) { try await reconcile(deadline) }
+            await gateway.setRefund(.succeeded)
+            for (session, payment) in [("cs_live_example", gateway.paymentID), (gateway.sessionID, "invalid")] {
+                try await f.execute("""
+                    UPDATE public.checkout_attempts SET session_id=\(session), payment_id=\(payment)
+                    WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)
+                    """)
+                await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
+                try await f.checkCheckout(booking, state: "refunding")
+            }
+            try await f.execute("""
+                UPDATE public.checkout_attempts SET payment_id=\(gateway.paymentID),
+                    state='refund_pending', refund_id='invalid'
+                WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)
+                """)
+            await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
+            #expect(await gateway.refundLookups == 0)
+            #expect(await gateway.refundSearchKeys.count == 1)
+            #expect(await gateway.refundCount == 1)
+            try await f.checkCheckout(booking, state: "refund_pending")
+        }
+    }
+
+    @Test func failedOrCancelledRefundSearchNeverAuthorizesDispatch() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            await gateway.whenRefundNotFound { throw CheckoutStub.Failure.lostResponse }
+            await #expect(throws: CheckoutStub.Failure.lostResponse) { try await reconcile(deadline) }
+            let (search, reached) = AsyncStream<Void>.makeStream()
+            let (response, resume) = AsyncStream<Void>.makeStream()
+            await gateway.whenRefundNotFound {
+                reached.yield(())
+                for await _ in response { break }
+            }
+            let cancelled = Task {
+                defer { reached.finish() }
+                try await reconcile(deadline)
+            }
+            for await _ in search { break }
+            cancelled.cancel()
+            resume.finish()
+            await #expect(throws: CancellationError.self) { try await cancelled.value }
+            #expect(await gateway.refundSearchKeys.count == 2)
+            #expect(await gateway.refundCount == 0)
+            try await f.checkCheckout(booking, state: "refunding")
+            try await reconcile(deadline)
+            #expect(await gateway.refundCount == 1)
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+        }
+    }
+
+    @Test func staleMissingRefundCannotSendAgainAfterAnotherWorkerRecordedTheResult() async throws {
+        let cases: [(CheckoutRefund.State, CheckoutStub.RefundFault?)] = [
+            (.pending, nil), (.failed, nil), (.failed, .noIdentifier), (.succeeded, nil),
+        ]
+        for (result, fault) in cases {
+            try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+                await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+                await gateway.setRefund(result, fault: fault)
+                let state = switch result {
+                case .pending: "refund_pending"
+                case .failed: "refund_failed"
+                case .succeeded: "refunded"
+                }
+                await gateway.whenRefundNotFound {
+                    try await reconcile(deadline.addingTimeInterval(1))
+                    #expect(await gateway.refundCount == 1)
+                    try await f.checkCheckout(booking, state: state, released: result == .succeeded)
+                }
+                try await reconcile(deadline)
+                #expect(await gateway.refundSearchKeys.count == 2)
+                let requests = await gateway.refundCount
+                #expect(requests == 1)
+                try await f.checkCheckout(booking, state: state, released: result == .succeeded)
+                if result == .pending {
+                    await gateway.setRefund(.succeeded)
+                    try await reconcile(deadline.addingTimeInterval(2))
+                    #expect(await gateway.refundLookups == 1)
+                    try await f.checkCheckout(booking, state: "refunded", released: true)
+                }
+            }
         }
     }
 
