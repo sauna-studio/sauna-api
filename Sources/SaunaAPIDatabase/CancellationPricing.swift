@@ -19,8 +19,8 @@ struct CancellationSnapshot: Sendable {
         let unitPriceMinor: Int64
     }
 
-    // For synthetic evaluations only. A checkout event alone is not proof of a
-    // confirmed reservation or of the absence of previous refunds (#26, #27).
+    // A checkout event alone cannot establish a confirmed booking or rule
+    // out previous refunds. The caller must verify both before quoting.
     struct ConfirmedPayment: Sendable {
         let facilityID: UUID
         let reservationID: UUID

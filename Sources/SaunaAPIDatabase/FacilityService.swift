@@ -145,6 +145,24 @@ extension FacilityService {
         }
     }
 
+    func customerCancellationEstimate(facilityID: UUID, reservationID: UUID, csrfToken: String,
+        confirmation: any CheckoutConfirmationReading) async throws -> CancellationSnapshot.Estimate {
+        let initial = try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
+            try await ReservationReader(cart: cart).cancellationBasis(id: reservationID).basis
+        }
+        // Never hold a customer lease or session lock while querying the
+        // separately authorized confirmation history. This result is advisory.
+        try Task.checkCancellation()
+        let outcome = try await confirmation.outcome(for: initial.candidate)
+        try Task.checkCancellation()
+        return try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
+            let current = try await ReservationReader(cart: cart).cancellationBasis(id: reservationID)
+            guard outcome.status == .confirmed, !outcome.needsReview,
+                  current.basis.matches(initial) else { return .needsReview }
+            return try current.basis.estimate(at: current.now)
+        }
+    }
+
     private func withCustomerInventory<Value: Sendable>(
         facilityID: UUID, csrfToken: String,
         operation: @escaping @concurrent @Sendable (CartQuoteStore) async throws -> Value

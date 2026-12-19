@@ -8,6 +8,15 @@ struct CheckoutConfirmationCandidate: Sendable, CustomStringConvertible, CustomD
     var description: String { "CheckoutConfirmationCandidate(<redacted>)" }
     var debugDescription: String { description }
 
+    func matches(_ other: Self) -> Bool {
+        facilityID == other.facilityID && reservationID == other.reservationID && holdID == other.holdID &&
+            quoteID == other.quoteID && createKey == other.createKey && totalMinor == other.totalMinor &&
+            createdMicroseconds == other.createdMicroseconds && expiresMicroseconds == other.expiresMicroseconds &&
+            paidMicroseconds == other.paidMicroseconds && eventID.utf8.elementsEqual(other.eventID.utf8) &&
+            eventType.utf8.elementsEqual(other.eventType.utf8) && sessionID.utf8.elementsEqual(other.sessionID.utf8) &&
+            paymentID.utf8.elementsEqual(other.paymentID.utf8) && currency.utf8.elementsEqual(other.currency.utf8)
+    }
+
     fileprivate func order(at now: Int64) throws -> CheckoutOrder {
         guard CheckoutAttempt.validID(eventID, prefix: "evt_"),
               eventType == "checkout.session.completed" || eventType == "checkout.session.async_payment_succeeded",
