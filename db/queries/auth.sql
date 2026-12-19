@@ -252,3 +252,100 @@ SELECT 1::integer AS allowed
 WHERE current_setting('sauna.disposable_integration', true) = 'on'
   AND current_database() = 'sauna_atlas_replay'
   AND current_user = 'sauna_app';
+
+-- name: LockWorkspaceLinkCredentials :many
+SELECT c.id FROM public.passkey_credentials AS c
+WHERE c.user_id=sqlc.arg(user_id)::uuid AND c.revoked_at IS NULL
+  AND c.id IN (sqlc.arg(session_key)::bytea, sqlc.arg(signing_key)::bytea)
+ORDER BY c.id FOR UPDATE;
+
+-- name: CreateWorkspaceLink :many
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+INSERT INTO public.workspace_link_intents
+    (intent_id, user_id, session_hash, rp_id, origin, challenge, created_at, expires_at)
+SELECT sqlc.arg(intent_id)::uuid, s.user_id, s.token_hash, sqlc.arg(rp_id)::text, s.origin,
+       sqlc.arg(nonce)::bytea, t.now, t.now + interval '5 minutes'
+FROM public.auth_sessions AS s CROSS JOIN instant AS t
+WHERE s.user_id=sqlc.arg(user_id)::uuid AND s.token_hash=sqlc.arg(token_hash)::bytea
+  AND s.origin=sqlc.arg(origin)::text AND s.revoked_at IS NULL
+  AND s.created_at<=t.now AND t.now<s.expires_at
+RETURNING (SELECT (EXTRACT(EPOCH FROM stamp.now)*1000000)::bigint FROM instant AS stamp)::bigint AS written_us;
+
+-- name: SpendWorkspaceLink :many
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+INSERT INTO public.workspace_link_consumptions
+    (intent_id, user_id, created_at, expires_at, consumed_at)
+SELECT i.intent_id, i.user_id, i.created_at, i.expires_at, t.now
+FROM public.workspace_link_intents AS i CROSS JOIN instant AS t
+WHERE i.intent_id=sqlc.arg(intent_id)::uuid AND i.user_id=sqlc.arg(user_id)::uuid
+  AND i.session_hash=sqlc.arg(token_hash)::bytea AND i.origin=sqlc.arg(origin)::text
+  AND i.rp_id=sqlc.arg(rp_id)::text AND i.created_at<=t.now AND t.now<i.expires_at
+ON CONFLICT (intent_id) DO NOTHING
+RETURNING (SELECT (EXTRACT(EPOCH FROM stamp.now)*1000000)::bigint FROM instant AS stamp)::bigint AS written_us;
+
+-- name: SpentWorkspaceChallenge :many
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+SELECT i.challenge
+FROM public.workspace_link_intents AS i
+JOIN public.workspace_link_consumptions AS c ON c.intent_id=i.intent_id
+JOIN public.auth_sessions AS s
+  ON s.user_id=i.user_id AND s.token_hash=i.session_hash AND s.origin=i.origin
+CROSS JOIN instant AS t
+WHERE i.intent_id=sqlc.arg(intent_id)::uuid AND i.user_id=sqlc.arg(user_id)::uuid
+  AND i.session_hash=sqlc.arg(token_hash)::bytea AND i.origin=sqlc.arg(origin)::text
+  AND i.rp_id=sqlc.arg(rp_id)::text AND c.consumed_at<=t.now AND t.now<i.expires_at
+  AND s.revoked_at IS NULL AND s.created_at<=t.now AND t.now<s.expires_at;
+
+-- name: AuthorizeWorkspaceLink :many
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+INSERT INTO public.workspace_link_authorizations
+    (intent_id, user_id, consumed_at, expires_at, credential_id, authorized_at)
+SELECT c.intent_id, c.user_id, c.consumed_at, c.expires_at, sqlc.arg(signing_key)::bytea, t.now
+FROM public.workspace_link_intents AS i
+JOIN public.workspace_link_consumptions AS c ON c.intent_id=i.intent_id
+CROSS JOIN instant AS t
+WHERE i.intent_id=sqlc.arg(intent_id)::uuid AND i.user_id=sqlc.arg(user_id)::uuid
+  AND i.session_hash=sqlc.arg(token_hash)::bytea AND i.origin=sqlc.arg(origin)::text
+  AND i.rp_id=sqlc.arg(rp_id)::text AND c.consumed_at<=t.now AND t.now<i.expires_at
+ON CONFLICT (intent_id) DO NOTHING
+RETURNING (SELECT (EXTRACT(EPOCH FROM stamp.now)*1000000)::bigint FROM instant AS stamp)::bigint AS written_us;
+
+-- name: WorkspaceLinkSigner :many
+SELECT a.credential_id
+FROM public.workspace_link_intents AS i
+JOIN public.workspace_link_authorizations AS a ON a.intent_id=i.intent_id
+WHERE i.intent_id=sqlc.arg(intent_id)::uuid AND i.user_id=sqlc.arg(user_id)::uuid
+  AND i.session_hash=sqlc.arg(token_hash)::bytea AND i.origin=sqlc.arg(origin)::text
+  AND i.rp_id=sqlc.arg(rp_id)::text;
+
+-- name: HandOffWorkspaceLink :many
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+INSERT INTO public.workspace_link_handoffs
+    (intent_id, user_id, authorized_at, expires_at, handed_off_at)
+SELECT a.intent_id, a.user_id, a.authorized_at, a.expires_at, t.now
+FROM public.workspace_link_intents AS i
+JOIN public.workspace_link_authorizations AS a ON a.intent_id=i.intent_id
+CROSS JOIN instant AS t
+WHERE i.intent_id=sqlc.arg(intent_id)::uuid AND i.user_id=sqlc.arg(user_id)::uuid
+  AND i.session_hash=sqlc.arg(token_hash)::bytea AND i.origin=sqlc.arg(origin)::text
+  AND i.rp_id=sqlc.arg(rp_id)::text AND a.credential_id=sqlc.arg(signing_key)::bytea
+  AND a.authorized_at<=t.now AND t.now<i.expires_at
+ON CONFLICT (intent_id) DO NOTHING
+RETURNING (SELECT (EXTRACT(EPOCH FROM stamp.now)*1000000)::bigint FROM instant AS stamp)::bigint AS written_us;
+
+-- name: ValidateWorkspaceLink :many
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+SELECT i.intent_id
+FROM public.workspace_link_intents AS i
+JOIN public.auth_sessions AS s
+  ON s.user_id=i.user_id AND s.token_hash=i.session_hash AND s.origin=i.origin
+JOIN public.passkey_credentials AS login_key ON login_key.user_id=s.user_id AND login_key.id=s.credential_id
+JOIN public.passkey_credentials AS signer ON signer.user_id=s.user_id AND signer.id=sqlc.arg(signing_key)::bytea
+CROSS JOIN instant AS t
+WHERE i.intent_id=sqlc.arg(intent_id)::uuid AND i.user_id=sqlc.arg(user_id)::uuid
+  AND i.session_hash=sqlc.arg(token_hash)::bytea AND i.origin=sqlc.arg(origin)::text
+  AND i.rp_id=sqlc.arg(rp_id)::text AND s.credential_id=sqlc.arg(session_key)::bytea
+  AND s.revoked_at IS NULL AND login_key.revoked_at IS NULL AND signer.revoked_at IS NULL
+  AND s.created_at<=t.now AND t.now<s.expires_at
+  AND i.created_at<=t.now AND t.now<i.expires_at
+  AND EXTRACT(EPOCH FROM t.now)*1000000>=sqlc.arg(written_us)::bigint;

@@ -130,7 +130,7 @@ public struct LivePasskeyVerifier: PasskeyVerifying {
         try verifyAssertion(credentialJSON: credentialJSON, challenge: challenge, storedCredential: storedCredential, requiresUserHandle: true)
     }
 
-    // The management service has already bound this credential to the signed-in
+    // The caller has already bound this credential to the signed-in
     // account. WebAuthn 7.2 permits absent handles only in that identified case.
     func verifyAccountBoundAssertion(credentialJSON: Data, challenge: Data, storedCredential: StoredPasskeyCredential) throws -> VerifiedPasskeyAssertion {
         try verifyAssertion(credentialJSON: credentialJSON, challenge: challenge, storedCredential: storedCredential, requiresUserHandle: false)

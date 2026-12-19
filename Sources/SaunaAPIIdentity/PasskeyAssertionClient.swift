@@ -1,6 +1,6 @@
 package import PostgresNIO
 
-/// Only the database configuration can supply the pair used by a login or a management assertion.
+/// Only the database configuration can supply the pair used for login or account reauthentication.
 public struct PasskeyAssertionClient: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
   private let application: PostgresClient
   package let pool: PostgresClient

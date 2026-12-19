@@ -2,11 +2,11 @@
 
 ## Coverage
 
-Production SQL is inventoried in Sources. There are 138 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
+Production SQL is inventoried in Sources. There are 146 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
 
 | Namespace | Target | Statements | Source |
 | --- | --- | ---: | --- |
-| AuthQueries | SaunaAPIIdentity | 47 | db/queries/auth.sql |
+| AuthQueries | SaunaAPIIdentity | 55 | db/queries/auth.sql |
 | FacilityQueries | SaunaAPIDatabase | 3 | db/queries/facility.sql |
 | CatalogQueries | SaunaAPIDatabase | 12 | db/queries/catalog.sql |
 | InventoryQueries | SaunaAPIDatabase | 76 | db/queries/inventory.sql |

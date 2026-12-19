@@ -99,6 +99,21 @@ allowCredentials/excludeCredentialsはbrowser hintでありserver認可の代替
 
 全credentialを失った本人の回復、Google/メールによる代替login、スタッフの権限だけでのkey追加は実装しない。同期Passkeyと別credentialの事前登録による備えを区別し、本人回復を含むIssue13全体は未完了として残す。Apple保存契約とlocal session client基盤はsauna-docs ADR0015/0017とsauna-appで実装済みであり、所有RP/Apple設定を伴う実ネイティブPasskey検証とは区別する。
 
+## Workspace 紐付け開始前の再認証
+
+[ADR-0053](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0053-workspace-link-authorization.md) に沿って、[WorkspaceLinkService](../Sources/SaunaAPIIdentity/WorkspaceLinkService.swift) がパッケージ内で紐付け開始前の本人確認を行う。[履歴と権限](LOCAL_MIGRATIONS.md#workspace-紐付け開始前の再認証)の4段階は、すべて同じスタッフ用セッションと CSRF を必要とする。ローカルの RP ID は `localhost`、利用元は `http://localhost:5174` のみとする。
+
+1. 通常接続でセッションと有効な鍵を照合し、本人の鍵だけを選べる署名要求を返す。ログインや鍵管理の要求とは別の申請 ID とチャレンジを使う。期限は発行から5分で延長しない。
+2. 通常接続で申請を一度だけ消費してコミットする。署名用接続の未指定・ペアの不一致はサービスの初期化時に拒否する。消費後に入力が壊れていた場合や署名用接続のロールが違う場合も消費を戻さない。
+3. 署名検証用の接続で本人と鍵を再照合し、管理操作と共通の署名・UV 検証を行う。認可には本人の有効な鍵を使う。ログイン鍵と異なってもよい。署名鍵のカウンターと最終利用時刻、認可の記録を一つの取引で保存する。
+4. 通常接続で、元の申請に対応する認可を一度だけ後続処理に引き渡す。取引を確定できた場合だけ本人と申請の ID を返す。確定の応答を失った場合に自動再送しない。
+
+各取引でアカウント、セッション、鍵の順にロックする。鍵が2本なら ID 順とし、どちらかが失効していれば拒否する。同じ主キーの書き込み待ちもあるため、各挿入後に新しい SQL 文で申請とセッションの期限、セッションと両方の鍵の失効状態を再確認する。DB で採った書き込み時刻を整数のマイクロ秒で比較し、時計の逆転や期限と同時刻の処理も拒否する。
+
+[試験](../Tests/SaunaAPIIdentityTests/WorkspaceLinkTests.swift) は `python3 scripts/local_integration_db.py --filter WorkspaceLinkTests` で使い捨て PostgreSQL 18 に対して行う。物理削除できない申請履歴を含む試験データは VM と一緒に破棄する。署名鍵と主キーの待機は PostgreSQL のブロック関係で確認する。時計後退の負例は将来の書き込み時刻を検査 SQL に渡して再現し、ホストや VM の時計を変更しない。
+
+公開 HTTP や Google の手続きは開始しない。引き渡し結果はログイン、所属や施設権限の証明には使えない。Google 側の本人照合、社員の一意な紐付け、解除と失効の監査は [#4](https://github.com/sauna-studio/sauna-api/issues/4) に残る。
+
 ## ローカル起動と検証
 
 DBはApple containerを使う。既存の承認済みprivate credentialを表示・上書きせず再利用する。別のAPI keyや本番鍵が必要になればユーザー確認まで依存作業を止める。
