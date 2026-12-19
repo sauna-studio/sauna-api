@@ -474,6 +474,48 @@ CREATE TABLE public.checkout_event_receipts (
 );
 CREATE INDEX checkout_receipt_target_idx ON public.checkout_event_receipts (facility_id, reservation_id);
 
+-- The normal app can write both a receipt and an attempt. The independent
+-- confirmer must bind its own verification to their exact payment facts.
+CREATE UNIQUE INDEX checkout_paid_receipt_idx ON public.checkout_event_receipts
+    (facility_id, reservation_id, event_id, session_id, payment_id, paid);
+CREATE UNIQUE INDEX checkout_paid_attempt_idx ON public.checkout_attempts
+    (facility_id, reservation_id, session_id, payment_id, currency, total_minor, created_at, expires_at, paid_at);
+CREATE UNIQUE INDEX reservation_confirmed_amount_idx ON public.reservations
+    (facility_id, id, status, currency, total_minor);
+CREATE TABLE public.checkout_confirmation_history (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    kind text NOT NULL,
+    event_id text NOT NULL,
+    session_id text NOT NULL,
+    payment_id text NOT NULL,
+    paid boolean NOT NULL DEFAULT true,
+    currency text NOT NULL,
+    total_minor bigint NOT NULL,
+    created_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    paid_at timestamptz NOT NULL,
+    reservation_status text,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, reservation_id, kind),
+    CONSTRAINT confirmation_receipt_fk FOREIGN KEY (facility_id, reservation_id, event_id, session_id, payment_id, paid)
+        REFERENCES public.checkout_event_receipts (facility_id, reservation_id, event_id, session_id, payment_id, paid),
+    CONSTRAINT confirmation_attempt_fk FOREIGN KEY (facility_id, reservation_id, session_id, payment_id, currency, total_minor, created_at, expires_at, paid_at)
+        REFERENCES public.checkout_attempts (facility_id, reservation_id, session_id, payment_id, currency, total_minor, created_at, expires_at, paid_at),
+    CONSTRAINT confirmation_status_fk FOREIGN KEY (facility_id, reservation_id, reservation_status, currency, total_minor)
+        REFERENCES public.reservations (facility_id, id, status, currency, total_minor),
+    -- A refund or dispute can surface on either side of a concurrent commit.
+    -- Only a confirmation must pin the final, paid reservation status.
+    CONSTRAINT confirmation_kind_valid CHECK (
+        (kind = 'confirmed' AND reservation_status IS NOT DISTINCT FROM 'confirmed')
+        OR (kind IN ('refund_observed','dispute_observed') AND reservation_status IS NULL)
+    ),
+    CONSTRAINT confirmation_payment_valid CHECK (
+        paid AND paid_at >= date_trunc('second', created_at) AND paid_at < expires_at
+        AND isfinite(recorded_at) AND paid_at <= recorded_at
+    )
+);
+
 -- A charge must remain the same across retries. Seeing an existing refund
 -- independently blocks new submissions, even if a later list is stale.
 CREATE TABLE public.checkout_refund_evidence (

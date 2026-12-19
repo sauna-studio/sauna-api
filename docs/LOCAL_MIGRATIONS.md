@@ -57,7 +57,9 @@ trusted base の guard を Git から取り出し、既存 migration SQL のバ�
 
 ローカルはnetwork none、host portなし、read-only rootfs、一時tmpfs、public inputのread-only mountだけを使う。UUID名/所有labelを確認して自分のcontainerだけをcleanupする。GitHub Actionsは標準のjob containerを使い、job network自体をnoneにしているとは主張しない。DBは同じsocket-only制限を使い、postgres実行環境からGitHub/PG/Atlasの継承環境を除外する。公式Atlas Community1.3.0はOS/arch別の固定SHA256を照合してから実行する。
 
-検証内容は空DBへのapply、二度目のrevision journal byte同一、schema.sqlとの差分なし、実driftの検出とcolumn保持、明示したcanary除去後の差分なし、制限された実app接続による [db/tests](../db/tests) の全SQL試験。fixtureはROLLBACKされる。正本・既存migrationは変更しない。ローカルでCIのLinux amd64 job全体を実行したとは扱わず、その結果はPRの実CIで確認する。
+検証内容は空DBへのapply、二度目のrevision journal byte同一、schema.sqlとの差分なし、実driftの検出とcolumn保持、明示したcanary除去後の差分なし、制限された接続による [db/tests](../db/tests) の全SQL試験。fixtureはROLLBACKされる。正本・既存migrationは変更しない。ローカルでCIのLinux amd64 job全体を実行したとは扱わず、その結果はPRの実CIで確認する。
+
+[確定履歴の権限試験](../db/tests/016_confirmation_permissions.sql) は通常の `sauna_app` で閲覧・書込み・権限切替の拒否を確認する。[履歴と決済の対応を検査する SQL](../db/tests/017_confirmation_history.sql) だけを、使い捨ての `sauna_atlas_replay` に限って peer 接続する `sauna_confirmation_test` で実行する。このロールは非所有者で、履歴には入力列の追加だけを許可する。合成した親行の準備と事後の変更拒否を試すための権限を含む。実際の確定処理には別の権限設計が必要になる。
 
 [返金履歴の試験](../db/tests/014_checkout_refund_history.sql) では施設と予約の組み合わせ、遷移、重複、成功と失敗の競合を検査する。アプリには施設、予約、変更前後の状態の4列への追加だけを許可し、時刻の指定、閲覧、更新、削除を拒否する。権限の設定は一つの取引で完了させる。Swift 統合試験の使い捨て DB では、結果の確認と片付けのために閲覧と削除も許可する。
 

@@ -207,6 +207,7 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertNotIn('public.checkout_completion_observations', crud_grant)
         self.assertNotIn('public.checkout_refund_evidence', crud_grant)
         self.assertNotIn('public.checkout_refund_history', crud_grant)
+        self.assertNotIn('public.checkout_confirmation_history', crud_grant)
         self.assertNotIn('public.webauthn_challenges', crud_grant)
         self.assertNotIn('public.passkey_credentials', crud_grant)
         self.assertNotIn('public.passkey_request_windows', crud_grant)
@@ -282,8 +283,10 @@ class MigrationPolicyTests(unittest.TestCase):
         replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
         for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
             with self.subTest(name=name):
-                self.assertEqual([line.strip() for line in script.splitlines() if 'checkout_event_receipts' in line],
-                                 expected)
+                receipt_acl = [line.strip() for line in script.splitlines() if 'checkout_event_receipts' in line]
+                writer = ['GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id) '
+                          'ON public.checkout_event_receipts TO sauna_confirmation_test;']
+                self.assertEqual(receipt_acl, expected + (writer if name == 'replay' else []))
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_event_receipts' in line],
                          ['GRANT DELETE ON public.checkout_event_receipts TO sauna_app;'])
 
@@ -323,6 +326,22 @@ class MigrationPolicyTests(unittest.TestCase):
                                  expected)
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_refund_history' in line],
                          ['GRANT SELECT, DELETE ON public.checkout_refund_history TO sauna_app;'])
+
+    def test_confirmation_history_is_never_granted_to_the_web_app(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        table = 'public.checkout_confirmation_history'
+        self.assertIn('checkout_confirmation_history', migrations.CHECKOUT_TABLES)
+        expected = [
+            f'REVOKE ALL ON {table} FROM PUBLIC, sauna_app;',
+            'REVOKE ALL (facility_id, reservation_id, kind, event_id, session_id, payment_id, paid, currency, '
+            f'total_minor, created_at, expires_at, paid_at, reservation_status, recorded_at) ON {table} FROM PUBLIC, sauna_app;',
+        ]
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', integration.START)]:
+            with self.subTest(name=name):
+                lines = [line.strip() for line in script.splitlines() if table in line and 'sauna_app' in line]
+                self.assertEqual(lines, expected)
 
     def test_password_file_shell_keeps_pgpassfile_name(self):
         with patch.object(db, 'owned'), patch.object(db, 'command', return_value='1') as command:
