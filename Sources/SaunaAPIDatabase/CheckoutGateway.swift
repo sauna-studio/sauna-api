@@ -34,15 +34,33 @@ package struct CheckoutSnapshot: Sendable, CustomStringConvertible {
     package var description: String { "CheckoutSnapshot(<redacted>)" }
 }
 
-package struct CheckoutRefund: Sendable {
+package struct CheckoutRefundTarget: Sendable, CustomStringConvertible {
+    package let order: CheckoutOrder
+    package let sessionID: String
+    package let paymentID: String
+    package let key: UUID
+    package var description: String { "CheckoutRefundTarget(<redacted>)" }
+}
+
+package enum CheckoutRefundLookup: Sendable, CustomStringConvertible {
+    case found(CheckoutRefund)
+    // Only a completed lookup can prepare a submission for the verified
+    // charge. The coordinator still has to lock the order again before use.
+    case unrefunded(chargeID: String, submit: @Sendable () async throws -> CheckoutRefund)
+    package var description: String { "CheckoutRefundLookup(<redacted>)" }
+}
+
+package struct CheckoutRefund: Sendable, CustomStringConvertible {
     package enum State: Sendable { case succeeded, pending, failed }
 
     package let refundID: String?
+    package let chargeID: String
     package let paymentID: String
     package let currency: String
     package let amountMinor: Int64
     package let liveMode: Bool
     package let state: State
+    package var description: String { "CheckoutRefund(<redacted>)" }
 }
 
 // Only tests supply a gateway. Checkout URLs may contain secrets and must
@@ -52,10 +70,8 @@ package protocol CheckoutGateway: Sendable {
     func retrieve(sessionID: String, for order: CheckoutOrder) async throws -> CheckoutSnapshot
     func recover(_ order: CheckoutOrder, createdAt: Date,
                  onCompletion: @Sendable () async throws -> Void) async throws -> CheckoutSnapshot?
-    // A nil result can authorize another refund request. An unavailable
-    // or inconclusive search must throw, never default to a missing refund.
-    func findRefund(key: UUID) async throws -> CheckoutRefund?
     func expire(sessionID: String, for order: CheckoutOrder) async throws -> CheckoutSnapshot
-    func refund(paymentID: String, currency: String, amountMinor: Int64, key: UUID) async throws -> CheckoutRefund
-    func retrieveRefund(refundID: String) async throws -> CheckoutRefund
+    func findRefund(for target: CheckoutRefundTarget,
+                    onRefund: @escaping @Sendable () async throws -> Void) async throws -> CheckoutRefundLookup
+    func retrieveRefund(refundID: String, for target: CheckoutRefundTarget) async throws -> CheckoutRefund
 }

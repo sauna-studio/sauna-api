@@ -134,6 +134,7 @@ class MigrationPolicyTests(unittest.TestCase):
             self.assertNotIn('public.' + name, crud_grant)
         self.assertNotIn('public.checkout_attempts', crud_grant)
         self.assertNotIn('public.checkout_completion_observations', crud_grant)
+        self.assertNotIn('public.checkout_refund_evidence', crud_grant)
         self.assertNotIn('public.checkout_refund_history', crud_grant)
         self.assertIn('REVOKE ALL ON public.checkout_attempts FROM PUBLIC, sauna_app;', sql)
         self.assertIn('GRANT SELECT ON public.checkout_attempts TO sauna_app;', sql)
@@ -180,6 +181,25 @@ class MigrationPolicyTests(unittest.TestCase):
                                  expected)
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_event_receipts' in line],
                          ['GRANT DELETE ON public.checkout_event_receipts TO sauna_app;'])
+
+    def test_only_the_fixture_can_delete_refund_evidence_and_the_db_supplies_its_timestamp(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        expected = [
+            'REVOKE ALL ON public.checkout_refund_evidence FROM PUBLIC, sauna_app;',
+            'REVOKE ALL (facility_id, reservation_id, kind, charge_digest, recorded_at) '
+            'ON public.checkout_refund_evidence FROM PUBLIC, sauna_app;',
+            'GRANT SELECT (facility_id, reservation_id, kind, charge_digest), '
+            'INSERT (facility_id, reservation_id, kind, charge_digest) ON public.checkout_refund_evidence TO sauna_app;',
+        ]
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                self.assertEqual([line.strip() for line in script.splitlines() if 'checkout_refund_evidence' in line],
+                                 expected)
+        self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_refund_evidence' in line],
+                         ['GRANT DELETE ON public.checkout_refund_evidence TO sauna_app;'])
 
     def test_refund_history_is_write_only_outside_disposable_fixtures(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:

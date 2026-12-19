@@ -147,13 +147,16 @@ struct StripeCheckoutGateway: CheckoutGateway {
         }
     }
 
-    // No refund transport is configured. In particular, a missing
-    // refund lookup must never be mistaken for permission to issue a refund.
-    func findRefund(key: UUID) async throws -> CheckoutRefund? { throw InventoryError.unavailable }
-    func refund(paymentID: String, currency: String, amountMinor: Int64, key: UUID) async throws -> CheckoutRefund {
-        throw InventoryError.unavailable
+    func findRefund(for target: CheckoutRefundTarget,
+                    onRefund: @escaping @Sendable () async throws -> Void) async throws -> CheckoutRefundLookup {
+        try await StripeRefunds(transport: transport, target: target, orderReference: reference(for: target.order))
+            .find(using: self, onRefund: onRefund)
     }
-    func retrieveRefund(refundID: String) async throws -> CheckoutRefund { throw InventoryError.unavailable }
+
+    func retrieveRefund(refundID: String, for target: CheckoutRefundTarget) async throws -> CheckoutRefund {
+        try await StripeRefunds(transport: transport, target: target, orderReference: reference(for: target.order))
+            .retrieve(id: refundID)
+    }
 }
 
 extension StripeCheckoutGateway {

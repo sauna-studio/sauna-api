@@ -65,6 +65,12 @@ CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだ�
 
 [SQL 試験](../db/tests/012_checkout_attempts.sql) では、通常のアプリが施設 ID と予約 ID だけを追加・参照できること、時刻の指定や読み取り、更新、削除、別施設の試行への参照、重複が拒否されることを検査する。Swift 試験の使い捨て DB では後始末のため削除を許可する。直接 SQL を実行できる主体による誤った保護記録の追加は防げない。保護記録だけで入金・返金を認めない。
 
+## 返金の観測と請求の照合
+
+[#142](https://github.com/sauna-studio/sauna-api/issues/142) の `checkout_refund_evidence` は決済試行の施設と予約を参照し、請求の照合値を持つ `charge` と、照合値を持たない `observed` を各1件に制限する。請求の照合値は32バイトで全施設を通じて一意。どちらの行も送信済み・返金済みを証明しない。既存の返金待ちに照合値を推測して追加しない。
+
+[制限権限の SQL 試験](../db/tests/012_checkout_attempts.sql)で、施設、予約、種別、照合値だけを追加・参照でき、記録時刻の指定と参照、更新、削除が拒否されることを確認する。Swift 統合試験の通常の使い捨て DB だけに後始末用の削除権限を追加する。直接 SQL を実行できる主体による誤った追加は防げない。状態と返金キー、決済 ID、他の処理が保存した結果の確認は[照合処理](CHECKOUT_ATTEMPTS.md)が担う。
+
 ## 初期段階の正本と手順（履歴）
 
 `db/schema.sql`を正本とし、Atlas Communityで`db/migrations`のforward-only SQLと`atlas.sum`を生成する。生成後の過去SQLを編集せず、修正はschema更新と新しいmigrationで行う。既存開発DBやvolumeをresetしない。

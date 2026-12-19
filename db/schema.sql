@@ -473,6 +473,25 @@ CREATE TABLE public.checkout_event_receipts (
 );
 CREATE INDEX checkout_receipt_target_idx ON public.checkout_event_receipts (facility_id, reservation_id);
 
+-- A charge must remain the same across retries. Seeing an existing refund
+-- independently blocks new submissions, even if a later list is stale.
+CREATE TABLE public.checkout_refund_evidence (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    kind text NOT NULL,
+    charge_digest bytea,
+    recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY (facility_id, reservation_id, kind),
+    CONSTRAINT checkout_evidence_charge_unique UNIQUE (charge_digest),
+    CONSTRAINT checkout_evidence_attempt_fk FOREIGN KEY (facility_id, reservation_id)
+        REFERENCES public.checkout_attempts (facility_id, reservation_id),
+    CONSTRAINT checkout_evidence_kind_valid CHECK (
+        (kind = 'charge' AND charge_digest IS NOT NULL AND octet_length(charge_digest) = 32)
+        OR (kind = 'observed' AND charge_digest IS NULL)
+    ),
+    CONSTRAINT checkout_evidence_time_valid CHECK (isfinite(recorded_at))
+);
+
 CREATE TABLE public.checkout_refund_history (
     facility_id uuid NOT NULL,
     reservation_id uuid NOT NULL,
