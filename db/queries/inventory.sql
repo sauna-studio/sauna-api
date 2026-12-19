@@ -740,6 +740,50 @@ FROM customer_cancellation.outcome(
     sqlc.arg(user_id)::uuid, sqlc.arg(token_hash)::bytea
 ) AS result;
 
+-- name: PrepareCancellationRefund :many
+-- sqlc-swift-nullable: charge_digest
+SELECT result.refund_key::uuid AS refund_key, result.started_us::bigint AS started_microseconds,
+       result.create_key::uuid AS create_key, result.session_id::text AS session_id,
+       result.payment_id::text AS payment_id, result.currency::text AS currency,
+       result.refund_minor::bigint AS refund_minor, result.checkout_us::bigint AS checkout_microseconds,
+       result.expires_us::bigint AS expires_microseconds, result.paid_us::bigint AS paid_microseconds,
+       result.charge_digest::bytea AS charge_digest, result.stopped::boolean AS stopped
+FROM cancellation_refund.prepare(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid
+) AS result;
+
+-- name: CancellationRefundReceipt :many
+-- sqlc-swift-nullable: refund_id,resolved_microseconds
+SELECT result.refund_id::text AS refund_id, result.resolved_us::bigint AS resolved_microseconds,
+       result.stopped::boolean AS stopped
+FROM cancellation_refund.receipt(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid,
+    sqlc.arg(refund_key)::uuid
+) AS result;
+
+-- name: AuthorizeCancellationRefund :one
+SELECT cancellation_refund.authorize_once(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid,
+    sqlc.arg(refund_key)::uuid, sqlc.arg(started_microseconds)::bigint,
+    sqlc.arg(create_key)::uuid, sqlc.arg(session_id)::text, sqlc.arg(payment_id)::text,
+    sqlc.arg(currency)::text, sqlc.arg(refund_minor)::bigint, sqlc.arg(checkout_microseconds)::bigint,
+    sqlc.arg(expires_microseconds)::bigint, sqlc.arg(paid_microseconds)::bigint, sqlc.arg(charge_digest)::bytea
+)::boolean AS authorized;
+
+-- name: StopCancellationRefund :one
+SELECT cancellation_refund.stop(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid,
+    sqlc.arg(refund_key)::uuid, sqlc.arg(payment_id)::text, sqlc.arg(reason)::text
+)::boolean AS stopped;
+
+-- name: RecordCancellationRefund :one
+-- sqlc-swift-nullable: result
+SELECT cancellation_refund.record_verified(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid,
+    sqlc.arg(refund_key)::uuid, sqlc.arg(payment_id)::text, sqlc.arg(charge_digest)::bytea,
+    sqlc.arg(currency)::text, sqlc.arg(refund_minor)::bigint, sqlc.arg(refund_id)::text, sqlc.arg(observation)::text
+)::text AS result;
+
 -- name: CustomerCancellationBasis :many
 -- One statement keeps the validated lines, original rule and payment in the
 -- same snapshot. A second successful event must not duplicate the booking.
