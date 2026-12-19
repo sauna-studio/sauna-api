@@ -47,7 +47,11 @@ migration_base=$(git rev-parse refs/remotes/origin/main)
 
 入力はtrackedなschema.sql/migration SQL/atlas.sum/SQL tests/replay scriptだけを先に検証し、symlink・非regular・未追跡入力を拒否してbyte snapshotへ固定する。private fileや.gitはstageしない。candidateのatlas.sum symlinkがhost側のAtlas hashで外部fileを書き換えないよう、canary作成前にこの検査を行う。
 
-trusted baseのguard moduleをGitから取り出して実行し、既存migration SQLのbyte不変性と限定したadditive DDLを検査する。実際にAtlas hash/validateし直した履歴改変も拒否し、破壊的DDL canaryも拒否する。過去policyを同じPRで緩めて新SQLを承認する方式は採らない。policy拡張は先行する独立PRでレビューする。workflow自体の改変へ耐える保証とは区別し、通常のレビュー・必須checkを維持する。
+trusted base の guard を Git から取り出し、既存 migration SQL のバイト列、14桁の版番号の一意性、新規の版がすべて基準より後に続くこと、許可した DDL を検査する。Atlas hash/validate で再計算した履歴改変と破壊的 DDL の検出も試す。方針の拡張は新しい SQL を提出する前に独立した PR でレビューする。workflow 自体の改変へ耐える保証とは区別し、通常のレビュー・必須 check を維持する。
+
+[#153](https://github.com/sauna-studio/sauna-api/issues/153) で事前審査する `20261219100012_verified_checkout_confirmation.sql` は `checkout_attempts.checkout_release_valid` を単一の ALTER 文で同名の検証済み CHECK に置き換える。従来の条件に `confirmed` かつ `paid_on_time` だけを追加する。[審査対象の全文](../scripts/test_migrations.py) と一致するファイル名と全バイトの SHA-256 を [guard](../scripts/local_migrations.py) で固定する。この版の別名、末尾改行の変更、他の制約への置換、追加の SQL は許容しない。ほかの版での DROP も許可しない。
+
+後続 PR では検査方針のマージ後の main を基準に、隔離した PostgreSQL 18 と Atlas Community 1.3.0 で差分を再生成する。生成時刻に由来する名前を除いて出力をバイト単位で照合し、一致した場合だけ予約済みのファイル名で配置する。最新の履歴全体から Atlas で atlas.sum を生成し、過去の SQL とチェックサム行が不変なことを確認する。新しい版が先に入った場合や生成結果に差がある場合は審査をやり直す。再実行、既存行の検証、状態の組み合わせ、権限の拒否を試す。実 DB でのロック時間、確定権限や入金の真偽の保証はこの検査の範囲に含まれない。
 
 公式PostgreSQL18 imageをdigest固定し、OS postgresとして新しい一時clusterだけをinitdbする。local peer/kernel identityを使い、明示pg_identでpostgresから一時sauna_admin/app roleへ対応させる。両DB roleはNOSUPERUSER/NOCREATEDB/NOCREATEROLE/NOREPLICATION/NOBYPASSRLS。これはSQL権限分離の検証であり、同一OS userを別のOS境界に分ける方式ではない。Unix socketは0700、TCP listenは空、host HBAはreject、password/trust認証や新しい秘密値は使わない。
 
@@ -118,7 +122,7 @@ migration ownerはadmin。初期は業務6tablesとchallenge状態tableにDMLを
 
 - Atlas checksum/SQL replay、適用済DBとschema.sqlの`schema diff`で一致を確認する。Atlas自身のrevision tableだけ比較から除外する。
 - Git trusted baseのSQL byte比較で過去改変/削除とbackdated新規fileを拒否する。atlas.sumの再生成だけではこの比較を迂回できない。
-- pglast8.7のPostgreSQL ASTでDDLをparseし、CREATE TABLE/INDEXとALTER TABLE ADD CONSTRAINTだけを許可する保守的guardを実装した。他操作は個別の方針レビューまで停止する。全てのlock/データ移行の安全性を保証するlintではない。
+- pglast の PostgreSQL AST で DDL を解析し、CREATE TABLE/INDEX、ALTER TABLE ADD CONSTRAINT と上記の個別審査済み CHECK 置換を許可する。その他の操作は個別の方針レビューまで停止する。全てのロックやデータ移行の安全性までは保証しない。
 - 実scratch DBへ余分columnを追加するとdrift検証が失敗し、columnが残ることを確認する。修復はtestが明示的に実施し、一致回復を確認する。
 - 制約/越境/DDL権限のSQLテストは実app接続で業務21件とchallenge8件の拒否を検証する。
 
@@ -128,7 +132,7 @@ Atlas CEにProのmigrate lint/managed drift機能は含まれないため、利�
 
 ## 外部ライブラリ
 
-Atlas CommunityはApache2.0。pglast8.7はGPL3以降の開発検証用Python依存としてpinし、API/Webの実行binaryへ組み込まない。PostgreSQL parserを使い、SQLを正規表現だけで判定しない。公式releaseをそのまま利用しており、forkは不要だった。
+Atlas CommunityはApache2.0。pglast は GPL3 以降の開発検証用 Python 依存として [requirements.txt](../scripts/requirements.txt) で固定し、API/Webの実行binaryへ組み込まない。PostgreSQL parserを使い、SQLを正規表現だけで判定しない。公式releaseをそのまま利用しており、forkは不要だった。
 
 ## 独立レビュー結果
 
