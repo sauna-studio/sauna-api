@@ -22,12 +22,15 @@ struct CancellationWorkerDatabaseTests {
         guard let customerPath = env["SAUNA_CANCELLATION_TEST_CUSTOMER_FILE"],
               let workerPath = env["SAUNA_CANCELLATION_TEST_WORKER_FILE"],
               let dispatchPath = env["SAUNA_CANCELLATION_TEST_DISPATCH_FILE"],
+              let releasePath = env["SAUNA_CANCELLATION_TEST_RELEASE_FILE"],
               let sessionPath = env["SAUNA_CANCELLATION_TEST_SESSIONS_FILE"],
               env["PGPASSWORD_FILE"] == nil, env["SAUNA_CONFIRMATION_TEST_RUN"] == nil,
               URL(fileURLWithPath: customerPath).deletingLastPathComponent() ==
                 URL(fileURLWithPath: workerPath).deletingLastPathComponent(),
               URL(fileURLWithPath: customerPath).deletingLastPathComponent() ==
                 URL(fileURLWithPath: dispatchPath).deletingLastPathComponent(),
+              URL(fileURLWithPath: customerPath).deletingLastPathComponent() ==
+                URL(fileURLWithPath: releasePath).deletingLastPathComponent(),
               URL(fileURLWithPath: customerPath).deletingLastPathComponent() ==
                 URL(fileURLWithPath: sessionPath).deletingLastPathComponent(),
               let run = env["SAUNA_CANCELLATION_TEST_RUN"], UUID(uuidString: run)?.uuidString.lowercased() == run else {
@@ -37,8 +40,9 @@ struct CancellationWorkerDatabaseTests {
             let customer = try WorkerDatabaseFile.customer.password(customerPath)
             let worker = try WorkerDatabaseFile.cancellation.password(workerPath)
             let dispatcher = try WorkerDatabaseFile.dispatch.password(dispatchPath)
+            let releaser = try WorkerDatabaseFile.release.password(releasePath)
             let sessions = try WorkerDatabaseFile.customerSessions(sessionPath)
-            guard customer != worker, dispatcher != worker, dispatcher != customer else {
+            guard Set([customer, worker, dispatcher, releaser]).count == 4 else {
                 throw LocalDatabaseError.invalidConfiguration
             }
             let app = client(user: "sauna_app", password: customer)
@@ -46,13 +50,16 @@ struct CancellationWorkerDatabaseTests {
             let peer = client(user: "sauna_cancel_east", password: worker)
             let sender = client(user: "sauna_dispatch_east", password: dispatcher)
             let observer = client(user: "sauna_dispatch_east", password: dispatcher)
+            let release = client(user: "sauna_release_east", password: releaser)
+            let concurrent = client(user: "sauna_release_east", password: releaser)
             try await withThrowingTaskGroup(of: Bool.self) { group in
-                for client in [app, writer, peer, sender, observer] {
+                for client in [app, writer, peer, sender, observer, release, concurrent] {
                     group.addTask { await client.run(); return false }
                 }
                 group.addTask {
                     try await CancellationScenarios(app: app, writer: writer, peer: peer,
-                        sender: sender, observer: observer, run: run, sessions: sessions).verify()
+                        sender: sender, observer: observer, release: release, concurrent: concurrent,
+                        run: run, sessions: sessions).verify()
                     return true
                 }
                 group.addTask {
@@ -81,6 +88,7 @@ private struct InterceptCancellation: CustomerCancellationProcessing {
 
 struct CancellationScenarios: Sendable {
     let app, writer, peer, sender, observer: PostgresClient
+    let release, concurrent: PostgresClient
     let run: String
     let sessions: [AuthSessionToken]
     let east = UUID(uuidString: "02000000-0000-4000-8000-000000000001")!
@@ -118,7 +126,7 @@ struct CancellationScenarios: Sendable {
               AND inet_client_addr() IS NOT NULL AND inet_server_port()=5432
               AND has_schema_privilege('customer_cancellation','USAGE')=(current_user='sauna_cancel_east')
               AND has_schema_privilege('cancellation_refund','USAGE')=(current_user='sauna_dispatch_east')
-              AND NOT has_schema_privilege('cancellation_release','USAGE')
+              AND has_schema_privilege('cancellation_release','USAGE')=(current_user='sauna_release_east')
               AND NOT has_schema_privilege('checkout_confirmation','USAGE')
               AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace
                   AND relkind IN ('r','p','v','m','f') AND (
@@ -130,7 +138,7 @@ struct CancellationScenarios: Sendable {
         return try rows[0].decode(Int32.self)
     }
 
-    private func denied(_ sql: PostgresQuery, on connection: PostgresConnection) async throws {
+    func denied(_ sql: PostgresQuery, on connection: PostgresConnection) async throws {
         do {
             _ = try await CheckoutTransaction.query(sql, on: connection)
         } catch let error as PSQLError where error.serverInfo?[.sqlState] == "42501" {
@@ -340,11 +348,13 @@ struct CancellationScenarios: Sendable {
     func verify() async throws {
         try await verifyAccess()
         try await verifyDispatchAccess()
+        try await verifyReleaseAccess()
         try await verifyReceipts()
         try await verifyLoss(12, at: .commit)
         try await verifyLoss(13, at: .apply)
         try await revokeDuringAuthorization(14, credential: false)
         try await revokeDuringAuthorization(15, credential: true)
         try await verifyDispatch()
+        try await verifyReleases()
     }
 }

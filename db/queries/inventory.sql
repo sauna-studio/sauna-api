@@ -784,6 +784,34 @@ SELECT cancellation_refund.record_verified(
     sqlc.arg(currency)::text, sqlc.arg(refund_minor)::bigint, sqlc.arg(refund_id)::text, sqlc.arg(observation)::text
 )::text AS result;
 
+-- name: CompleteWithoutRefund :many
+SELECT (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
+       (extract(epoch FROM result.released_at::timestamptz)*1000000)::bigint AS released_microseconds
+FROM cancellation_release.complete_without_refund(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid
+) AS result;
+
+-- name: ReleaseWithoutRefundOutcome :many
+SELECT (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
+       (extract(epoch FROM result.released_at::timestamptz)*1000000)::bigint AS released_microseconds
+FROM cancellation_release.outcome(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid
+) AS result;
+
+-- name: CompleteAfterRefund :many
+SELECT (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
+       (extract(epoch FROM result.released_at::timestamptz)*1000000)::bigint AS released_microseconds
+FROM cancellation_release.complete_after_refund(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid
+) AS result;
+
+-- name: RefundedReleaseOutcome :many
+SELECT (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
+       (extract(epoch FROM result.released_at::timestamptz)*1000000)::bigint AS released_microseconds
+FROM cancellation_release.refunded_outcome(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid
+) AS result;
+
 -- name: CustomerCancellationBasis :many
 -- One statement keeps the validated lines, original rule and payment in the
 -- same snapshot. A second successful event must not duplicate the booking.

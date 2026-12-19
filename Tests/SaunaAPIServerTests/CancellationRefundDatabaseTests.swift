@@ -84,6 +84,7 @@ extension CancellationScenarios {
               !pending.stopped, pending.resolvedMicroseconds == nil,
               try await dispatch.prepare(plan.request)?.chargeDigest == digest else { throw LocalDatabaseError.unavailable }
 
+        try await verifyNoRelease(16)
         let lookup = try fixture(plan, success)
         let recovery = try coordinator(plan, lookup, using: another)
         guard try await recovery.process(plan.request) == .recorded(.succeeded),
@@ -114,6 +115,7 @@ extension CancellationScenarios {
         guard unknown.refundID == nil, unknown.resolvedMicroseconds == nil, !unknown.stopped else {
             throw LocalDatabaseError.unavailable
         }
+        try await verifyNoRelease(17)
         let next = try coordinator(plan, transport, using: another)
         do {
             _ = try await next.process(plan.request)
@@ -228,6 +230,17 @@ extension CancellationScenarios {
               try await stopped.process(unissued.request) == .recorded(.stopped),
               let saved = try await dispatch.prepare(unissued.request), saved.stopped, saved.chargeDigest == nil,
               await external.requests.count == 1 else { throw LocalDatabaseError.unavailable }
+    }
+
+    func additionalRefund() async throws -> CancellationRefundPlan {
+        let plan = try await prepared(28)
+        let transport = try fixture(plan, preflight + [.body(.refund("succeeded"))] + success)
+        let worker = try coordinator(plan, transport, using: dispatch)
+        guard try await worker.process(plan.request) == .recorded(.succeeded),
+              await transport.requests.filter({ $0.method == .post }).count == 1 else {
+            throw LocalDatabaseError.unavailable
+        }
+        return plan
     }
 
     func verifyDispatch() async throws {
