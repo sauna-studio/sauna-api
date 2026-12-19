@@ -93,6 +93,7 @@ private struct UniqueJSONProperties {
 
 package enum AuthenticationTransportBody {
     case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote, inventoryHold, reservation, checkout
+    case cancellationPreview, cancellationRequest, cancellationReceipt
 }
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
@@ -102,6 +103,9 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     }
     let allowed: Set<String>
     switch shape {
+    case .cancellationPreview: allowed = ["reservationID"]
+    case .cancellationRequest: allowed = ["reservationID", "currency", "feeMinor", "refundMinor"]
+    case .cancellationReceipt: allowed = ["reservationID", "requestID"]
     case .checkout: allowed = ["reservationID"]
     case .reservation: allowed = ["holdID"]
     case .inventoryHold: allowed = ["quoteID"]
@@ -117,5 +121,12 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     case .finish: allowed = ["challengeID", "credentialJSON"]
     case .revocationOptions: allowed = ["credentialID"]
     }
-    guard Set(object.keys).isSubset(of: allowed) else { throw PasskeyVerificationError.invalidInput }
+    switch shape {
+    case .cancellationPreview, .cancellationRequest, .cancellationReceipt:
+        guard Set(object.keys) == allowed, object.values.allSatisfy({ $0 is String }) else {
+            throw PasskeyVerificationError.invalidInput
+        }
+    default:
+        guard Set(object.keys).isSubset(of: allowed) else { throw PasskeyVerificationError.invalidInput }
+    }
 }

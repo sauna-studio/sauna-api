@@ -12,14 +12,14 @@ import Testing
 
 // Apply a private sink to this real responder only. A global logging
 // bootstrap would also affect unrelated requests and parallel suites.
-private struct InspectedApplication<App: ApplicationProtocol>: ApplicationProtocol {
+struct InspectedApplication<App: ApplicationProtocol>: ApplicationProtocol {
     let app: App
     let logger: Logger
     var responder: App.Responder { get async throws { try await app.responder } }
     var configuration: ApplicationConfiguration { app.configuration }
 }
 
-private final class DisclosureCheck: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+final class DisclosureCheck: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     private let markers: [String]
     private let result = Mutex((requests: 0, found: false))
     var description: String { "DisclosureCheck(<redacted>)" }

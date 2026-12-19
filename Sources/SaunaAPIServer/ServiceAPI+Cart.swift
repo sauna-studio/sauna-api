@@ -5,7 +5,7 @@ import SaunaAPIIdentity
 public import SaunaAPIContract
 
 extension ServiceAPI {
-    private func customerCartService() throws -> (FacilityService, AuthRequestContext) {
+    func customerCartService() throws -> (FacilityService, AuthRequestContext) {
         guard let context = AuthRequestContext.current, context.relyingParty == .customer else {
             throw AuthHTTPFailure(status: .forbidden)
         }
@@ -124,7 +124,7 @@ extension ServiceAPI {
         } catch { throw inventoryHTTPError(error) }
     }
 
-    private func inventoryHTTPError(_ error: any Error) -> any Error {
+    func inventoryHTTPError(_ error: any Error) -> any Error {
         guard let error = error as? InventoryError else { return facilityHTTPError(error) }
         if Task.isCancelled { return CancellationError() }
         switch error {

@@ -21,7 +21,7 @@ struct StripeWebhookMiddleware: ServerMiddleware {
         let types = fields.filter { $0.name == .contentType }
         guard request.method == .post, request.path == "/webhooks/stripe/checkout",
               signatures.count == 1, signatures[0].utf8.count <= 8192,
-              types.count == 1, Self.acceptsJSON(types[0].value),
+              types.count == 1, isUTF8JSONContentType(types[0].value),
               fields[.contentEncoding] == nil, let body else {
             return AuthHTTPFailure(status: .badRequest).response()
         }
@@ -41,13 +41,6 @@ struct StripeWebhookMiddleware: ServerMiddleware {
             // The runtime can attach request headers to thrown errors, including cancellation.
             return AuthHTTPFailure(status: .serviceUnavailable).response()
         }
-    }
-
-    private static func acceptsJSON(_ field: String) -> Bool {
-        guard field.utf8.allSatisfy({ (32...126).contains($0) || $0 == 9 }) else { return false }
-        let parts = field.lowercased().split(separator: ";", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-        return parts == ["application/json"] || parts == ["application/json", "charset=utf-8"]
     }
 
     static func collect(_ body: HTTPBody) async throws -> Data {
