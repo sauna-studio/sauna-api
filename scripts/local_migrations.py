@@ -17,6 +17,8 @@ from pglast import parse_sql, enums
 ROOT = Path(__file__).resolve().parents[1]
 ATLAS = ROOT.parent / '.tools/atlas/atlas'
 MIGRATIONS = ROOT / 'db/migrations'
+CHECKOUT_REPLACEMENT = '20261219100012_verified_checkout_confirmation.sql'
+CHECKOUT_REPLACEMENT_SHA256 = '0a78ba8bc475626fb656a289af7556f2bb8d4e4629e5a75f4d23f83f3fee44ca'
 MARKER = 'sauna-local-atlas-v1'
 SCRATCH = {'sauna_atlas_dev', 'sauna_atlas_replay'}
 AVAILABILITY_TABLES = ('product_sales_rules', 'product_openings', 'inventory_blocks')
@@ -30,7 +32,7 @@ TABLES = PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RES
 
 
 def guard(base='HEAD', directory=MIGRATIONS):
-    """Fail closed on non-additive DDL and on changes to migration SQL in trusted Git base."""
+    """Reject unreviewed DDL and changes to migration SQL in the trusted Git base."""
     listed = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', base, '--', 'db/migrations'], cwd=ROOT, text=True)
     old = {}
     for name in listed.splitlines():
@@ -39,10 +41,21 @@ def guard(base='HEAD', directory=MIGRATIONS):
     if directory.is_symlink():
         raise RuntimeError('Refusing symlinked migration directory')
     current = {}
+    versions = set()
     for path in sorted(directory.glob('*.sql')):
-        if path.is_symlink() or not re.fullmatch(r'\d{14}_[a-z0-9_]+\.sql', path.name):
+        if path.is_symlink() or not re.fullmatch(r'[0-9]{14}_[a-z0-9_]+\.sql', path.name):
             raise RuntimeError('Invalid migration name or symlink')
+        version = path.name[:14]
+        if version in versions:
+            raise RuntimeError('Duplicate migration version')
+        versions.add(version)
         current[path.name] = path.read_bytes()
+        # A generic DROP rule could remove other payment protections. Only the
+        # reviewed, single-statement CHECK replacement is pinned by #153.
+        checkout_replacement = version == CHECKOUT_REPLACEMENT[:14]
+        if checkout_replacement and (path.name != CHECKOUT_REPLACEMENT or
+                                     hashlib.sha256(current[path.name]).hexdigest() != CHECKOUT_REPLACEMENT_SHA256):
+            raise RuntimeError('Checkout migration differs from the reviewed version')
         try:
             statements = parse_sql(current[path.name].decode())
         except Exception:
@@ -54,7 +67,8 @@ def guard(base='HEAD', directory=MIGRATIONS):
             kind = type(node).__name__
             allowed = kind in {'CreateStmt', 'IndexStmt'}
             if kind == 'AlterTableStmt':
-                allowed = all(command.subtype == enums.AlterTableType.AT_AddConstraint for command in node.cmds)
+                allowed = checkout_replacement or all(
+                    command.subtype == enums.AlterTableType.AT_AddConstraint for command in node.cmds)
             if not allowed:
                 raise RuntimeError('Migration requires a separately reviewed policy extension: ' + kind)
     if not current:
@@ -62,7 +76,7 @@ def guard(base='HEAD', directory=MIGRATIONS):
     for name, content in old.items():
         if current.get(name) != content:
             raise RuntimeError('Previously committed migration was modified or removed')
-    if old and any(name <= max(old) for name in current.keys() - old.keys()):
+    if old and any(name[:14] <= max(old)[:14] for name in current.keys() - old.keys()):
         raise RuntimeError('New migrations must follow the trusted base versions')
     return len(current)
 

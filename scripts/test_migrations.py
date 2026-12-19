@@ -11,6 +11,12 @@ import local_migrations as migrations
 import local_postgres as db
 
 
+CHECKOUT_FILE = '20261219100012_verified_checkout_confirmation.sql'
+CHECKOUT_SQL = """-- Modify "checkout_attempts" table
+ALTER TABLE "checkout_attempts" DROP CONSTRAINT "checkout_release_valid", ADD CONSTRAINT "checkout_release_valid" CHECK ((reservation_status = 'pending_payment'::text) OR ((reservation_status = 'confirmed'::text) AND (state = 'paid_on_time'::text)) OR ((reservation_status = 'expired'::text) AND (state = ANY (ARRAY['expired'::text, 'refunded'::text]))));
+"""
+
+
 class MigrationPolicyTests(unittest.TestCase):
     def run_guard(self, sql, old=None, filename='20261101010000_example.sql'):
         with tempfile.TemporaryDirectory() as temporary:
@@ -36,6 +42,71 @@ class MigrationPolicyTests(unittest.TestCase):
     def test_invalid_sql_fails_closed(self):
         with self.assertRaises(RuntimeError):
             self.run_guard('this is not valid SQL;')
+
+    def test_reviewed_checkout_replacement_accepted_as_new_and_unchanged(self):
+        self.assertEqual(self.run_guard(CHECKOUT_SQL, filename=CHECKOUT_FILE), 1)
+        self.assertEqual(self.run_guard(CHECKOUT_SQL, old=CHECKOUT_SQL, filename=CHECKOUT_FILE), 1)
+        with self.assertRaisesRegex(RuntimeError, 'modified or removed'):
+            self.run_guard(CHECKOUT_SQL, old='CREATE TABLE original (id int);', filename=CHECKOUT_FILE)
+
+    def test_reviewed_checkout_version_requires_exact_name_and_bytes(self):
+        for filename in ['20261219100012_other.sql', '20261219100013_verified_checkout_confirmation.sql']:
+            with self.subTest(filename=filename), self.assertRaises(RuntimeError):
+                self.run_guard(CHECKOUT_SQL, filename=filename)
+        for modified in [
+            CHECKOUT_SQL.replace('checkout_attempts', 'reservations'),
+            CHECKOUT_SQL.replace('checkout_release_valid', 'checkout_payment_valid'),
+            CHECKOUT_SQL.replace('paid_on_time', 'payment_unresolved'),
+            CHECKOUT_SQL.replace('", ADD', '" CASCADE, ADD'),
+            CHECKOUT_SQL.replace(';', ' NOT VALID;'),
+            CHECKOUT_SQL.replace(', ADD', '; ALTER TABLE "checkout_attempts" ADD'),
+            CHECKOUT_SQL + 'CREATE TABLE extra (id int);',
+            CHECKOUT_SQL + 'DROP TABLE reservations;',
+            CHECKOUT_SQL + '\n',
+            'CREATE TABLE other (id int);',
+        ]:
+            with self.subTest(modified=modified), self.assertRaises(RuntimeError):
+                self.run_guard(modified, filename=CHECKOUT_FILE)
+        with self.assertRaises(RuntimeError):
+            self.run_guard('CREATE TABLE other (id int);', filename='20261219100012_other.sql')
+        with self.assertRaisesRegex(RuntimeError, 'Invalid migration name'):
+            self.run_guard('CREATE TABLE other (id int);', filename='２０２６１２１９１０００１２_other.sql')
+
+    def test_reviewed_checkout_does_not_exempt_other_files_history_or_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / CHECKOUT_FILE).write_text(CHECKOUT_SQL)
+            original = b'CREATE TABLE old(id int);'
+            for name, sql, expected in [
+                ('20261219100011_old.sql', None, 'modified or removed'),
+                ('20261219100011_old.sql', original + b'\n', 'modified or removed'),
+                ('20261219100013_later.sql', original, 'follow'),
+            ]:
+                with self.subTest(name=name, sql=sql):
+                    if sql is not None:
+                        (directory / name).write_bytes(sql)
+                    with patch.object(migrations.subprocess, 'check_output', side_effect=['db/migrations/' + name + '\n', original]):
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            migrations.guard(directory=directory)
+                    (directory / name).unlink(missing_ok=True)
+            for name in ['20261219100011_before.sql', '20261219100013_after.sql']:
+                (directory / name).write_text('ALTER TABLE reservations DROP COLUMN status;')
+                with self.subTest(name=name), patch.object(migrations.subprocess, 'check_output', return_value=''):
+                    with self.assertRaisesRegex(RuntimeError, 'policy extension'):
+                        migrations.guard(directory=directory)
+                (directory / name).unlink()
+
+    def test_two_names_cannot_share_a_migration_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            earlier = '20261219100011_a.sql'
+            original = b'CREATE TABLE a(id int);'
+            (directory / earlier).write_bytes(original)
+            (directory / '20261219100011_b.sql').write_text('CREATE TABLE b(id int);')
+            for history in [[''], ['db/migrations/' + earlier + '\n', original]]:
+                with self.subTest(history=history), patch.object(migrations.subprocess, 'check_output', side_effect=history):
+                    with self.assertRaisesRegex(RuntimeError, 'version'):
+                        migrations.guard(directory=directory)
 
     def test_rewritten_history_rejected_independently_of_checksum(self):
         # atlas.sum can be regenerated by an editor; Git baseline bytes cannot be
@@ -273,7 +344,7 @@ class MigrationPolicyTests(unittest.TestCase):
             for args in [['init', '--quiet'], ['add', 'db/migrations'],
                          ['-c', 'user.name=Local Test', '-c', 'user.email=local@example.invalid', 'commit', '--quiet', '-m', 'Synthetic migration baseline']]:
                 subprocess.run(['git', *args], cwd=root, check=True, capture_output=True)
-            path = next(directory.glob('*.sql'))
+            path = sorted(directory.glob('*.sql'))[0]
             path.write_text(path.read_text() + '\n-- simulated historical rewrite\n')
             for action in ['hash', 'validate']:
                 subprocess.run([str(migrations.ATLAS), 'migrate', action, '--dir', directory.as_uri()], check=True, capture_output=True)
