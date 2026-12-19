@@ -40,8 +40,12 @@ verify_cancellation_owner() {
             ('inventory_claims','facility_id id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots created_at released_at','released_at',NULL),
             ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor',NULL,NULL),
             ('cancellation_claim_snapshots','facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor',NULL,NULL),
-            ('cancellation_refund_starts','facility_id reservation_id',NULL,NULL),
-            ('cancellation_refund_results','facility_id reservation_id request_id refund_minor accepted_at result resolved_at',NULL,'facility_id reservation_id request_id refund_minor accepted_at result resolved_at'),
+            ('cancellation_refund_starts','facility_id reservation_id request_id refund_minor accepted_at refund_key started_at',NULL,NULL),
+            ('cancellation_refund_targets','facility_id reservation_id request_id refund_key started_at refund_minor payment_id currency checkout_created_at expires_at paid_at','reservation_id',NULL),
+            ('cancellation_refund_dispatches','facility_id reservation_id request_id refund_key started_at authorized_at',NULL,NULL),
+            ('cancellation_refund_stops','facility_id reservation_id',NULL,NULL),
+            ('refund_bindings','facility_id reservation_id request_id payment_id expires_at paid_at refund_id',NULL,NULL),
+            ('cancellation_refund_results','facility_id reservation_id request_id refund_minor accepted_at result resolved_at refund_key started_at refund_id',NULL,'facility_id reservation_id request_id refund_minor accepted_at result resolved_at'),
             ('cancellation_inventory_releases','facility_id reservation_id request_id hold_id resolved_at released_at',NULL,'facility_id reservation_id request_id hold_id resolved_at released_at')"
         ;;
     sauna_dispatch_owner)
