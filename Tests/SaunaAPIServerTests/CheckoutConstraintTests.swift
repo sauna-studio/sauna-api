@@ -8,7 +8,7 @@ import Testing
 extension CartFixture {
     // The ordinary app cannot assign payment_status. The dedicated integration
     // fixture can exercise both cascading checks without granting that access in replay.
-    fileprivate func confirmFixture(_ booking: ReservationResponse) async throws {
+    func confirmFixture(_ booking: ReservationResponse) async throws {
         let logger = Logger(label: "CheckoutConstraintFixture") { _ in SwiftLogNoOpLogHandler() }
         try await base.pool.withTransaction(logger: logger) { connection in
             try await PasskeyChallengeRetention.requireDisposableDatabase(connection)

@@ -4,13 +4,24 @@ import HummingbirdTesting
 import NIOCore
 import OpenAPIRuntime
 import PostgresNIO
-import SaunaAPIDatabase
+@testable import SaunaAPIDatabase
 @testable import SaunaAPIServer
 import Testing
 
 private let endpoint = "/webhooks/stripe/checkout"
 private let signatureField = HTTPField.Name("Stripe-Signature")!
 private let now: Int64 = 1_700_000_100
+
+private extension CartFixture {
+    func firstPaymentSecond(_ booking: ReservationResponse) async throws -> Date {
+        let rows = try await base.pool.query("""
+            SELECT date_trunc('second', created_at) FROM public.checkout_attempts
+            WHERE facility_id=\(facility) AND reservation_id=\(booking.reservationID)
+            """).collect()
+        let row = try #require(rows.first)
+        return try row.decode(Date.self)
+    }
+}
 
 private func withWebhook(
     _ pool: PostgresClient, _ test: @escaping @Sendable (any TestClientProtocol) async throws -> Void
@@ -195,6 +206,121 @@ extension CheckoutHTTPTests {
                 try await deliver(client, Data(late.json.utf8), expecting: .noContent)
                 try await f.checkReceipts(booking, count: 2)
                 try await f.checkCheckout(booking, state: "payment_unresolved")
+                #expect(await gateway.refundCount == 0)
+            }
+        }
+    }
+
+    @Test func confirmedCheckoutAcknowledgesRetriesAndOlderNotificationsWithoutChangingTheOrder() async throws {
+        let gateway = CheckoutStub()
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, customer in
+            let booking = try await f.booking(customer)
+            let deadline = try Date.ISO8601FormatStyle().parse(booking.expiresAt)
+            let status = try await f.checkout(customer, booking).status.code
+            try #require(status == HTTPResponse.Status.ok.code)
+            let paidAt = try await f.firstPaymentSecond(booking)
+            let completed = CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID)
+            let bytes = Data(completed.json.utf8)
+            let worker = CheckoutCoordinator(client: f.base.pool, gateway: gateway)
+            try await withWebhook(f.base.pool) { client in
+                try await deliver(client, bytes, expecting: .noContent)
+                await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: paidAt))
+                try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, clock: { deadline })
+                try await f.confirmFixture(booking)
+                try await deliver(client, bytes, expecting: .noContent, at: now + 1)
+                try await deliver(client, bytes, expecting: .badRequest, at: now - 301)
+                try await f.checkReceipts(booking, count: 1)
+
+                let failed = CheckoutEventFixture(sessionID: gateway.sessionID,
+                    kind: "checkout.session.async_payment_failed", paid: false, paymentID: nil)
+                let success = CheckoutEventFixture(sessionID: gateway.sessionID,
+                    kind: "checkout.session.async_payment_succeeded", paymentID: gateway.paymentID)
+                for event in [failed, success, failed, success] {
+                    try await deliver(client, Data(event.json.utf8), expecting: .noContent)
+                }
+                for conflict in [
+                    CheckoutEventFixture(eventID: completed.eventID, sessionID: gateway.sessionID,
+                                         paid: false, paymentID: gateway.paymentID),
+                    CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: "pi_other"),
+                    CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID, amount: "3199"),
+                    CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID, currency: "usd"),
+                ] {
+                    try await deliver(client, Data(conflict.json.utf8), expecting: .serviceUnavailable)
+                }
+                try await f.checkReceipts(booking, count: 3)
+            }
+            checkFailure(try await f.checkout(customer, booking), .conflict)
+            try await f.checkProtected(customer, booking)
+            try await f.checkHiddenBooking(customer, booking.reservationID)
+            try await worker.reconcile(facilityID: f.facility, reservationID: booking.reservationID, clock: { deadline })
+            let preserved = try await f.base.pool.query("""
+                SELECT 1 FROM public.checkout_attempts
+                WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)
+                  AND state='paid_on_time' AND payment_id=\(gateway.paymentID)
+                  AND paid_at=\(paidAt) AND reservation_status='confirmed'
+                """).collect()
+            #expect(preserved.count == 1)
+            try await f.checkAggregate(booking.holdID, hold: "confirmed", reservation: "confirmed", payment: "paid")
+            try await f.counts(holds: 1, claims: 5, released: 0)
+            try await f.checkRefundHistory(booking, [])
+            #expect(await gateway.createCount == 1)
+            #expect(await gateway.retrievals == 1)
+            #expect(await gateway.recoveries == 0)
+            #expect(await gateway.expirations == 0)
+            #expect(await gateway.refundSearchKeys.isEmpty)
+            #expect(await gateway.refundLookups == 0)
+            #expect(await gateway.refundCount == 0)
+        }
+    }
+
+    @Test func confirmedCheckoutRejectsAnEarlierReceiptForAnotherPaymentAndInconsistentHolds() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let earlier = CheckoutEventFixture(sessionID: gateway.sessionID,
+                kind: "checkout.session.async_payment_failed", paid: false, paymentID: "pi_different")
+            let completed = CheckoutEventFixture(sessionID: gateway.sessionID, paymentID: gateway.paymentID)
+            try await withWebhook(f.base.pool) { client in
+                try await deliver(client, Data(earlier.json.utf8), expecting: .noContent)
+                await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: try await f.firstPaymentSecond(booking)))
+                try await reconcile(deadline)
+                try await f.confirmFixture(booking)
+                try await deliver(client, Data(earlier.json.utf8), expecting: .serviceUnavailable)
+                try await deliver(client, Data(completed.json.utf8), expecting: .noContent)
+                try await f.execute("""
+                    UPDATE public.inventory_holds SET state='pending_payment'
+                    WHERE facility_id=\(f.facility) AND id=\(booking.holdID)
+                    """)
+                try await deliver(client, Data(completed.json.utf8), expecting: .serviceUnavailable)
+                try await f.checkReceipts(booking, count: 2)
+                try await f.counts(holds: 1, claims: 5, released: 0)
+            }
+        }
+    }
+
+    @Test func confirmedCheckoutRejectsCorruptPaymentFactsBeforeAcknowledgingAnOlderUnpaidReceipt() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            let paidAt = try await f.firstPaymentSecond(booking)
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: paidAt))
+            try await reconcile(deadline)
+            try await f.confirmFixture(booking)
+            let failed = CheckoutEventFixture(sessionID: gateway.sessionID,
+                kind: "checkout.session.async_payment_failed", paid: false, paymentID: nil)
+            let bytes = Data(failed.json.utf8)
+            try await withWebhook(f.base.pool) { client in
+                try await deliver(client, bytes, expecting: .noContent)
+                for (id, time) in [
+                    ("invalid", paidAt),
+                    (gateway.paymentID, paidAt.addingTimeInterval(-1)),
+                    (gateway.paymentID, deadline.addingTimeInterval(-1)),
+                ] {
+                    try await f.execute("""
+                        UPDATE public.checkout_attempts SET payment_id=\(id), paid_at=\(time)
+                        WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)
+                        """)
+                    try await deliver(client, bytes, expecting: .serviceUnavailable)
+                }
+                try await f.checkReceipts(booking, count: 1)
+                try await f.checkAggregate(booking.holdID, hold: "confirmed", reservation: "confirmed", payment: "paid")
+                try await f.counts(holds: 1, claims: 5)
                 #expect(await gateway.refundCount == 0)
             }
         }
