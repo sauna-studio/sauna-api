@@ -184,14 +184,28 @@ struct CheckoutCoordinator: Sendable {
               let started = attempt.row.refundStartedAt else {
             throw InventoryError.unavailable
         }
-        let result: CheckoutRefund
+        let refund = CheckoutRefundTarget(order: attempt.order, sessionID: sessionID, paymentID: paymentID,
+                                          key: attempt.row.refundKey)
+        let lookup: CheckoutRefundLookup
         try Task.checkCancellation()
         if let refundID = attempt.row.refundID {
             guard CheckoutAttempt.validID(refundID, prefix: "re_") else { throw InventoryError.unavailable }
-            result = try await gateway.retrieveRefund(refundID: refundID)
-        } else if let found = try await gateway.findRefund(key: attempt.row.refundKey) {
-            result = found
+            lookup = .found(try await gateway.retrieveRefund(refundID: refundID, for: refund))
         } else {
+            lookup = try await gateway.findRefund(for: refund) {
+                try await target.transaction { store in
+                    guard let latest = try await store.current(),
+                          latest.row.state == "refunding" || latest.row.state == "refund_pending" else { return }
+                    try latest.verifyRefundTarget(attempt)
+                    try await store.observeRefund(for: latest)
+                }
+            }
+        }
+        try Task.checkCancellation()
+        let result: CheckoutRefund
+        switch lookup {
+        case .found(let found): result = found
+        case .unrefunded(let chargeID, let submit):
             // Stripe v1 can prune idempotency keys after 24 hours. Beyond
             // the retry window only look up the original result.
             let window = started ..< started.addingTimeInterval(23 * 3600)
@@ -202,14 +216,16 @@ struct CheckoutCoordinator: Sendable {
                 guard let latest = try await store.current(),
                       latest.row.state == "refunding", latest.row.refundID == nil else { return false }
                 try latest.verifyRefundTarget(attempt)
+                guard !latest.row.refundObserved else { return false }
+                try await store.bindRefundCharge(chargeID, for: latest)
                 let checkedAt = try await target.sampleTime(store)
                 return window.contains(checkedAt)
             }
             guard canSend else { return }
             try Task.checkCancellation()
-            result = try await gateway.refund(paymentID: paymentID, currency: attempt.order.currency,
-                amountMinor: attempt.order.totalMinor, key: attempt.row.refundKey)
+            result = try await submit()
         }
+        try Task.checkCancellation()
         // A definitive rejection may precede refund ID allocation. An
         // ambiguous network failure instead leaves the attempt in progress.
         let validID = result.refundID.map { CheckoutAttempt.validID($0, prefix: "re_") }
@@ -228,6 +244,7 @@ struct CheckoutCoordinator: Sendable {
             guard latest.row.refundID == nil || latest.row.refundID == result.refundID else {
                 throw InventoryError.unavailable
             }
+            try await store.bindRefundCharge(result.chargeID, for: latest)
             let state = switch result.state {
             case .succeeded: "refunded"
             case .pending: "refund_pending"
@@ -290,8 +307,8 @@ private extension CheckoutAttempt {
     }
 
     func verifyRefundTarget(_ other: CheckoutAttempt) throws {
-        guard order == other.order, userID == other.userID, holdID == other.holdID,
-              row.sessionID == other.row.sessionID, row.paymentID == other.row.paymentID,
+        try verifyOrder(other)
+        guard row.sessionID == other.row.sessionID, row.paymentID == other.row.paymentID,
               row.paidAt == other.row.paidAt, row.refundKey == other.row.refundKey,
               row.refundStartedAt == other.row.refundStartedAt else { throw InventoryError.unavailable }
     }

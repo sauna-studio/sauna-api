@@ -39,6 +39,7 @@ actor CheckoutStub: CheckoutGateway {
     nonisolated let paymentID = "pi_K" + UUID().uuidString
     nonisolated var otherPaymentID: String { paymentID.replacingOccurrences(of: "K", with: "\u{212A}") }
     nonisolated let refundID = "re_" + UUID().uuidString
+    nonisolated let chargeID = "ch_" + UUID().uuidString
     nonisolated var url: String { "https://checkout.stripe.com/c/pay/" + sessionID }
     private(set) var orders: [CheckoutOrder] = []
     private(set) var refundKeys: [UUID] = []
@@ -151,10 +152,17 @@ actor CheckoutStub: CheckoutGateway {
         return .init(order: order, sessionID: sessionID, liveMode: fault == .liveMode, state: state ?? .open(url: link))
     }
 
-    func refund(paymentID: String, currency: String, amountMinor: Int64, key: UUID) async throws -> CheckoutRefund {
-        guard paymentID.utf8.elementsEqual(self.paymentID.utf8), currency.utf8.elementsEqual(self.currency.utf8),
-              amountMinor == 3200 else { throw Failure.unexpectedRequest }
-        refundKeys.append(key)
+    private func verify(_ target: CheckoutRefundTarget) throws {
+        guard target.paymentID.utf8.elementsEqual(paymentID.utf8), target.sessionID == sessionID,
+              target.order == orders.first,
+              target.order.currency.utf8.elementsEqual(currency.utf8), target.order.totalMinor == 3200 else {
+            throw Failure.unexpectedRequest
+        }
+    }
+
+    private func refund(_ target: CheckoutRefundTarget) async throws -> CheckoutRefund {
+        try verify(target)
+        refundKeys.append(target.key)
         if refundFault == .lostResponse { throw Failure.lostResponse }
         let response = refundResult
         if let action = onRefund {
@@ -164,17 +172,20 @@ actor CheckoutStub: CheckoutGateway {
         return response
     }
 
-    func findRefund(key: UUID) async throws -> CheckoutRefund? {
-        refundSearchKeys.append(key)
-        if canRecover, refundKeys.contains(key) { return refundResult }
+    func findRefund(for target: CheckoutRefundTarget,
+                    onRefund: @escaping @Sendable () async throws -> Void) async throws -> CheckoutRefundLookup {
+        try verify(target)
+        refundSearchKeys.append(target.key)
+        if canRecover, refundKeys.contains(target.key) { return .found(refundResult) }
         if let action = onSearchMiss {
             onSearchMiss = nil
             try await action()
         }
-        return nil
+        return .unrefunded(chargeID: chargeID) { try await self.refund(target) }
     }
 
-    func retrieveRefund(refundID: String) async throws -> CheckoutRefund {
+    func retrieveRefund(refundID: String, for target: CheckoutRefundTarget) async throws -> CheckoutRefund {
+        try verify(target)
         guard refundID == self.refundID else { throw Failure.unexpectedRequest }
         refundLookups += 1
         // Capture the earlier reply before a second reconciliation can finish.
@@ -187,7 +198,7 @@ actor CheckoutStub: CheckoutGateway {
     }
 
     private var refundResult: CheckoutRefund {
-        .init(refundID: refundFault == .noIdentifier ? nil : refundID,
+        .init(refundID: refundFault == .noIdentifier ? nil : refundID, chargeID: chargeID,
               paymentID: refundFault == .wrongPaymentID ? otherPaymentID : paymentID,
               currency: refundFault == .wrongCurrency ? "\u{212A}RW" : currency,
               amountMinor: refundFault == .wrongAmount ? 1 : 3200, liveMode: false, state: refundState)

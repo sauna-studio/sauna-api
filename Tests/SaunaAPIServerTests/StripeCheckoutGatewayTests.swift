@@ -18,17 +18,20 @@ actor StripeSessionFixture: StripeTransport {
     static let sessions = "/v1/checkout/sessions"
     static let knownReference = "9vjWYrDkn7POXfLa63RCvt9JoF7_I9e0155GjCHO8GU"
     let id: String
-    let paymentID = "pi_" + UUID().uuidString
+    let paymentID: String
     nonisolated var url: String { "https://checkout.stripe.com/c/pay/" + id + "#synthetic-fragment" }
     private var replies: [Reply]
     private var onRead: (@Sendable () async throws -> Void)?
     private var onList: (@Sendable () async throws -> Void)?
-    private var reference = knownReference
+    private var reference: String
     private(set) var requests: [StripeRequest] = []
 
-    init(_ replies: [Reply], id: String = "cs_test_" + UUID().uuidString) {
+    init(_ replies: [Reply], id: String = "cs_test_" + UUID().uuidString,
+         paymentID: String = "pi_" + UUID().uuidString, reference: String = knownReference) {
         self.replies = replies
         self.id = id
+        self.paymentID = paymentID
+        self.reference = reference
     }
 
     nonisolated func gateway(now: @escaping @Sendable () -> Date = Date.init) throws -> StripeCheckoutGateway {
@@ -98,7 +101,7 @@ actor StripeSessionFixture: StripeTransport {
         return Data(body.replacing(original, with: replacement).utf8)
     }
 
-    private func sessionBody(_ kind: Status) -> String {
+    func sessionBody(_ kind: Status) -> String {
         let status = switch kind {
         case .open: "open"
         case .expired: "expired"

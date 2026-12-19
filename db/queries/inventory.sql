@@ -418,8 +418,13 @@ FOR UPDATE OF f;
 SELECT a.create_key,a.refund_key,a.currency,a.total_minor,a.created_at,a.expires_at,a.state,
        a.session_id,a.payment_id,a.paid_at,a.refund_id,a.refund_started_at,
        EXISTS (SELECT 1 FROM public.checkout_completion_observations AS o
-               WHERE o.facility_id=a.facility_id AND o.reservation_id=a.reservation_id) AS completion_observed
+               WHERE o.facility_id=a.facility_id AND o.reservation_id=a.reservation_id) AS completion_observed,
+       e.charge_digest,
+       EXISTS (SELECT 1 FROM public.checkout_refund_evidence AS r
+               WHERE r.facility_id=a.facility_id AND r.reservation_id=a.reservation_id AND r.kind='observed') AS refund_observed
 FROM public.checkout_attempts AS a
+LEFT JOIN public.checkout_refund_evidence AS e
+  ON e.facility_id=a.facility_id AND e.reservation_id=a.reservation_id AND e.kind='charge'
 WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id) AND a.user_id=sqlc.arg(user_id)
 FOR UPDATE OF a;
 
@@ -480,6 +485,15 @@ WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservat
   AND a.state IN ('open','payment_unresolved')
   AND (a.payment_id IS NULL OR sqlc.narg(payment_id)::text IS NULL OR a.payment_id=sqlc.narg(payment_id))
 RETURNING create_key;
+
+-- name: AddCheckoutRefundEvidence :one
+INSERT INTO public.checkout_refund_evidence (facility_id,reservation_id,kind,charge_digest)
+SELECT a.facility_id,a.reservation_id,sqlc.arg(kind)::text,sqlc.narg(charge_digest)::bytea
+FROM public.checkout_attempts AS a
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+  AND a.refund_key=sqlc.arg(refund_key) AND a.payment_id=sqlc.arg(payment_id)
+  AND a.state IN ('refunding','refund_pending') AND a.reservation_status='pending_payment'
+RETURNING reservation_id;
 
 -- name: RecordCheckoutRefund :one
 UPDATE public.checkout_attempts AS a SET state=sqlc.arg(next_state),refund_id=sqlc.arg(refund_id)

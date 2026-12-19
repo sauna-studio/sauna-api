@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 import Logging
 import PostgresNIO
@@ -129,6 +130,28 @@ struct CheckoutTransaction: Sendable {
             try await apply(InventoryQueries.recordCheckoutSession(sessionID: snapshot.sessionID, facilityID: facilityID,
                 reservationID: reservationID, createKey: attempt.order.createKey))
         }
+    }
+
+    func observeRefund(for attempt: CheckoutAttempt) async throws {
+        guard !attempt.row.refundObserved else { return }
+        try await apply(InventoryQueries.addCheckoutRefundEvidence(kind: "observed", chargeDigest: nil,
+            facilityID: facilityID, reservationID: reservationID, refundKey: attempt.row.refundKey,
+            paymentID: attempt.row.paymentID))
+    }
+
+    func bindRefundCharge(_ id: String, for attempt: CheckoutAttempt) async throws {
+        guard CheckoutAttempt.validID(id, prefix: "ch_") else { throw InventoryError.unavailable }
+        // Compare across facilities without storing the raw provider ID.
+        let digest = Data(SHA256.hash(data: Data(("sauna-test-charge-v1|" + id).utf8)))
+        if let stored = attempt.row.chargeDigest {
+            guard stored == digest else { throw InventoryError.unavailable }
+            return
+        }
+        // Pending refunds created before charge tracking require staff review.
+        guard attempt.row.state == "refunding" else { throw InventoryError.unavailable }
+        try await apply(InventoryQueries.addCheckoutRefundEvidence(kind: "charge", chargeDigest: digest,
+            facilityID: facilityID, reservationID: reservationID, refundKey: attempt.row.refundKey,
+            paymentID: attempt.row.paymentID))
     }
 
     func appendRefundHistory(_ state: String, for attempt: CheckoutAttempt) async throws {

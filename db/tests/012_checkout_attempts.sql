@@ -29,6 +29,30 @@ BEGIN
             )
        ) THEN RAISE EXCEPTION 'Unexpected checkout observation privileges';
     END IF;
+    target := 'public.checkout_refund_evidence';
+    IF has_table_privilege(target,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+       OR EXISTS (
+            SELECT 1 FROM pg_attribute WHERE attrelid=target AND attnum>0 AND NOT attisdropped AND (
+                has_column_privilege(target,attnum,'SELECT') IS DISTINCT FROM
+                    (attname IN ('facility_id','reservation_id','kind','charge_digest'))
+                OR has_column_privilege(target,attnum,'INSERT') IS DISTINCT FROM
+                    (attname IN ('facility_id','reservation_id','kind','charge_digest'))
+                OR has_column_privilege(target,attnum,'UPDATE,REFERENCES')
+            )
+       ) THEN RAISE EXCEPTION 'Unexpected refund evidence privileges';
+    END IF;
+END $$;
+
+CREATE FUNCTION pg_temp.reject_evidence(site uuid, booking uuid, evidence_kind text, digest bytea, expected text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE actual text;
+BEGIN
+    INSERT INTO public.checkout_refund_evidence(facility_id,reservation_id,kind,charge_digest)
+        VALUES (site,booking,evidence_kind,digest);
+    RAISE EXCEPTION 'Invalid refund evidence accepted for %', expected;
+EXCEPTION WHEN check_violation OR foreign_key_violation OR unique_violation THEN
+    GET STACKED DIAGNOSTICS actual = CONSTRAINT_NAME;
+    IF actual <> expected THEN RAISE EXCEPTION 'Expected %, got %', expected, actual; END IF;
 END $$;
 
 CREATE FUNCTION pg_temp.reject_checkout(entry public.checkout_attempts, changes jsonb, expected text)
@@ -87,6 +111,7 @@ DECLARE
     started timestamptz := '2030-01-01 08:02+09';
     deadline timestamptz := started + interval '15 minutes';
     before_deadline timestamptz := deadline - interval '1 microsecond';
+    charge bytea := decode(repeat('ab',32),'hex');
     entry public.checkout_attempts;
 BEGIN
     INSERT INTO public.users(id) VALUES (customer), (other_customer);
@@ -106,6 +131,30 @@ BEGIN
         VALUES (a,booking,customer,'pending_payment',gen_random_uuid(),gen_random_uuid(),'JPY',100,deadline,started)
         RETURNING * INTO entry;
     IF entry.state <> 'creating' THEN RAISE EXCEPTION 'Unexpected initial state'; END IF;
+    PERFORM pg_temp.reject_evidence(b,booking,'observed',NULL,'checkout_evidence_attempt_fk');
+    PERFORM pg_temp.reject_evidence(a,booking,'other',NULL,'checkout_evidence_kind_valid');
+    PERFORM pg_temp.reject_evidence(a,booking,'charge',NULL,'checkout_evidence_kind_valid');
+    PERFORM pg_temp.reject_evidence(a,booking,'charge',substring(charge for 31),'checkout_evidence_kind_valid');
+    PERFORM pg_temp.reject_evidence(a,booking,'observed',charge,'checkout_evidence_kind_valid');
+    BEGIN
+        INSERT INTO public.checkout_refund_evidence VALUES (a,booking,'observed',NULL,started);
+        RAISE EXCEPTION 'App supplied the refund observation time';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    INSERT INTO public.checkout_refund_evidence(facility_id,reservation_id,kind,charge_digest)
+        VALUES (a,booking,'charge',charge), (a,booking,'observed',NULL);
+    PERFORM pg_temp.reject_evidence(a,booking,'observed',NULL,'checkout_refund_evidence_pkey');
+    PERFORM pg_temp.reject_evidence(a,booking,'charge',decode(repeat('cd',32),'hex'),'checkout_refund_evidence_pkey');
+    BEGIN
+        UPDATE public.checkout_refund_evidence SET charge_digest=NULL WHERE facility_id=a AND kind='observed';
+        RAISE EXCEPTION 'App modified refund evidence';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        DELETE FROM public.checkout_refund_evidence WHERE facility_id=a;
+        RAISE EXCEPTION 'App removed refund evidence';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
     BEGIN
         INSERT INTO public.checkout_completion_observations(facility_id,reservation_id) VALUES (b,booking);
         RAISE EXCEPTION 'Observed an attempt from another facility';
@@ -167,6 +216,8 @@ BEGIN
                                          currency,total_minor,expires_at,created_at)
         SELECT facility_id,reservation_id,user_id,reservation_status,gen_random_uuid(),gen_random_uuid(),'JPY',100,deadline,started
         FROM public.reservation_holds WHERE facility_id IN (b,c);
+    PERFORM pg_temp.reject_evidence(b,booking,'charge',charge,'checkout_evidence_charge_unique');
+    INSERT INTO public.checkout_refund_evidence(facility_id,reservation_id,kind) VALUES (b,booking,'observed');
     PERFORM pg_temp.reject_expiration(a);
     PERFORM pg_temp.reject_result(a,'{"state":"open"}','checkout_session_valid');
     PERFORM pg_temp.reject_result(a,'{"state":"payment_unresolved"}','checkout_session_valid');

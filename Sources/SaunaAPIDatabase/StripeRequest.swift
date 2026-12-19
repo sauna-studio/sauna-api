@@ -44,6 +44,17 @@ struct StripeResponse: Sendable, CustomStringConvertible, CustomDebugStringConve
     let body: Data
     var description: String { "StripeResponse(<redacted>)" }
     var debugDescription: String { description }
+
+    func decode<T: Decodable>(_ type: T.Type) throws -> T {
+        do {
+            let value = try JSONDecoder().decode(type, from: body)
+            try Task.checkCancellation()
+            return value
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw InventoryError.unavailable
+        }
+    }
 }
 
 protocol StripeTransport: Sendable {
@@ -55,15 +66,20 @@ extension StripeTransport {
         _ request: StripeRequest, as type: Response.Type, maximumBytes: Int = 65_536,
         unsignedIntegersAt paths: [[String]]
     ) async throws -> Response {
+        try await validatedResponse(request, maximumBytes: maximumBytes, unsignedIntegersAt: paths).decode(type)
+    }
+
+    func validatedResponse(
+        _ request: StripeRequest, maximumBytes: Int = 65_536, unsignedIntegersAt paths: [[String]]
+    ) async throws -> StripeResponse {
         do {
             try Task.checkCancellation()
             let response = try await send(request)
             try Task.checkCancellation()
             guard response.status == 200 else { throw InventoryError.unavailable }
             try rejectDuplicateJSONProperties(response.body, maximumBytes: maximumBytes, unsignedIntegersAt: paths)
-            let value = try JSONDecoder().decode(type, from: response.body)
             try Task.checkCancellation()
-            return value
+            return response
         } catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             // Neither upstream errors nor decoder diagnostics are safe to log.
