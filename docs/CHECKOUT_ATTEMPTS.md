@@ -14,7 +14,7 @@
 
 注文と返金の通貨コード、再照会や返金の対象となる決済IDは保存済みの値とバイト単位で照合する。注文の通貨が一致しなければ新たな決済画面IDを記録せず、URLも返さない。返金結果の通貨や決済IDが一致しない場合は在庫を維持する。同じ返金キーまたは記録済みの返金IDで再照会し、全額返金の成功を確認してから解放する。
 
-`CheckoutCoordinator` は外部接続を持たず、試験から対象施設と予約を明示して実行する。試行がある予約の決済状態は `checkout_attempts` を参照する。`reservation_holds.payment_status` は予約作成時に設定したままであり、これだけを根拠に本人取消・[定期解放](INVENTORY_EXPIRY.md)は行えない。
+`CheckoutCoordinator` は、指定した施設の予約1件を照合する。試行がある予約の決済状態は `checkout_attempts` を参照する。`reservation_holds.payment_status` は予約作成時に設定したままであり、これだけを根拠に本人取消・[定期解放](INVENTORY_EXPIRY.md)は行えない。
 
 | 試行の状態 | 対応 |
 | --- | --- |
@@ -29,14 +29,23 @@
 
 返金の再送は開始から23時間未満に限り、以後は照合のみを行う。支払い・返金処理の途中でDB接続を保持しない。結果の反映時には改めて対象をロックし、完了済みの状態を遅れて届いた応答で上書きしない。
 
+## 施設ごとの巡回
+
+[API #130](https://github.com/sauna-studio/sauna-api/issues/130) では、試験から信頼済みの施設1件と模擬ゲートウェイを渡し、`CheckoutReconciliationScheduler` を実行する。サーバーの通常起動時には登録しない。
+
+1. `CheckoutReconciliationStore` は、通知の有無にかかわらず、支払い待ち予約のうち `creating`、`open`、`payment_unresolved`、`refunding`、`refund_pending` の試行を予約 ID の昇順に選ぶ。結果が確定した注文と、スタッフ対応が必要な返金失敗は対象外。
+2. 予約 ID を最大33件取得し、接続を返してから先頭32件までを順に処理する。各予約の照合では改めてロックを取り、最新の状態を確認する。33件目があれば、次回は32件目の ID より後を読み直す。位置を別施設に転用することはできない。
+3. 1件の処理が10秒に達したらキャンセルを要求する。通信側がキャンセルを受け付けて子タスクが終了するまで待つ。個別の失敗は件数だけ記録して次の予約に進む。入金時刻が不明な場合や返金保留は処理エラーに含めず、次の巡回で再照会する。巡回自体がキャンセルされた場合は後続の要求を開始しない。
+4. 候補の読み取りに失敗した場合は前回の位置を維持する。末尾まで到達した場合と再起動後は先頭から再開する。空のページでも後続がある場合でも次の読み取りまで5秒待つ。ログには件数と固定文だけを残す。
+
 ## 検証と残作業
 
 ```sh
-.venv/bin/python scripts/local_integration_db.py --filter 'CheckoutHTTPTests|CheckoutEventTests|SignedStripeDeliveryTests|InventoryExpiryTests|ReservationHTTPTests'
+.venv/bin/python scripts/local_integration_db.py --filter 'CheckoutHTTPTests|CheckoutReconciliationSchedulerTests|CheckoutEventTests|SignedStripeDeliveryTests|InventoryExpiryTests|ReservationHTTPTests'
 .venv/bin/python scripts/migration_ci.py --runtime apple --base "$(git rev-parse origin/main)"
 ```
 
-実Stripeのクライアント、正確な決済成立時刻と注文・返金の照合手段は #24 に残る。外部受付と予約確定は #25、定期照合と監査は #26、支払い済み予約の通常取消は #27 で扱う。現在のDB制約は決済試行のある予約の確定を許可しない。署名済み決済の検証と専用権限を追加するときに変更する。
+実Stripeのクライアント、正確な決済成立時刻と注文・返金の照合手段は #24 に残る。外部受付と予約確定は #25、運用環境での定期実行・監査・手動復旧は #26、支払い済み予約の通常取消は #27 で扱う。現在のDB制約は決済試行のある予約の確定を許可しない。署名済み決済の検証と専用権限を追加するときに変更する。
 
 ## 通知の署名と時刻の照合
 
@@ -65,7 +74,7 @@
 
 新しい入金の記録と受領は同じ DB 取引で行う。未照合の入金は `payment_unresolved` で在庫を保護し、未払い通知や古い失効照会でも維持する。同じ決済の成功を別のイベントが伝えても、判定済みの状態を戻さない。受領処理自体は決済先を呼び出さない。テストでは別途 `CheckoutCoordinator` に模擬応答を渡し、成立時刻に応じた判断を確認する。未入金で失効が完了した後の入金通知は競合として拒否し、再取得や自動確定は行わない。
 
-使い捨て DB の試験では、並行した8件の再送、未払い完了から非同期入金への遷移、失効照会との競合、返金完了後の再送、別の決済試行との ID 衝突時のロールバックと再送を確認する。コミット応答が失われる障害の注入、実際の配信・受付、定期実行は含まない。
+使い捨て DB の試験では、並行した8件の再送、未払い完了から非同期入金への遷移、失効照会との競合、返金完了後の再送、別の決済試行との ID 衝突時のロールバックと再送を確認する。コミット応答が失われる障害の注入、実際の配信・受付は含まない。
 
 ## 失効要求前の再確認
 
