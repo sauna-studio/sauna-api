@@ -1,0 +1,4 @@
+-- Create "checkout_confirmation_roles" table
+CREATE TABLE "checkout_confirmation_roles" ("role_oid" bigint NOT NULL, "role_name" text NOT NULL, "facility_id" uuid NOT NULL, "enabled" boolean NOT NULL DEFAULT false, PRIMARY KEY ("role_oid"), CONSTRAINT "checkout_confirmation_roles_role_name_key" UNIQUE ("role_name"), CONSTRAINT "checkout_confirmation_roles_facility_id_fkey" FOREIGN KEY ("facility_id") REFERENCES "facilities" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION, CONSTRAINT "confirmation_role_name_valid" CHECK ((octet_length(role_name) >= 1) AND (octet_length(role_name) <= 63)), CONSTRAINT "confirmation_role_oid_valid" CHECK ((role_oid >= 1) AND (role_oid <= '4294967295'::bigint)));
+-- Create index "confirmation_roles_facility_idx" to table: "checkout_confirmation_roles"
+CREATE INDEX "confirmation_roles_facility_idx" ON "checkout_confirmation_roles" ("facility_id");

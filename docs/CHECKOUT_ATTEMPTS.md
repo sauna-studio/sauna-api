@@ -63,6 +63,14 @@
 
 DB の制約は外部応答の真偽や複数の履歴の順序を判定しない。[ADR-0042](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0042-checkout-confirmation.md) の専用接続からの独立照合、停止記録の再検査と確定を直列化する取引および支払済み予約の表示は後続で扱う。
 
+## 担当施設の入金確定候補
+
+[ADR-0043](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0043-checkout-confirmation-authority.md) に従い、[候補取得関数](../db/confirmation/001_candidates.sql)は接続ロールの OID と名前、登録の有効状態、施設を同じ文で再検査する。分離レベルは READ COMMITTED に限定する。[隔離試験](LOCAL_MIGRATIONS.md)の専用接続にだけ関数の実行を許す。
+
+支払い待ちの予約と仮押さえについて、同じ試行の成功通知と期限内入金が揃い、確定や停止の履歴、返金の記録がないものを取得する。見積もりの有効期限と入金期限は異なる。通知の到着が遅れても、成立時刻が入金期限より前なら抽出できる。予約 ID とイベント ID の順で1〜50件ずつ取得し、最終行の両 ID を次回に渡す。通知の追加や状態変更で前のページに入った候補は次の走査で扱う。
+
+候補は入金や在庫状態の最終確認には使わない。専用ワーカーからの呼出し、外部との独立照合、ロック後の明細・割当・停止記録の再検査と状態変更は後続で扱う。
+
 ## Stripe の作成・取得・失効の模擬通信
 
 [#139](https://github.com/sauna-studio/sauna-api/issues/139) では `StripeCheckoutGateway` にテスト用の `StripeTransport` だけを注入する。対象は [API 版](https://docs.stripe.com/api/versioning) `2026-12-16.endive` の [公開スキーマ](https://github.com/stripe/openapi/blob/6354f2762cfe3f9ed2546af8c476de6b35fb8234/openapi/spec3.sdk.json) のうち、サーバーが送るフォームと検証に必要な応答項目である。Webhook のイベントの受理版は別に管理する。

@@ -474,6 +474,18 @@ CREATE TABLE public.checkout_event_receipts (
 );
 CREATE INDEX checkout_receipt_target_idx ON public.checkout_event_receipts (facility_id, reservation_id);
 
+-- A role can be dropped and recreated under the same name. Resolve its
+-- current OID and exact name at every use, including pooled connections.
+CREATE TABLE public.checkout_confirmation_roles (
+    role_oid bigint PRIMARY KEY,
+    role_name text NOT NULL UNIQUE,
+    facility_id uuid NOT NULL REFERENCES public.facilities (id),
+    enabled boolean NOT NULL DEFAULT false,
+    CONSTRAINT confirmation_role_oid_valid CHECK (role_oid BETWEEN 1 AND 4294967295),
+    CONSTRAINT confirmation_role_name_valid CHECK (octet_length(role_name) BETWEEN 1 AND 63)
+);
+CREATE INDEX confirmation_roles_facility_idx ON public.checkout_confirmation_roles (facility_id);
+
 -- The normal app can write both a receipt and an attempt. The independent
 -- confirmer must bind its own verification to their exact payment facts.
 CREATE UNIQUE INDEX checkout_paid_receipt_idx ON public.checkout_event_receipts
