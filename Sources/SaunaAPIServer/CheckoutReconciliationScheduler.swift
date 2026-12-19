@@ -24,7 +24,16 @@ extension CheckoutConfirmationRunner.Batch: CheckoutPollBatch {
     }
 }
 
+extension CheckoutReceiptRecovery.Batch: CheckoutPollBatch {
+    func report(to logger: Logger) {
+        if failed > 0 || missingReference > 0 {
+            logger.warning("Checkout receipt recovery attempted \(attempted), missing a reference \(missingReference), failed \(failed).")
+        }
+    }
+}
+
 typealias CheckoutReconciliationScheduler = CheckoutScheduler<CheckoutReconciliationStore.Batch>
+typealias CheckoutReceiptRecoveryScheduler = CheckoutScheduler<CheckoutReceiptRecovery.Batch>
 typealias CheckoutConfirmationScheduler = CheckoutScheduler<CheckoutConfirmationRunner.Batch>
 
 struct CheckoutScheduler<Batch: CheckoutPollBatch>: Service {
@@ -38,6 +47,10 @@ struct CheckoutScheduler<Batch: CheckoutPollBatch>: Service {
 
     init(runner: CheckoutConfirmationRunner) where Batch == CheckoutConfirmationRunner.Batch {
         self.init(reconcile: { try await runner.reconcile(after: $0) }, sleep: { try await Task.sleep(for: $0) })
+    }
+
+    init(recovery: CheckoutReceiptRecovery) where Batch == CheckoutReceiptRecovery.Batch {
+        self.init(reconcile: { try await recovery.reconcile(after: $0) }, sleep: { try await Task.sleep(for: $0) })
     }
 
     init(reconcile: @escaping @Sendable (Cursor?) async throws -> Batch,

@@ -68,10 +68,10 @@ BEGIN
             VALUES (site,booking,customer,'pending_payment',('50000000-0000-4000-8000-' || lpad(n::text,12,'0'))::uuid,
                     gen_random_uuid(),'JPY',1000,deadline,start_time+interval '123456 microseconds',
                     'paid_on_time',session_ref,payment_ref,start_time);
-        INSERT INTO public.checkout_event_receipts(event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id)
-            VALUES ('evt_effect_'||n,site,booking,session_ref,'checkout.session.completed',true,payment_ref),
-                   ('evt_again_'||n,site,booking,session_ref,'checkout.session.async_payment_succeeded',true,payment_ref),
-                   ('evt_unpaid_'||n,site,booking,session_ref,'checkout.session.completed',false,payment_ref);
+        INSERT INTO public.checkout_event_receipts(event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id,recovered)
+            VALUES ('evt_effect_'||n,site,booking,session_ref,'checkout.session.completed',true,payment_ref,n=5),
+                   ('evt_again_'||n,site,booking,session_ref,'checkout.session.async_payment_succeeded',true,payment_ref,false),
+                   ('evt_unpaid_'||n,site,booking,session_ref,'checkout.session.completed',false,payment_ref,false);
 
         day_start := start_time + n*interval '72 hours';
         FOR i IN 1..3 LOOP

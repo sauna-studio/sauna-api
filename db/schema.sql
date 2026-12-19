@@ -458,6 +458,8 @@ CREATE TABLE public.checkout_event_receipts (
     paid boolean NOT NULL,
     payment_id text,
     received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    recovered boolean NOT NULL DEFAULT false,
+    CONSTRAINT checkout_recovery_paid CHECK (NOT recovered OR paid),
     CONSTRAINT checkout_receipt_target_fk FOREIGN KEY (facility_id, reservation_id, session_id)
         REFERENCES public.checkout_attempts (facility_id, reservation_id, session_id),
     CONSTRAINT checkout_receipt_identifiers_valid CHECK (

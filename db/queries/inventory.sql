@@ -407,6 +407,47 @@ WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_status='pending_paym
 ORDER BY a.reservation_id
 LIMIT sqlc.arg(page_size)::integer;
 
+-- name: MissingCheckoutReceipts :many
+-- A paid receipt for a different payment requires investigation. An
+-- earlier unpaid snapshot alone is not a reason to suppress recovery.
+-- The locked recheck must compare the entire order even when the same
+-- payment was received during the lookup.
+SELECT a.facility_id,a.reservation_id,a.user_id,h.id AS hold_id,q.id AS quote_id,a.create_key,
+       a.currency,a.total_minor,a.session_id::text AS session_id,a.payment_id::text AS payment_id,
+       (extract(epoch FROM a.created_at)*1000000)::bigint AS created_microseconds,
+       (extract(epoch FROM a.expires_at)*1000000)::bigint AS expires_microseconds,
+       (extract(epoch FROM a.paid_at)*1000000)::bigint AS paid_microseconds
+FROM public.checkout_attempts AS a
+JOIN public.reservation_holds AS l
+  ON l.facility_id=a.facility_id AND l.reservation_id=a.reservation_id AND l.user_id=a.user_id
+JOIN public.reservations AS r
+  ON r.facility_id=l.facility_id AND r.id=l.reservation_id AND r.user_id=l.user_id
+JOIN public.inventory_holds AS h
+  ON h.facility_id=l.facility_id AND h.id=l.hold_id AND h.user_id=l.user_id
+JOIN public.cart_quotes AS q
+  ON q.facility_id=h.facility_id AND q.id=h.quote_id AND q.user_id=h.user_id
+WHERE a.facility_id=sqlc.arg(facility_id)
+  AND (sqlc.narg(after_id)::uuid IS NULL OR a.reservation_id>sqlc.narg(after_id))
+  AND (sqlc.narg(only_id)::uuid IS NULL OR a.reservation_id=sqlc.narg(only_id))
+  AND a.reservation_status='pending_payment' AND a.state='paid_on_time'
+  AND h.state='pending_payment' AND r.status='pending_payment'
+  AND l.reservation_status='pending_payment' AND l.payment_status='not_started'
+  AND r.total_minor=a.total_minor AND q.total_minor=a.total_minor
+  AND r.currency=a.currency AND q.currency=a.currency AND h.expires_at=a.expires_at
+  AND h.created_at<=r.created_at AND r.created_at<=a.created_at
+  AND h.created_at>=date_trunc('second',q.issued_at) AND h.created_at<q.expires_at
+  AND a.created_at>to_timestamp(0) AND a.created_at<=statement_timestamp()
+  AND extract(epoch FROM a.expires_at)*1000000<=9223372036854775807
+  AND a.paid_at>=date_trunc('second',a.created_at) AND a.paid_at<=statement_timestamp()
+  AND a.paid_at<a.expires_at AND a.session_id IS NOT NULL AND a.payment_id IS NOT NULL
+  AND NOT EXISTS (SELECT FROM public.checkout_event_receipts AS e
+                  WHERE e.facility_id=a.facility_id AND e.reservation_id=a.reservation_id AND e.paid
+                    AND (sqlc.narg(only_id)::uuid IS NULL OR e.payment_id IS DISTINCT FROM a.payment_id))
+  AND NOT EXISTS (SELECT FROM public.checkout_refund_evidence AS x
+                  WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
+ORDER BY a.reservation_id
+LIMIT sqlc.arg(page_size)::integer;
+
 -- name: LockCheckoutFacility :one
 SELECT l.hold_id,l.user_id FROM public.facilities AS f
 JOIN public.reservation_holds AS l ON l.facility_id=f.id
@@ -528,6 +569,23 @@ INSERT INTO public.checkout_event_receipts
     (event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id)
 VALUES (sqlc.arg(event_id),sqlc.arg(facility_id),sqlc.arg(reservation_id),sqlc.arg(session_id),
         sqlc.arg(event_type),sqlc.arg(paid),sqlc.narg(payment_id))
+ON CONFLICT (event_id) DO NOTHING
+RETURNING event_id;
+
+-- name: InsertRecoveredReceipt :one
+-- A repeatable snapshot could miss a different event that committed
+-- while we waited for the reservation locks.
+INSERT INTO public.checkout_event_receipts
+    (event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id,recovered)
+SELECT sqlc.arg(event_id)::text, a.facility_id, a.reservation_id, a.session_id,
+       sqlc.arg(event_type)::text, true, a.payment_id, true
+FROM public.checkout_attempts AS a
+WHERE current_setting('transaction_isolation')='read committed'
+  AND a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+  AND a.session_id=sqlc.arg(session_id)::text AND a.payment_id=sqlc.arg(payment_id)::text
+  AND a.state='paid_on_time' AND a.reservation_status='pending_payment'
+  AND NOT EXISTS (SELECT FROM public.checkout_event_receipts AS e
+                  WHERE e.facility_id=a.facility_id AND e.reservation_id=a.reservation_id AND e.paid)
 ON CONFLICT (event_id) DO NOTHING
 RETURNING event_id;
 

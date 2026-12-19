@@ -13,7 +13,7 @@ BEGIN
        OR EXISTS (
             SELECT 1 FROM pg_attribute WHERE attrelid=target AND attnum>0 AND NOT attisdropped
             AND has_column_privilege(target,attnum,'INSERT') IS DISTINCT FROM
-                (attname IN ('event_id','facility_id','reservation_id','session_id','event_type','paid','payment_id'))
+                (attname IN ('event_id','facility_id','reservation_id','session_id','event_type','paid','payment_id','recovered'))
        ) THEN RAISE EXCEPTION 'Unexpected checkout receipt privileges';
     END IF;
 END $$;
@@ -22,8 +22,8 @@ CREATE FUNCTION pg_temp.reject_receipt(entry public.checkout_event_receipts, cha
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE actual text;
 BEGIN
-    INSERT INTO public.checkout_event_receipts(event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id)
-        SELECT event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id
+    INSERT INTO public.checkout_event_receipts(event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id,recovered)
+        SELECT event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id,recovered
         FROM jsonb_populate_record(entry,changes);
     RAISE EXCEPTION 'Invalid receipt accepted for %', expected;
 EXCEPTION WHEN check_violation OR foreign_key_violation OR unique_violation THEN
@@ -100,6 +100,25 @@ BEGIN
                                    'checkout_event_receipts_pkey');
 
     entry.event_id := 'evt_other';
+    IF entry.recovered IS DISTINCT FROM false THEN RAISE EXCEPTION 'Incorrect receipt origin'; END IF;
+    PERFORM pg_temp.reject_receipt(entry,'{"paid":false,"recovered":true}','checkout_recovery_paid');
+    BEGIN
+        INSERT INTO public.checkout_event_receipts(event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id,recovered)
+            VALUES ('evt_no_origin',a,booking,'cs_test_a','checkout.session.completed',true,'pi_retry',NULL);
+        RAISE EXCEPTION 'Missing receipt origin accepted';
+    EXCEPTION WHEN not_null_violation THEN
+        GET STACKED DIAGNOSTICS actual = COLUMN_NAME;
+        IF actual IS DISTINCT FROM 'recovered' THEN RAISE; END IF;
+    END;
+    INSERT INTO public.checkout_event_receipts(event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id,recovered)
+        VALUES ('evt_recovered',a,booking,'cs_test_a','checkout.session.completed',true,'pi_retry',true);
+    IF NOT EXISTS (SELECT FROM public.checkout_event_receipts WHERE event_id='evt_recovered'
+                   AND recovered AND isfinite(received_at)) THEN RAISE EXCEPTION 'Missing recovery receipt'; END IF;
+    BEGIN
+        UPDATE public.checkout_event_receipts SET recovered=false WHERE event_id='evt_recovered';
+        RAISE EXCEPTION 'App rewrote the origin of a receipt';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
     PERFORM pg_temp.reject_receipt(entry,jsonb_build_object('facility_id',b),'checkout_receipt_target_fk');
     PERFORM pg_temp.reject_receipt(entry,jsonb_build_object('reservation_id',other_booking),'checkout_receipt_target_fk');
     PERFORM pg_temp.reject_receipt(entry,'{"session_id":"cs_test_other"}','checkout_receipt_target_fk');
