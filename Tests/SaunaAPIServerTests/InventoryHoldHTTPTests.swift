@@ -97,6 +97,7 @@ extension CartFixture {
     }
 
     func raceBehindFacilityLock(
+        beforeUnlock: PostgresQuery? = nil,
         _ first: @escaping @Sendable () async throws -> TestResponse,
         _ second: @escaping @Sendable () async throws -> TestResponse
     ) async throws -> [TestResponse] {
@@ -128,7 +129,10 @@ extension CartFixture {
                     if waiting == 2 { break }
                     try await Task.sleep(for: .milliseconds(20))
                 } while ContinuousClock.now < deadline
-                #expect(waiting == 2)
+                try #require(waiting == 2)
+                if let beforeUnlock {
+                    _ = try await blocker.query(beforeUnlock, logger: logger).collect()
+                }
             }
             var responses: [TestResponse] = []
             for try await response in group { responses.append(response) }

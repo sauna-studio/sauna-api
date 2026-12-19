@@ -106,6 +106,14 @@ python scripts/local_integration_db.py --confirmation-worker
 
 実際の外部決済や本番への適用は検証していない。ソケット専用のマイグレーション試験と通常・制限権限の統合試験も、それぞれ別途実行する。
 
+## 予約時の取消規定
+
+[#180](https://github.com/sauna-studio/sauna-api/issues/180) は施設の版を `facility_cancellation_policies`、新規予約の規定を `reservation_cancellation_terms` に保存する。複合外部キーで施設・予約・本人・作成時刻と、施設・発効時刻・両規定を照合する。後者は NULL を一部だけ含むと外部キーの検査を受けないため、全項目の有無を CHECK でも検査する。未来の版を参照できない。既存予約のデータは補完しない。
+
+通常アプリは版を参照し、保存行を参照・追加できる。保存行の予約作成時刻は指定できず、親の予約 ID・施設 ID・作成時刻を変更できない。直接 SQL を実行できる主体が新規予約に古い有効版や版なしを割り当てることまでは防げない。[最新版の選択](CANCELLATION_PRICING.md#予約に適用する規定) は予約を保存する SQL が行う。保存行単独で返金を許可しない。
+
+[SQL 試験](../db/tests/018_reservation_cancellation_terms.sql) は使い捨て DB に管理者が固定の合成規定を用意し、通常のアプリ接続で制約と列権限を検証する。Swift 統合試験の一般の使い捨て環境だけに、規定の追加・削除、保存行の削除、旧予約の同時刻ページングを再現するための作成時刻更新を許可する。
+
 ## 画面 ID の照合前に受け取った完了情報
 
 [#141](https://github.com/sauna-studio/sauna-api/issues/141) の `checkout_completion_observations` は、決済試行と同じ施設・予約の組に限って1行を保持する。DB が最初の記録時刻を付ける。[一覧からの復旧](CHECKOUT_ATTEMPTS.md)で画面 ID の照合を終える前に通信が切れても、後の未払い応答で解放しないために参照する。既存の試行の制約・権限は変更しない。

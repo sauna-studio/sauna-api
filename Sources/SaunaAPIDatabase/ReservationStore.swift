@@ -27,8 +27,9 @@ struct ReservationStore: Sendable {
         case ("held", nil):
             let allocations = try await validate(hold)
             reservationID = UUID()
-            _ = try await query(InventoryQueries.insertPendingReservation(facilityID: facilityID,
-                reservationID: reservationID, userID: userID, currency: hold.currency, totalMinor: hold.totalMinor))
+            guard try await query(InventoryQueries.insertPendingReservation(facilityID: facilityID,
+                reservationID: reservationID, userID: userID, currency: hold.currency, totalMinor: hold.totalMinor)).count == 1
+            else { throw InventoryError.conflict }
             _ = try await query(InventoryQueries.linkPendingReservation(facilityID: facilityID,
                 reservationID: reservationID, userID: userID, holdID: holdID))
             let items = try await query(InventoryQueries.snapshotReservationItems(facilityID: facilityID,

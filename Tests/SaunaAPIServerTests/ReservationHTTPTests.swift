@@ -48,21 +48,22 @@ extension CartFixture {
             SELECT h.state, r.status, b.payment_status,
                    (SELECT count(*) FROM public.reservations WHERE facility_id=h.facility_id),
                    (SELECT count(*) FROM public.reservation_items WHERE facility_id=h.facility_id),
-                   (SELECT count(*) FROM public.reservation_item_positions WHERE facility_id=h.facility_id)
+                   (SELECT count(*) FROM public.reservation_item_positions WHERE facility_id=h.facility_id),
+                   (SELECT count(*) FROM public.reservation_cancellation_terms WHERE facility_id=h.facility_id)
             FROM public.inventory_holds h
             LEFT JOIN public.reservation_holds b ON b.facility_id=h.facility_id AND b.hold_id=h.id AND b.user_id=h.user_id
             LEFT JOIN public.reservations r ON r.facility_id=b.facility_id AND r.id=b.reservation_id AND r.user_id=b.user_id
             WHERE h.facility_id=\(facility) AND h.id=\(holdID) AND h.user_id=\(base.customer.session.subject.userID)
             """)
         var actual = [[Int]]()
-        for try await (state, status, paymentState, records, items, positions) in
-            rows.decode((String, String?, String?, Int, Int, Int).self) {
+        for try await (state, status, paymentState, records, items, positions, terms) in
+            rows.decode((String, String?, String?, Int, Int, Int, Int).self) {
             #expect(state == hold)
             #expect(status == reservation)
             #expect(paymentState == payment)
-            actual.append([records, items, positions])
+            actual.append([records, items, positions, terms])
         }
-        let expected = reservation == nil ? [0, 0, 0] : [1, 2, 2]
+        let expected = reservation == nil ? [0, 0, 0, 0] : [1, 2, 2, 1]
         #expect(actual == [expected])
     }
 

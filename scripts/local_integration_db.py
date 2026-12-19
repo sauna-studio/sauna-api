@@ -104,6 +104,12 @@ REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_a
 REVOKE UPDATE,DELETE ON public.reservation_item_positions FROM sauna_app;
 REVOKE INSERT,UPDATE,DELETE ON public.reservation_holds FROM sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status) ON public.reservation_holds TO sauna_app;
+REVOKE UPDATE ON public.reservations FROM PUBLIC, sauna_app;
+REVOKE UPDATE (facility_id, id, created_at) ON public.reservations FROM PUBLIC, sauna_app;
+GRANT UPDATE (user_id, status, currency, total_minor) ON public.reservations TO sauna_app;
+REVOKE ALL ON public.facility_cancellation_policies, public.reservation_cancellation_terms FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.facility_cancellation_policies, public.reservation_cancellation_terms TO sauna_app;
+GRANT INSERT (facility_id, reservation_id, user_id, policy_effective_at, customer_rule, closure_rule) ON public.reservation_cancellation_terms TO sauna_app;
 REVOKE ALL ON public.passkey_request_windows FROM PUBLIC, sauna_app;
 REVOKE ALL (profile, started_at, attempts) ON public.passkey_request_windows FROM PUBLIC, sauna_app;
 GRANT SELECT (profile, started_at, attempts) ON public.passkey_request_windows TO sauna_app;
@@ -153,6 +159,9 @@ if [[ "$audit" == fixture ]]; then
                  GRANT DELETE ON public.inventory_holds, public.inventory_hold_claims TO sauna_app;
                  GRANT DELETE ON public.reservation_holds, public.reservation_item_positions TO sauna_app;
                  GRANT UPDATE (payment_status) ON public.reservation_holds TO sauna_app;
+                 GRANT INSERT, DELETE ON public.facility_cancellation_policies TO sauna_app;
+                 GRANT DELETE ON public.reservation_cancellation_terms TO sauna_app;
+                 GRANT UPDATE (created_at) ON public.reservations TO sauna_app;
                  GRANT DELETE ON public.checkout_attempts TO sauna_app;
                  GRANT DELETE ON public.checkout_completion_observations TO sauna_app;
                  GRANT DELETE ON public.checkout_refund_evidence TO sauna_app;
