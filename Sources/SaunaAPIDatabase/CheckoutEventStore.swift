@@ -37,7 +37,7 @@ struct CheckoutEventStore: Sendable {
 
 private extension CheckoutTransaction {
     func recordReceipt(_ event: CheckoutEvent) async throws -> CheckoutEventStore.Receipt {
-        let attempt = try await receiptTarget()
+        let attempt = try await receiptTarget(reportedPaymentID: event.paymentID)
         guard attempt.row.sessionID == event.sessionID,
               attempt.order.totalMinor == event.totalMinor,
               attempt.order.currency.utf8.elementsEqual(event.currency.utf8) else { throw InventoryError.conflict }

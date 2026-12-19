@@ -66,8 +66,10 @@ struct CheckoutTransaction: Sendable {
         let hold = try InventoryQueries.LockReservationHoldRow(row: held)
         let reservation = try InventoryQueries.LockLinkedReservationRow(row: booking)
         guard reservation.id == reservationID, reservation.currency == hold.currency, reservation.totalMinor > 0,
-              reservation.totalMinor == hold.totalMinor, reservation.paymentStatus == "not_started",
-              reservation.status == hold.state else { throw InventoryError.conflict }
+              reservation.totalMinor == hold.totalMinor, reservation.status == hold.state,
+              reservation.paymentStatus == (hold.state == "confirmed" ? "paid" : "not_started") else {
+            throw InventoryError.conflict
+        }
         return Context(link: link, hold: hold, reservation: reservation)
     }
 
@@ -114,15 +116,29 @@ struct CheckoutTransaction: Sendable {
         return try await load(context)
     }
 
-    func receiptTarget() async throws -> CheckoutAttempt {
-        // A retry of an already recorded event can arrive after the booking
-        // expired or was fully refunded. Only the reconciler needs an active hold.
+    func receiptTarget(reportedPaymentID: String?) async throws -> CheckoutAttempt {
         let context = try await lock(userID: nil)
-        guard context.reservation.checkoutStarted,
-              context.hold.state == "pending_payment" || context.hold.state == "expired" else {
+        guard context.reservation.checkoutStarted else { throw InventoryError.conflict }
+        switch context.hold.state {
+        case "pending_payment", "expired":
+            return try await load(context)
+        case "confirmed":
+            // An unpaid event stored before confirmation may describe another
+            // payment. Check even an exact redelivery against the final payment.
+            let attempt = try await load(context)
+            guard attempt.row.state == "paid_on_time", let paidAt = attempt.row.paidAt,
+                  paidAt.timeIntervalSince1970 >= attempt.row.createdAt.timeIntervalSince1970.rounded(.down),
+                  paidAt < attempt.order.expiresAt,
+                  let known = attempt.row.paymentID, CheckoutAttempt.validID(known, prefix: "pi_"),
+                  reportedPaymentID == nil || reportedPaymentID == known,
+                  let clock = try await query(CatalogQueries.cartClock()).first,
+                  paidAt <= (try CatalogQueries.CartClockRow(row: clock)).sampledAt else {
+                throw InventoryError.conflict
+            }
+            return attempt
+        default:
             throw InventoryError.conflict
         }
-        return try await load(context)
     }
 
     func recordSession(_ snapshot: CheckoutSnapshot, for attempt: CheckoutAttempt) async throws {
