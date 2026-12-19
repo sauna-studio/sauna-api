@@ -4,6 +4,19 @@ import yaml
 
 
 class AuthenticationContractTests(unittest.TestCase):
+    def test_passkey_attempts_distinguish_rate_limit_from_unavailable(self):
+        document = yaml.safe_load((Path(__file__).parents[1] / 'Sources/SaunaAPIContract/openapi.yaml').read_text())
+        for ceremony in ['authentication', 'registration']:
+            for step in ['options', 'finish']:
+                operation = document['paths'][f'/auth/passkeys/{ceremony}/{step}']['post']
+                for code in ['429', '503']:
+                    response = operation['responses'][code]
+                    self.assertEqual(response['content']['application/problem+json']['schema'],
+                                     {'$ref': '#/components/schemas/AuthenticationProblem'})
+        problem = document['components']['schemas']['AuthenticationProblem']
+        self.assertFalse(problem['additionalProperties'])
+        self.assertTrue({429, 503} <= set(problem['properties']['status']['enum']))
+
     def test_csrf_is_required_only_after_session_issuance(self):
         document = yaml.safe_load((Path(__file__).parents[1] / 'Sources/SaunaAPIContract/openapi.yaml').read_text())
         for path, methods in document['paths'].items():

@@ -3,6 +3,7 @@ import OpenAPIHummingbird
 import OpenAPIRuntime
 import SaunaAPIContract
 import SaunaAPIDatabase
+import SaunaAPIIdentity
 public import ServiceLifecycle
 
 public func makeApplication(
@@ -25,7 +26,12 @@ func makeApplication(
   let router = Router()
   var middlewares: [any ServerMiddleware] = []
   if traceHTTP { middlewares.append(LocalHTTPTracingMiddleware()) }
-  middlewares += [StripeWebhookMiddleware(receiver: checkoutWebhook), AuthTransportMiddleware(), PublicErrorMiddleware()]
+  let shared = api.authenticationClient.map { PasskeyRequestLimiter(client: $0) }
+  middlewares += [
+    StripeWebhookMiddleware(receiver: checkoutWebhook),
+    AuthTransportMiddleware(passkeyLimiter: shared),
+    PublicErrorMiddleware(),
+  ]
   try api.registerHandlers(on: router, middlewares: middlewares)
   return Application(
     router: router,

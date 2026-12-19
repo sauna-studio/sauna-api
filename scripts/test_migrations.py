@@ -138,6 +138,7 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertNotIn('public.checkout_refund_history', crud_grant)
         self.assertNotIn('public.webauthn_challenges', crud_grant)
         self.assertNotIn('public.passkey_credentials', crud_grant)
+        self.assertNotIn('public.passkey_request_windows', crud_grant)
         self.assertIn('REVOKE ALL ON public.checkout_attempts FROM PUBLIC, sauna_app;', sql)
         self.assertIn('GRANT SELECT ON public.checkout_attempts TO sauna_app;', sql)
         self.assertIn('GRANT INSERT (facility_id, reservation_id, user_id, reservation_status, create_key, refund_key, currency, total_minor, expires_at, created_at) ON public.checkout_attempts TO sauna_app;', sql)
@@ -156,6 +157,8 @@ class MigrationPolicyTests(unittest.TestCase):
         credential = 'id, user_id, user_handle, public_key_cose, sign_count, backup_eligible'
         timestamps = 'created_at, last_used_at, revoked_at'
         privileges = {
+            'passkey_request_windows': ('profile, started_at, attempts', 'profile, started_at, attempts',
+                                        'profile', 'started_at, attempts'),
             'webauthn_challenges': (f'{challenge}, consumed_at', f'{challenge}, consumed_at',
                                     challenge, 'consumed_at'),
             'passkey_credentials': (f'{credential}, is_backed_up, {timestamps}', f'{credential}, {timestamps}',
@@ -172,8 +175,9 @@ class MigrationPolicyTests(unittest.TestCase):
             for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
                 with self.subTest(table=table, name=name):
                     self.assertEqual([line.strip() for line in script.splitlines() if table in line], expected)
-            self.assertEqual([line.strip() for line in fixture.splitlines() if table in line],
-                             ['GRANT DELETE ON public.webauthn_challenges, public.passkey_credentials TO sauna_app;'])
+            cleanup = [] if table == 'passkey_request_windows' else [
+                'GRANT DELETE ON public.webauthn_challenges, public.passkey_credentials TO sauna_app;']
+            self.assertEqual([line.strip() for line in fixture.splitlines() if table in line], cleanup)
 
     def test_only_the_key_of_a_completion_observation_can_be_written_or_read(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:

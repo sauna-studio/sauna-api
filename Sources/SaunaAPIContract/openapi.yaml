@@ -82,7 +82,10 @@ paths:
       summary: beginPasskeyRegistration
       description: Local-only origin policy. Registration does not issue a session. Session issuance requires a
         valid signed assertion with user verification. The exact Origin selects the customer/staff host cookie.
-        Flow cookies bind ceremonies.
+        Flow cookies bind ceremonies. With authentication enabled, registration and sign-in share
+        a per-profile limit of 240 requests in a 60-second window across servers using the same
+        database. Failed attempts count. Local limits still apply. A full window returns 429 and
+        an unavailable shared check returns 503.
       parameters:
       - name: Origin
         in: header
@@ -155,7 +158,10 @@ paths:
       summary: finishPasskeyRegistration
       description: Local-only origin policy. Registration does not issue a session. Session issuance requires a
         valid signed assertion with user verification. The exact Origin selects the customer/staff host cookie.
-        Flow cookies bind ceremonies.
+        Flow cookies bind ceremonies. With authentication enabled, registration and sign-in share
+        a per-profile limit of 240 requests in a 60-second window across servers using the same
+        database. Failed attempts count. Local limits still apply. A full window returns 429 and
+        an unavailable shared check returns 503.
       parameters:
       - name: Origin
         in: header
@@ -225,7 +231,10 @@ paths:
       summary: beginPasskeyAuthentication
       description: Local-only origin policy. Registration does not issue a session. Session issuance requires a
         valid signed assertion with user verification. The exact Origin selects the customer/staff host cookie.
-        Flow cookies bind ceremonies.
+        Flow cookies bind ceremonies. With authentication enabled, registration and sign-in share
+        a per-profile limit of 240 requests in a 60-second window across servers using the same
+        database. Failed attempts count. Local limits still apply. A full window returns 429 and
+        an unavailable shared check returns 503.
       parameters:
       - name: Origin
         in: header
@@ -298,7 +307,10 @@ paths:
       summary: finishPasskeyAuthentication
       description: Local-only origin policy. Registration does not issue a session. Session issuance requires a
         valid signed assertion with user verification. The exact Origin selects the customer/staff host cookie.
-        Flow cookies bind ceremonies.
+        Flow cookies bind ceremonies. With authentication enabled, registration and sign-in share
+        a per-profile limit of 240 requests in a 60-second window across servers using the same
+        database. Failed attempts count. Local limits still apply. A full window returns 429 and
+        an unavailable shared check returns 503.
       parameters:
       - name: Origin
         in: header

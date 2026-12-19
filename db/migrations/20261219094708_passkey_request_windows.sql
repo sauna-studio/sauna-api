@@ -1,0 +1,2 @@
+-- Create "passkey_request_windows" table
+CREATE TABLE "passkey_request_windows" ("profile" text NOT NULL, "started_at" timestamptz NOT NULL DEFAULT clock_timestamp(), "attempts" integer NOT NULL DEFAULT 0, PRIMARY KEY ("profile"), CONSTRAINT "passkey_window_attempts_valid" CHECK ((attempts >= 0) AND (attempts <= 240)), CONSTRAINT "passkey_window_profile_valid" CHECK (profile = ANY (ARRAY['customer'::text, 'staff'::text])), CONSTRAINT "passkey_window_time_valid" CHECK (isfinite(started_at)));

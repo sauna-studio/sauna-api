@@ -1,3 +1,26 @@
+-- name: BoundPasskeyWindowLockWait :exec
+SET LOCAL lock_timeout = '1s';
+
+-- name: EnsurePasskeyWindow :exec
+INSERT INTO public.passkey_request_windows (profile)
+VALUES (sqlc.arg(profile)) ON CONFLICT (profile) DO NOTHING;
+
+-- name: LockPasskeyWindow :one
+SELECT attempts FROM public.passkey_request_windows
+WHERE profile = sqlc.arg(profile) FOR UPDATE;
+
+-- name: CountPasskeyRequest :many
+WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS observed_at)
+UPDATE public.passkey_request_windows AS w
+SET started_at = CASE WHEN w.attempts = 0 OR w.started_at <= instant.observed_at - interval '60 seconds'
+                      THEN instant.observed_at ELSE w.started_at END,
+    attempts = CASE WHEN w.started_at <= instant.observed_at - interval '60 seconds'
+                    THEN 1 ELSE w.attempts + 1 END
+FROM instant
+WHERE w.profile = sqlc.arg(profile)
+  AND (w.attempts < 240 OR w.started_at <= instant.observed_at - interval '60 seconds')
+RETURNING w.attempts;
+
 -- name: CredentialAvailability :one
 SELECT count(id) AS credential_count
 FROM public.passkey_credentials

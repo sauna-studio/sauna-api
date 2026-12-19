@@ -101,11 +101,9 @@ struct AuthenticationHTTPTests {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires local PostgreSQL password file"))
+    @Test(.enabled(if: isolatedPasskeyDatabase, "Requires the isolated PostgreSQL integration fixture"))
     func flowCookieIsPrivateAndUnknownSessionsAreDeniedOverRealHTTP() async throws {
-        var env = ProcessInfo.processInfo.environment
-        env["PGDATABASE"] = "sauna_atlas_replay"
-        let database = try LocalDatabaseConfiguration(environment: env)
+        let database = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
         let pool = database.makeClient()
         let app = try makeApplication(configuration: .init(), api: .init(authenticationClient: pool), services: [pool])
         try await app.test(.live) { client in
