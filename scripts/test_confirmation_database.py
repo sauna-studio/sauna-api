@@ -198,6 +198,7 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                     'db/cancellation/003_release_grants.sql', 'db/cancellation/003_release.sql',
                     'db/cancellation/004_dispatch_grants.sql',
                     'db/cancellation/004_dispatch.sql', 'db/cancellation/005_receipt.sql',
+                    'db/cancellation/006_reservations.sql',
                     'start.sh', 'schema.sql', 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
                 })
                 private = directory / 'credential'

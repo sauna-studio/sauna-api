@@ -616,6 +616,9 @@ race() {
     elif [[ $6 == cancellation_revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Cancellation scope unavailable' "$second_file"
+    elif [[ $6 == history_revoked ]]; then
+        if wait "$second_process"; then exit 1; fi
+        grep -Fq 'ERROR:  28000: Customer session unavailable' "$second_file"
     elif [[ $6 == policy_revoked || $6 == policy_overlap ]]; then
         if wait "$second_process"; then exit 1; fi
         if [[ $6 == policy_revoked ]]; then
@@ -759,6 +762,10 @@ source "$run_dir/scripts/dispatch_replay.sh"
 source "$run_dir/scripts/receipt_replay.sh"
 # shellcheck source=scripts/refunded_release_replay.sh
 source "$run_dir/scripts/refunded_release_replay.sh"
+(
+    # shellcheck source=scripts/reservation_history_replay.sh
+    source "$run_dir/scripts/reservation_history_replay.sh"
+)
 # shellcheck source=scripts/policy_replay.sh
 source "$run_dir/scripts/policy_replay.sh"
 (
