@@ -73,6 +73,15 @@ trusted base の guard を Git から取り出し、既存 migration SQL のバ�
 
 CIのtrusted baseはPR base SHA、push before SHA（新規branchのall-zeroだけfetched origin/main）、manual実行の必須base_shaから選ぶ。完全SHA・commit存在・HEADのancestor・過去migrationの存在を検証し、HEAD自身への暗黙fallbackは設けない。manual入力もレビュー済みmain履歴のSHAを指定する。
 
+## 署名検証用の接続と公開鍵の権限
+
+[#223](https://github.com/sauna-studio/sauna-api/issues/223) の[先行試験](../scripts/assertion_replay.sh)は、上記の `migration_ci.py` で、既存の権限制限 SQL 試験と決済・取消の競合試験を終えた後に実行する。過去の migration、既存 DB、通常の Swift 試験の権限は変更しない。
+
+1. `sauna_atlas_replay` だけに接続を許す。固定したロールとその所属はクラスタの初期化権限で用意し、テーブル所有者が[列権限](../db/assertion/001_grants.sql)を設定する。通常接続に以前付与した公開鍵の列の読取も撤回する。
+2. 一時的な設置用ログインから `sauna_assertion_owner` に切り替え、[固定関数](../db/assertion/002_verification.sql)の作成と実行権の制限を一つの取引で行う。再設置後も余分な個別付与を検出する。スキーマの作成権限と所属を撤回し、設置用ログインを無効にして接続拒否を検査する。
+3. [権限照合](../db/assertion/003_verify.sql)では、ロールの属性・所属、列・表の実効権限、公開鍵の読取を付与した相手、関数の所有者・戻り値・検索先・実行者を検査する。第三者への付与や `PUBLIC` への重複した付与も意図的に加え、拒否することを確認する。
+4. 実際の通常接続と署名検証用の接続で、公開鍵の直接参照、更新結果を通した取得、ロールの切替を拒否する。アカウント行の待機を DB で観測し、同じ鍵を別接続が待機せずロックできることを確認する。待機中の権限変更、鍵の失効の確定とロールバックを区別する。
+
 ## 施設ごとの入金確定候補と結果の反映
 
 [#160](https://github.com/sauna-studio/sauna-api/issues/160) の施設とロールの対応表は Atlas の対象とし、通常アプリに権限を与えない。表の作成だけでは候補取得は有効にならない。[試験スクリプト](../scripts/confirmation_replay.sh)が、通常の SQL 試験のロールバックを確認した後に同じ使い捨てクラスタで別接続の検査を行う。2施設を使う[合成データ](../scripts/fixtures/confirmation_candidates.sql)は接続をまたいで観測するためにコミットし、クラスタとともに破棄する。
