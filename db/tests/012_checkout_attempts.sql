@@ -84,7 +84,7 @@ BEGIN
     )
     WHERE a.facility_id=site;
     RAISE EXCEPTION 'Invalid provider result accepted for %', expected;
-EXCEPTION WHEN check_violation OR unique_violation THEN
+EXCEPTION WHEN check_violation OR unique_violation OR foreign_key_violation THEN
     GET STACKED DIAGNOSTICS actual = CONSTRAINT_NAME;
     IF actual <> expected THEN RAISE EXCEPTION 'Expected %, got %', expected, actual; END IF;
 END $$;
@@ -137,6 +137,7 @@ DECLARE
     before_deadline timestamptz := deadline - interval '1 microsecond';
     charge bytea := decode(repeat('ab',32),'hex');
     entry public.checkout_attempts;
+    reverse_id text;
     actual text;
 BEGIN
     INSERT INTO public.users(id) VALUES (customer), (other_customer);
@@ -305,7 +306,40 @@ BEGIN
     UPDATE public.checkout_attempts SET state='refund_failed' WHERE facility_id=b;
     PERFORM pg_temp.check_confirmation(b,'refund_failed');
     PERFORM pg_temp.reject_expiration(b);
+    IF has_table_privilege('public.refund_bindings','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+       OR has_any_column_privilege('public.refund_bindings','SELECT,UPDATE,REFERENCES,INSERT WITH GRANT OPTION')
+       OR has_column_privilege('public.refund_bindings','request_id','INSERT') THEN
+        RAISE EXCEPTION 'Unexpected access to refund bindings';
+    END IF;
+    PERFORM pg_temp.reject_result(b,'{"state":"refund_pending","refund_id":"refund_b"}','checkout_refund_binding_fk');
+    FOREACH reverse_id IN ARRAY ARRAY[NULL,'other_id'] LOOP
+        BEGIN
+            INSERT INTO public.refund_bindings(refund_id,facility_id,reservation_id,payment_id,paid_at,expires_at,late_refund_id)
+            SELECT 'refund_b',facility_id,reservation_id,payment_id,paid_at,expires_at,reverse_id
+            FROM public.checkout_attempts WHERE facility_id=b;
+            RAISE EXCEPTION 'Late refund was claimed with an invalid reverse ID';
+        EXCEPTION WHEN check_violation THEN
+            GET STACKED DIAGNOSTICS actual = CONSTRAINT_NAME;
+            IF actual <> 'refund_bindings_path_valid' THEN RAISE EXCEPTION 'Unexpected binding check %',actual; END IF;
+        END;
+    END LOOP;
+    BEGIN
+        INSERT INTO public.refund_bindings(refund_id,facility_id,reservation_id,payment_id,paid_at,expires_at,late_refund_id)
+        SELECT 'refund_b',facility_id,reservation_id,payment_id,paid_at,expires_at,'refund_b'
+        FROM public.checkout_attempts WHERE facility_id=b;
+        RAISE EXCEPTION 'Late refund was claimed without recording its ID on the attempt';
+    EXCEPTION WHEN foreign_key_violation THEN
+        GET STACKED DIAGNOSTICS actual = CONSTRAINT_NAME;
+        IF actual <> 'refund_bindings_late_fk' THEN RAISE EXCEPTION 'Unexpected binding constraint %',actual; END IF;
+    END;
+    WITH bound AS (
+        INSERT INTO public.refund_bindings(refund_id,facility_id,reservation_id,payment_id,paid_at,expires_at,late_refund_id)
+        SELECT 'refund_b',facility_id,reservation_id,payment_id,paid_at,expires_at,'refund_b'
+        FROM public.checkout_attempts WHERE facility_id=b
+        ON CONFLICT DO NOTHING
+    )
     UPDATE public.checkout_attempts SET state='refund_pending',refund_id='refund_b' WHERE facility_id=b;
+    PERFORM pg_temp.reject_result(b,'{"state":"refund_failed","refund_id":null}','refund_bindings_late_fk');
     PERFORM pg_temp.check_confirmation(b,'refund_pending');
     PERFORM pg_temp.reject_expiration(b);
     UPDATE public.checkout_attempts SET state='refunded' WHERE facility_id=b;

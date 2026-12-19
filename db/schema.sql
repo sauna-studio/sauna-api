@@ -960,3 +960,44 @@ CREATE TABLE public.cancellation_release_roles (
     CONSTRAINT release_role_name_valid CHECK (octet_length(role_name) BETWEEN 1 AND 63)
 );
 CREATE INDEX cancellation_release_facility_idx ON public.cancellation_release_roles (facility_id);
+
+-- A provider refund identifies one payment across both refund paths.
+-- Late payments already own their present refund ID. A cancellation
+-- can observe a pending refund before the success row exists.
+CREATE UNIQUE INDEX refund_payment_target_idx ON public.checkout_attempts
+    (facility_id, reservation_id, payment_id, paid_at, expires_at);
+CREATE UNIQUE INDEX refund_late_result_idx ON public.checkout_attempts
+    (facility_id, reservation_id, refund_id);
+CREATE UNIQUE INDEX refund_cancellation_request_idx ON public.cancellation_refund_starts
+    (facility_id, reservation_id, request_id);
+
+CREATE TABLE public.refund_bindings (
+    refund_id text PRIMARY KEY,
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    payment_id text NOT NULL,
+    paid_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    late_refund_id text,
+    request_id uuid,
+    UNIQUE (facility_id, reservation_id),
+    UNIQUE (facility_id, reservation_id, refund_id),
+    CONSTRAINT refund_bindings_payment_fk FOREIGN KEY (facility_id, reservation_id, payment_id, paid_at, expires_at)
+        REFERENCES public.checkout_attempts (facility_id, reservation_id, payment_id, paid_at, expires_at),
+    CONSTRAINT refund_bindings_late_fk FOREIGN KEY (facility_id, reservation_id, late_refund_id)
+        REFERENCES public.checkout_attempts (facility_id, reservation_id, refund_id),
+    CONSTRAINT refund_bindings_request_fk FOREIGN KEY (facility_id, reservation_id, request_id)
+        REFERENCES public.cancellation_refund_starts (facility_id, reservation_id, request_id),
+    CONSTRAINT refund_bindings_path_valid CHECK (
+        (paid_at >= expires_at AND request_id IS NULL AND late_refund_id IS NOT NULL AND late_refund_id = refund_id)
+        OR (paid_at < expires_at AND request_id IS NOT NULL AND late_refund_id IS NULL
+            AND refund_id ~ '^re_[a-zA-Z0-9_-]{1,252}$')
+    )
+);
+
+ALTER TABLE public.checkout_attempts ADD CONSTRAINT checkout_refund_binding_fk
+    FOREIGN KEY (facility_id, reservation_id, refund_id)
+    REFERENCES public.refund_bindings (facility_id, reservation_id, refund_id);
+ALTER TABLE public.cancellation_refund_results ADD CONSTRAINT cancellation_refund_binding_fk
+    FOREIGN KEY (facility_id, reservation_id, refund_id)
+    REFERENCES public.refund_bindings (facility_id, reservation_id, refund_id);

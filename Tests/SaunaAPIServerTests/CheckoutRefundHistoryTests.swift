@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import PostgresNIO
 @testable import SaunaAPIDatabase
 import Testing
@@ -21,6 +22,29 @@ extension CartFixture {
 }
 
 extension CheckoutHTTPTests {
+    @Test func aLockedRefundIDDelaysRecordingAndReleaseWithoutRepeatingTheRefund() async throws {
+        try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
+            await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
+            await gateway.setRefund(.succeeded)
+            let logger = Logger(label: "RefundBindingFixture") { _ in SwiftLogNoOpLogHandler() }
+            try await f.base.pool.withTransaction(logger: logger) { blocker in
+                _ = try await blocker.query("""
+                    SELECT pg_advisory_xact_lock(hashtextextended(\(gateway.refundID)::text,200))
+                    """, logger: logger).collect()
+                await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
+            }
+            try await f.checkCheckout(booking, state: "refunding")
+            try await f.checkRefundHistory(booking, ["open -> refunding"])
+            #expect(await gateway.refundCount == 1)
+            await gateway.allowRecovery()
+            try await reconcile(deadline.addingTimeInterval(30))
+            try await f.checkCheckout(booking, state: "refunded", released: true)
+            try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refunded"])
+            #expect(await gateway.refundCount == 1)
+            #expect(await gateway.refundSearchKeys.count == 2)
+        }
+    }
+
     @Test func aConflictingStartRecordPreventsBothTheRefundAndThePaymentUpdate() async throws {
         try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
             await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
@@ -110,23 +134,28 @@ extension CheckoutHTTPTests {
         }
     }
 
-    @Test func stalePendingLookupMustStillMatchTheLockedRefundID() async throws {
+    @Test func aLateResponseMustMatchTheFirstRecordedRefundID() async throws {
         try await withOpenCheckout { f, booking, gateway, deadline, reconcile in
             await gateway.setSession(.paid(paymentID: gateway.paymentID, paidAt: deadline))
-            await gateway.setRefund(.pending)
-            try await reconcile(deadline)
-            await gateway.whenLookingUpRefund {
-                let replacement = "re_" + UUID().uuidString
+            await gateway.setRefund(.succeeded)
+            let first = "re_" + UUID().uuidString
+            await gateway.whenRefunding {
+                try await f.installPendingRefund(first, for: booking)
                 try await f.execute("""
-                    UPDATE public.checkout_attempts SET refund_id=\(replacement)
-                    WHERE facility_id=\(f.facility) AND reservation_id=\(booking.reservationID)
+                    INSERT INTO public.checkout_refund_history(facility_id,reservation_id,previous_state,state)
+                    VALUES (\(f.facility),\(booking.reservationID),'refunding','refund_pending')
                     """)
             }
             await #expect(throws: InventoryError.unavailable) { try await reconcile(deadline) }
+            let retained = try await f.base.pool.query("""
+                SELECT 1 FROM public.checkout_attempts WHERE facility_id=\(f.facility)
+                  AND reservation_id=\(booking.reservationID) AND refund_id=\(first)
+                """).collect()
+            #expect(retained.count == 1)
             try await f.checkRefundHistory(booking, ["open -> refunding", "refunding -> refund_pending"])
             try await f.checkCheckout(booking, state: "refund_pending")
             #expect(await gateway.refundCount == 1)
-            #expect(await gateway.refundLookups == 1)
+            #expect(await gateway.refundLookups == 0)
         }
     }
 

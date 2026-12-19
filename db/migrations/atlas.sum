@@ -1,4 +1,4 @@
-h1:pdTMi0W1iJKMui2uVyM4eFWFJhRKPzysb4LADQCQZ4E=
+h1:mAdGCyt8KLms8FT2Ar/i/mlqd1gouqxNGoKwB2TIh8w=
 20261031164426_initial_schema.sql h1:kvYqCyuGIeSIYr8Wjr+8TSWn0VwZKj0zd2LmDSGm55I=
 20261031165105_webauthn_challenge_lifecycle.sql h1:WtYCDOsmvFEUnDnzmcYD68Dw9PKXwIrgpV4pRZ8sois=
 20261031172216_passkey_accounts_sessions.sql h1:uOMkwI/MT8Yae4wHCzEX1UUwSsvzTsB1dSDhncA3KQk=
@@ -25,3 +25,5 @@ h1:pdTMi0W1iJKMui2uVyM4eFWFJhRKPzysb4LADQCQZ4E=
 20261219140914_cancellation_request_roles.sql h1:4xkDqJ/tt5kd0ssq3D9z9Z2Oisrv1pxg64awZPRTO5s=
 20261219144247_cancellation_claim_snapshots.sql h1:wwei68enB1yvYb9N7eNYZlMnMmROnScct5XpRiQi/oY=
 20261219145122_cancellation_release_roles.sql h1:YU7kQgB4ykHBAZ1QuvxNerci6RVgIIsjtMqD0t8P75Q=
+20261219150504_refund_bindings.sql h1:i8z+UTSIGvYt5GvaOcNC3vv+xi1ivsy2qkPsRYBhi+I=
+20261219150538_require_refund_bindings.sql h1:ZAXVLrqOHDVed3cWh/CpKZrHtvpF67morTBGkIqNWGA=

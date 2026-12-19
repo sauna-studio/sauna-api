@@ -37,7 +37,7 @@ CANCELLATION_HISTORY = ('reservation_cancellations', 'cancellation_refund_starts
 CANCELLATION_TABLES = ('facility_cancellation_policies', 'reservation_cancellation_terms')
 CHECKOUT_TABLES = ('checkout_attempts', 'checkout_completion_observations', 'checkout_event_receipts',
                    'checkout_refund_evidence', 'checkout_refund_history', 'checkout_confirmation_history',
-                   'checkout_confirmation_roles')
+                   'checkout_confirmation_roles', 'refund_bindings')
 PASSKEY_TABLES = ('webauthn_challenges', 'passkey_credentials', 'passkey_request_windows')
 TABLES = PASSKEY_TABLES + AVAILABILITY_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
 
@@ -134,6 +134,49 @@ def atlas(args, config):
     return result.stdout
 
 
+REFUND_BINDING_STATE = """
+SELECT to_regclass('public.checkout_attempts') IS NOT NULL,
+       to_regclass('public.cancellation_refund_results') IS NOT NULL,
+       to_regclass('public.refund_bindings') IS NOT NULL, count(*)
+FROM pg_catalog.pg_constraint c
+WHERE confrelid=to_regclass('public.refund_bindings') AND contype='f' AND convalidated AND conenforced
+  AND NOT condeferrable AND confupdtype='a' AND confdeltype='a' AND confmatchtype='s'
+  AND ((conname='checkout_refund_binding_fk' AND conrelid=to_regclass('public.checkout_attempts'))
+    OR (conname='cancellation_refund_binding_fk' AND conrelid=to_regclass('public.cancellation_refund_results')))
+  AND ARRAY(SELECT a.attname FROM unnest(c.conkey) WITH ORDINALITY k(num,position)
+            JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.num
+            ORDER BY k.position)=ARRAY['facility_id','reservation_id','refund_id']::name[]
+  AND ARRAY(SELECT a.attname FROM unnest(c.confkey) WITH ORDINALITY k(num,position)
+            JOIN pg_catalog.pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.num
+            ORDER BY k.position)=ARRAY['facility_id','reservation_id','refund_id']::name[];
+"""
+
+
+class RefundUpgradeRequired(RuntimeError):
+    pass
+
+
+def guard_refund_upgrade():
+    # An all-at-once apply cannot transfer old refund IDs between the
+    # two DDL versions. Writers must remain paused throughout the upgrade.
+    from local_integration_db import validate_schema
+    from migration_ci import validated_inputs
+    # The trusted CI guard imports this module without the local tooling.
+    # Only the explicit apply path needs the checked manifest and schema.
+    validate_schema(validated_inputs()['db/schema.sql'])
+    state = db.query(REFUND_BINDING_STATE).strip()
+    if state in {'f|f|f|0', 't|t|t|2'}:
+        return
+    if state in {'t|f|f|0', 't|t|f|0'}:
+        tables = ['checkout_attempts']
+        if state == 't|t|f|0':
+            tables.append('cancellation_refund_results')
+        if all(db.query(f'SELECT EXISTS (SELECT FROM public.{name} WHERE refund_id IS NOT NULL);').strip() == 'f'
+               for name in tables):
+            return
+    raise RefundUpgradeRequired('Review the staged refund transfer in docs/LOCAL_MIGRATIONS.md before applying')
+
+
 def grant_app(database='sauna_local'):
     db.configure_role()
     audit = 'public.workspace_employment_revocation_audit'
@@ -195,6 +238,9 @@ GRANT SELECT (facility_id, reservation_id, kind, charge_digest), INSERT (facilit
 REVOKE ALL ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;
+REVOKE ALL ON public.refund_bindings FROM PUBLIC, sauna_app;
+REVOKE ALL (refund_id, facility_id, reservation_id, payment_id, paid_at, expires_at, late_refund_id, request_id) ON public.refund_bindings FROM PUBLIC, sauna_app;
+GRANT INSERT (refund_id, facility_id, reservation_id, payment_id, paid_at, expires_at, late_refund_id) ON public.refund_bindings TO sauna_app;
 REVOKE ALL ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.cancellation_request_roles FROM PUBLIC, sauna_app;
@@ -253,17 +299,22 @@ def main():
                         '--runtime', 'apple', '--base', args.base], cwd=ROOT, check=True)
         return
     guard(args.base)
+    if args.action == 'apply':
+        guard_refund_upgrade()
     with configuration() as config:
         atlas(['migrate', 'validate'], config)
         if args.action == 'apply':
             atlas(['migrate', 'apply'], config)
-            grant_app()
         check_drift(config)
+        if args.action == 'apply':
+            grant_app()
     print('Local migration integrity and schema parity verified')
 
 
 if __name__ == '__main__':
     try:
         main()
+    except RefundUpgradeRequired as error:
+        raise SystemExit(str(error)) from None
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
         raise SystemExit('Local migration action failed. Credentials and raw diagnostics are suppressed.') from None

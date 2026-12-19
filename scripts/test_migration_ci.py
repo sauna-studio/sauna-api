@@ -31,6 +31,9 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             'scripts/fixtures/confirmation_candidates.sql': 'SELECT 3;',
             'scripts/fixtures/confirmation_effects.sql': 'SELECT 8;',
             'scripts/fixtures/cancellation_history.sql': 'SELECT 9;',
+            'scripts/fixtures/refund_upgrade.sql': 'SELECT 18;',
+            'db/upgrade/transfer_refund_bindings.sql': 'SELECT 19;',
+            'scripts/refund_upgrade_replay.sh': '#!/bin/bash\nexit 0\n',
             'db/cancellation/001_grants.sql': 'SELECT 10;',
             'db/cancellation/001_access.sql': 'SELECT 11;',
             'db/cancellation/002_accept.sql': 'SELECT 12;',
@@ -111,7 +114,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.fixture(root)
-            directories = ['db/confirmation', 'db/cancellation', 'scripts/fixtures']
+            directories = ['db/confirmation', 'db/cancellation', 'db/upgrade', 'scripts/fixtures']
             for path in sorted(p for d in directories for p in (root / d).glob('*.sql')):
                 with self.subTest(path=path):
                     contents = path.read_bytes()
@@ -135,7 +138,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 path.write_text('NOT AN INPUT')
             with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
                 snapshot = ci.validated_inputs()
-            self.assertEqual(len(snapshot), 26)
+            self.assertEqual(len(snapshot), 29)
             self.assertNotIn('scripts/fixtures/cancellation_history.sql', ci.CONFIRMATION_INPUTS)
             self.assertTrue(set(ci.CANCELLATION_INPUTS).isdisjoint(ci.CONFIRMATION_INPUTS))
             staged = root / 'stage'
@@ -149,12 +152,14 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 'db/confirmation/002_allocations.sql', 'db/confirmation/002_apply.sql',
                 'db/confirmation/002_outcome.sql', 'db/confirmation/002_writer_grants.sql',
                 'db/migrations/20261101000000_fixture.sql', 'db/migrations/atlas.sum', 'db/postgresql-prerequisites.json',
-                'db/schema.sql', 'db/tests/001_fixture.sql', 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
+                'db/schema.sql', 'db/tests/001_fixture.sql', 'db/upgrade/refund_binding_state.sql',
+                'db/upgrade/transfer_refund_bindings.sql',
+                'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
                 'replay.sh', 'scripts/cancellation_replay.sh', 'scripts/confirmation_replay.sh',
                 'scripts/fixtures/cancellation_allocations.sql', 'scripts/fixtures/cancellation_history.sql',
                 'scripts/fixtures/cancellation_requests.sql',
                 'scripts/fixtures/confirmation_candidates.sql', 'scripts/fixtures/confirmation_effects.sql',
-                'scripts/release_replay.sh'])
+                'scripts/fixtures/refund_upgrade.sql', 'scripts/refund_upgrade_replay.sh', 'scripts/release_replay.sh'])
             # Later source edits cannot change already validated snapshot bytes.
             (root / 'db/schema.sql').write_text('CHANGED AFTER SNAPSHOT')
             self.assertEqual((staged / 'db/schema.sql').read_text(), 'CREATE TABLE fixture(id int);')

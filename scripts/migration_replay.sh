@@ -46,6 +46,8 @@ local sauna_atlas_replay sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused
 local all sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused,sauna_cancel_install reject
 local sauna_atlas_replay sauna_release_east,sauna_release_west,sauna_release_unused,sauna_release_install peer map=sauna_release
 local all sauna_release_east,sauna_release_west,sauna_release_unused,sauna_release_install reject
+local sauna_ci_refund_upgrade sauna_admin peer map=sauna_ci
+local sauna_ci_refund_upgrade all reject
 local all all peer map=sauna_ci
 host all all 0.0.0.0/0 reject
 host all all ::0/0 reject
@@ -70,6 +72,7 @@ CREATE ROLE sauna_confirmation_test LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCRE
 CREATE DATABASE sauna_atlas_replay OWNER sauna_admin;
 CREATE DATABASE sauna_ci_dev OWNER sauna_admin;
 CREATE DATABASE sauna_audit_sandbox OWNER sauna_admin;
+CREATE DATABASE sauna_ci_refund_upgrade OWNER sauna_admin;
 SQL
 [[ $(psql_cmd postgres postgres -c 'SHOW listen_addresses') == '' ]]
 [[ $(psql_cmd sauna_app sauna_atlas_replay -c "SELECT session_user=current_user AND session_user='sauna_app'") == t ]]
@@ -77,7 +80,7 @@ SQL
 # accept arbitrary candidate SQL for bootstrap-superuser execution.
 bootstrap_sql=$(cat "$run_dir/prerequisites-bootstrap.sql")
 verify_sql=$(cat "$run_dir/prerequisites-verify.sql")
-for database in sauna_atlas_replay sauna_ci_dev sauna_audit_sandbox; do
+for database in sauna_atlas_replay sauna_ci_dev sauna_audit_sandbox sauna_ci_refund_upgrade; do
     psql_cmd postgres "$database" --command="SET statement_timeout='10s';
 $bootstrap_sql" > "$run_dir/prerequisites.log" 2>&1
     [[ $(psql_cmd sauna_admin "$database" --command="$verify_sql") == 1 ]]
@@ -206,6 +209,9 @@ GRANT SELECT (facility_id, reservation_id, kind, charge_digest), INSERT (facilit
 REVOKE ALL ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, previous_state, state, recorded_at) ON public.checkout_refund_history FROM PUBLIC, sauna_app;
 GRANT INSERT (facility_id, reservation_id, previous_state, state) ON public.checkout_refund_history TO sauna_app;
+REVOKE ALL ON public.refund_bindings FROM PUBLIC, sauna_app;
+REVOKE ALL (refund_id, facility_id, reservation_id, payment_id, paid_at, expires_at, late_refund_id, request_id) ON public.refund_bindings FROM PUBLIC, sauna_app;
+GRANT INSERT (refund_id, facility_id, reservation_id, payment_id, paid_at, expires_at, late_refund_id) ON public.refund_bindings TO sauna_app;
 REVOKE ALL ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL (role_oid, role_name, facility_id, enabled) ON public.checkout_confirmation_roles FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.cancellation_request_roles FROM PUBLIC, sauna_app;
