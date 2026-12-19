@@ -103,13 +103,13 @@ public struct PasskeyManagementService: Sendable {
       do {
         return try await authenticationTransaction(client) { connection in
           let session = try await managementSession(token: token, party: party, on: connection)
-          let ids = try await activeIDs(session.userID, on: connection)
+          let ids = try await activeCredentialIDs(session.userID, on: connection)
           if action == .add { guard ids.count < 10 else { throw AuthenticationError.rejected } }
           else { guard let target, ids.count > 1, ids.contains(target) else { throw AuthenticationError.rejected } }
           let id = UUID(), nonce = authRandomBytes()
           _ = try await authQuery(AuthQueries.createManagementIntent(id: id, userID: session.userID, tokenHash: token.digest, rpID: party.id, origin: party.origin, action: action.rawValue, target: target, nonce: nonce), on: connection).collect()
           let allowed = ids.filter { $0 != target }
-          return .init(challengeID: id, optionsJSON: try requestOptions(nonce: nonce, ids: allowed))
+          return .init(challengeID: id, optionsJSON: try verifier.requestOptions(nonce: nonce, ids: allowed))
         }
       } catch { throw authError(error) }
     }
@@ -124,7 +124,8 @@ public struct PasskeyManagementService: Sendable {
         return try await assertionClient.transaction { connection in
           let session = try await managementSession(token: token, party: party, lock: .verification, on: connection)
           guard session.userID == intent.userID else { throw AuthenticationError.rejected }
-          let proof = try await assertion(credentialJSON, intent: intent, on: connection)
+          let proof = try await AccountBoundAssertion(credentialJSON).verify(
+            with: verifier, userID: intent.userID, challenge: intent.challenge, on: connection)
           try await validateSpentIntent(challengeID, token: token, on: connection)
           _ = try await managementSession(token: token, party: party, lock: .verification, on: connection)
           let nonce = authRandomBytes()
@@ -132,7 +133,7 @@ public struct PasskeyManagementService: Sendable {
           var updated = false
           for try await row in rows { _ = try AuthQueries.AuthorizeAdditionRow(row: row); updated = true }
           guard updated else { throw AuthenticationError.rejected }
-          let ids = try await activeIDs(session.userID, on: connection)
+          let ids = try await activeCredentialIDs(session.userID, on: connection)
           guard ids.count < 10 else { throw AuthenticationError.rejected }
           return .init(challengeID: challengeID, optionsJSON: try creationOptions(nonce: nonce, handle: session.handle, ids: ids))
         }
@@ -156,7 +157,7 @@ public struct PasskeyManagementService: Sendable {
         }
         try await authenticationTransaction(client) { connection in
           let session = try await managementSession(token: token, party: party, on: connection)
-          let ids = try await activeIDs(session.userID, on: connection)
+          let ids = try await activeCredentialIDs(session.userID, on: connection)
           guard session.userID == intent.userID, let authorizer = intent.authorizer, ids.contains(authorizer), ids.count < 10 else { throw AuthenticationError.rejected }
           try await validateSpentIntent(challengeID, token: token, on: connection)
           _ = try await managementSession(token: token, party: party, on: connection)
@@ -178,14 +179,15 @@ public struct PasskeyManagementService: Sendable {
         let intent = try await spend(id: challengeID, action: .revoke, registration: false, token: token)
         try await assertionClient.transaction { connection in
           let session = try await managementSession(token: token, party: party, lock: .verification, on: connection)
-          let ids = try await activeIDs(session.userID, on: connection)
+          let ids = try await activeCredentialIDs(session.userID, on: connection)
           guard session.userID == intent.userID, let target = intent.target, ids.count > 1, ids.contains(target) else { throw AuthenticationError.rejected }
           let targets = try await authQuery(AuthQueries.lockRevocationTarget(userID: session.userID, target: target), on: connection)
           var targetActive = false
           for try await row in targets { _ = try AuthQueries.LockRevocationTargetRow(row: row); targetActive = true }
           guard targetActive else { throw AuthenticationError.rejected }
-          let proof = try await assertion(credentialJSON, intent: intent, on: connection)
-          guard proof.credentialID != target, try await activeIDs(session.userID, on: connection).count > 1 else { throw AuthenticationError.rejected }
+          let proof = try await AccountBoundAssertion(credentialJSON).verify(
+            with: verifier, userID: intent.userID, challenge: intent.challenge, on: connection)
+          guard proof.credentialID != target, try await activeCredentialIDs(session.userID, on: connection).count > 1 else { throw AuthenticationError.rejected }
           try await lockAccountSessions(session.userID, on: connection)
           try await validateSpentIntent(challengeID, token: token, on: connection)
           _ = try await managementSession(token: token, party: party, lock: .verification, on: connection)
@@ -225,36 +227,10 @@ public struct PasskeyManagementService: Sendable {
     }
   }
 
-  private func assertion(_ data: Data, intent: ManagementIntent, on connection: PostgresConnection) async throws -> VerifiedPasskeyAssertion {
-    guard data.count <= 65_536 else { throw AuthenticationError.invalidInput }
-    let id: Data
-    do { id = try authDecode(JSONDecoder().decode(ManagementCredentialReference.self, from: data).id) }
-    catch { throw AuthenticationError.invalidInput }
-    let rows = try await authQuery(AuthQueries.assertionCredential(userID: intent.userID, id: id), on: connection)
-    for try await row in rows {
-      let value = try AuthQueries.AssertionCredentialRow(row: row)
-      guard let counter = UInt32(exactly: value.signCount) else { throw AuthenticationError.rejected }
-      let proof = try verifier.verifyAccountBoundAssertion(credentialJSON: data, challenge: intent.challenge, storedCredential: .init(credentialID: id, userHandle: value.userHandle, publicKeyCOSE: value.publicKeyCOSE, signCount: counter, backupEligible: value.backupEligible))
-      _ = try await authQuery(AuthQueries.updateAssertionCredential(newSignCount: Int64(proof.newSignCount), isBackedUp: proof.isBackedUp, id: id, userID: intent.userID), on: connection).collect()
-      return proof
-    }
-    throw AuthenticationError.rejected
-  }
-  private func activeIDs(_ userID: UUID, on connection: PostgresConnection) async throws -> [Data] {
-    let rows = try await authQuery(AuthQueries.activeCredentials(userID: userID), on: connection)
-    var ids: [Data] = []
-    for try await row in rows { ids.append(try AuthQueries.ActiveCredentialsRow(row: row).id) }
-    return ids
-  }
   private func validateSpentIntent(_ id: UUID, token: AuthSessionToken, on connection: PostgresConnection) async throws {
     let rows = try await authQuery(AuthQueries.validateSpentIntent(id: id, tokenHash: token.digest, rpID: party.id, origin: party.origin), on: connection)
     for try await row in rows { _ = try AuthQueries.ValidateSpentIntentRow(row: row); return }
     throw AuthenticationError.rejected
-  }
-  private func requestOptions(nonce: Data, ids: [Data]) throws -> Data {
-    var options = try verifier.authenticationOptions(challenge: nonce)
-    options.allowCredentials = ids.map { .init(id: Array($0)) }
-    return try JSONEncoder().encode(options)
   }
   private func creationOptions(nonce: Data, handle: Data, ids: [Data]) throws -> Data {
     // The pinned upstream model omits excludeCredentials. Keep the library's
@@ -264,7 +240,6 @@ public struct PasskeyManagementService: Sendable {
       excludeCredentials: ids.map { .init(id: Array($0)) }))
   }
 }
-private struct ManagementCredentialReference: Decodable { let id: String }
 
 private struct CreationOptionsWithExclusions: Encodable {
   let base: PublicKeyCredentialCreationOptions

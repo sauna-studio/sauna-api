@@ -48,10 +48,13 @@ def main():
     import_flags = clang_import_flags(ROOT / '.build', ROOT / '.build' / 'checkouts')
     probes = [
         ('control', 'import Foundation\nimport SaunaAPIIdentity\nfunc identity(_ value: VerifiedSubject) -> UUID { value.userID }\n', None),
+        ('link_control', '@testable import SaunaAPIIdentity\nlet service = WorkspaceLinkService.self\nlet handoff = WorkspaceLinkHandoff.self\n', None),
         ('constructor', 'import Foundation\nimport SaunaAPIIdentity\nlet subject = VerifiedSubject(userID: UUID())\n', ('initializer', 'inaccessible', 'internal')),
         ('decoding', 'import Foundation\nimport SaunaAPIIdentity\nfunc decode(_ data: Data) throws { _ = try JSONDecoder().decode(VerifiedSubject.self, from: data) }\n', ('Decodable',)),
         ('https_candidate', 'import SaunaAPIIdentity\nfunc configure(_ id: String, _ customer: String, _ staff: String) throws { _ = try PasskeyRelyingParty.httpsCandidates(id: id, customer: customer, staff: staff) }\n', ("cannot find 'PasskeyRelyingParty' in scope",)),
         ('account_bound_assertion', 'import Foundation\nimport SaunaAPIIdentity\nfunc verify(_ service: LivePasskeyVerifier, bytes: Data, stored: StoredPasskeyCredential) throws { _ = try service.verifyAccountBoundAssertion(credentialJSON: bytes, challenge: bytes, storedCredential: stored) }\n', ('inaccessible', 'internal')),
+        ('link_service', 'import SaunaAPIIdentity\nlet service = WorkspaceLinkService.self\n', ("cannot find 'WorkspaceLinkService' in scope",)),
+        ('link_handoff', 'import SaunaAPIIdentity\nlet handoff = WorkspaceLinkHandoff.self\n', ("cannot find 'WorkspaceLinkHandoff' in scope",)),
     ]
     with tempfile.TemporaryDirectory(prefix='sauna-identity-probe-') as temporary:
         for name, source, reason in probes:
@@ -60,10 +63,10 @@ def main():
             compiled = subprocess.run(['swiftc', '-swift-version', '6', '-typecheck', '-I', str(modules), *import_flags, str(path)], capture_output=True, text=True, timeout=60)
             if reason is None:
                 if compiled.returncode:
-                    raise RuntimeError('Public identity type control did not compile')
+                    raise RuntimeError('Expected identity type access did not compile')
             elif compiled.returncode == 0 or not all(marker in compiled.stderr for marker in reason):
                 raise RuntimeError('Identity forgery was not rejected for the expected access/type reason')
-    print('External identity type access succeeds; initializer, JSON decoding, HTTPS candidates and management-only verification are rejected')
+    print('External identity type access succeeds; initializer, JSON decoding, HTTPS candidates, account-bound verification and Workspace link types are rejected')
 
 
 if __name__ == '__main__':

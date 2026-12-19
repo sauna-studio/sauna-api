@@ -4,7 +4,7 @@ import SaunaAPIDatabase
 import Testing
 @testable import SaunaAPIIdentity
 
-private func nonce(_ options: PasskeyOptions) throws -> Data {
+func nonce(_ options: PasskeyOptions) throws -> Data {
   try authDecode(JSONDecoder().decode(TestOptions.self, from: options.optionsJSON).challenge)
 }
 private func manager(_ client: PostgresClient, _ assertions: PasskeyAssertionClient, party: LocalPasskeyRelyingParty = .customer) throws -> PasskeyManagementService {
@@ -38,19 +38,19 @@ private func add(_ key: VirtualPasskey, service: PasskeyManagementService, fixtu
     token: grant.token, csrfToken: grant.session.csrfToken)
   try await checkStoredPublicKey(publicKey, credentialID: key.id, user: fixture.user, assertions: assertions)
 }
-private func insertFixtureKey(_ key: VirtualPasskey, fixture: RegisteredFixture, on connection: PostgresConnection) async throws {
+func insertFixtureKey(_ key: VirtualPasskey, fixture: RegisteredFixture, on connection: PostgresConnection) async throws {
   _ = try await authQuery("""
     INSERT INTO public.passkey_credentials(id,user_id,user_handle,public_key_cose,sign_count,backup_eligible,is_backed_up)
     VALUES (\(key.id),\(fixture.user),\(fixture.handle),\(key.cose),0,false,false)
     """, on: connection).collect()
 }
-private func backendPID(_ connection: PostgresConnection) async throws -> Int {
+func backendPID(_ connection: PostgresConnection) async throws -> Int {
   let rows = try await authQuery("SELECT pg_backend_pid()", on: connection)
   for try await value in rows.decode(Int.self) { return value }
   throw AuthenticationError.unavailable
 }
 @discardableResult
-private func waitForLock(_ client: PostgresClient, blockedBy: Int, queryPrefix: String) async throws -> Int {
+func waitForLock(_ client: PostgresClient, blockedBy: Int, queryPrefix: String) async throws -> Int {
   let deadline = ContinuousClock.now.advanced(by: .seconds(3))
   while ContinuousClock.now < deadline {
     let rows = try await client.query("SELECT pid FROM pg_stat_activity WHERE usename=current_user AND \(blockedBy)=ANY(pg_blocking_pids(pid)) AND query LIKE \(queryPrefix + "%")")
