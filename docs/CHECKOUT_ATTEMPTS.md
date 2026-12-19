@@ -114,6 +114,12 @@ DB の制約は外部応答の真偽や複数の履歴の順序を判定しな�
 
 `swift test --force-resolved-versions --filter StripeCheckoutGatewayTests` で送信内容と応答境界を、`.venv/bin/python scripts/local_integration_db.py --filter StripeCheckoutIntegrationTests` で使い捨て PostgreSQL 18 の注文と在庫を確認する。試験用の応答は必要な項目に限定しており、実際の決済事業者との疎通や有効な API キーは必要ない。
 
+### 決済 HTTP の応答とログ
+
+`CheckoutDiagnosticTests` は使い捨て PostgreSQL 18 と実 HTTP で、金額の改ざん、署名不正、期限切れ、模擬 Stripe の失敗と再試行を検証する。失敗時は固定の応答、成功時は予約 ID・決済リンク・期限の 3 項目だけを認める。JSON の重複キーは辞書化の前に拒否し、同名のヘッダーも個別に調べる。
+
+テスト対象の Hummingbird に渡した Logger について、合成した認証・署名・決済情報、作成キーの UUID や模擬の診断値がメッセージ、メタデータ、エラーの文字列表現などに含まれないことを確認する。検出器の対照試験を設け、ログ本文は保存しない。別に生成した Logger、標準出力、トレース、転送先、任意の変換後の値や実決済の挙動は対象外とする。
+
 ## 作成結果を保存できなかった決済画面の検索
 
 [#141](https://github.com/sauna-studio/sauna-api/issues/141) では、画面 ID が未登録の試行を巡回するときに [決済画面の一覧](https://docs.stripe.com/api/checkout/sessions/list) を模擬通信で検索する。DB の試行作成日時を秒単位で切り捨て、`created[gte]` に渡す。期限以降に作成された画面や未払い以外の状態も確認する。
