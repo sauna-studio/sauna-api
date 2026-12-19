@@ -477,8 +477,10 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
                     customer = worker_database.create_password(directory, 'customer-password')
                     cancellation = worker_database.create_password(directory, 'cancellation-password')
                     dispatch = worker_database.create_password(directory, 'dispatch-password')
+                    release = worker_database.create_password(directory, 'release-password')
                     sessions, digests = cancellation_database.create_sessions(directory, private)
-                    credentials = [(source, private / source.name) for source in (customer, cancellation, dispatch)]
+                    credentials = [(source, private / source.name)
+                                   for source in (customer, cancellation, dispatch, release)]
                 else:
                     password = confirmation_database.create_password(directory)
                     credentials = [(password, private / 'worker-password')]
@@ -527,7 +529,8 @@ def run_tests(scratch=None, test_filter=None, restrict_employment_audit=False, o
                     return confirmation_database.run_swift(args, ROOT, password, owner)
             if cancellation_worker:
                 with phase(mode, 'Swift tests'):
-                    return cancellation_database.run_swift(args, ROOT, customer, cancellation, dispatch, sessions, owner)
+                    return cancellation_database.run_swift(args, ROOT, customer, cancellation, dispatch,
+                                                           release, sessions, owner)
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith(('SAUNA_CONFIRMATION_TEST_', 'SAUNA_CANCELLATION_TEST_'))}
             env.update(PGHOST='127.0.0.1', PGPORT=str(PORT), PGUSER='sauna_app',
