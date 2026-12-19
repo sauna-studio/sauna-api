@@ -1,6 +1,7 @@
 import Foundation
 import Logging
 import PostgresNIO
+import SaunaAPITestSupport
 import Testing
 @testable import SaunaAPIDatabase
 @testable import SaunaAPIIdentity
@@ -31,8 +32,7 @@ private struct InventoryFixture: Sendable {
 }
 
 private func withInventoryFixture(_ body: @escaping @Sendable (InventoryFixture) async throws -> Void) async throws {
-    let config = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
-    try await LocalDatabase.withClient(configuration: config, timeout: .seconds(30)) { pool in
+    try await FixtureDatabase.withClient(timeout: .seconds(30)) { pool in
         let facilities = [UUID(), UUID()], users = (0..<4).map { _ in UUID() }
         let credentials = users.map { _ in authRandomBytes() }
         let products = (0..<4).map { _ in UUID() }, resources = [UUID(), UUID()]

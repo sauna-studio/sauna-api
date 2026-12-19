@@ -6,6 +6,7 @@ import HummingbirdTesting
 import OpenAPIRuntime
 import SaunaAPIDatabase
 import SaunaAPIIdentity
+import SaunaAPITestSupport
 import Testing
 @testable import SaunaAPIServer
 
@@ -103,46 +104,46 @@ struct AuthenticationHTTPTests {
 
     @Test(.enabled(if: isolatedPasskeyDatabase, "Requires the isolated PostgreSQL integration fixture"))
     func flowCookieIsPrivateAndUnknownSessionsAreDeniedOverRealHTTP() async throws {
-        let database = try LocalDatabaseConfiguration(environment: ProcessInfo.processInfo.environment)
-        let pool = database.makeClient()
-        let app = try makeApplication(configuration: .init(), api: .init(authenticationClient: pool), services: [pool])
-        try await app.test(.live) { client in
-            try await client.execute(uri: "/auth/passkeys/registration/options", method: .post, headers: [.origin: "http://localhost:5173"]) { response in
-                #expect(response.status == .ok)
-                let raw = response.headers[.setCookie] ?? ""
-                let attributes = raw.hasPrefix("__Host-sauna-customer-flow=") && raw.contains("; Secure;") && raw.contains("HttpOnly") && raw.contains("SameSite=Strict") && !raw.contains("Domain=")
-                #expect(attributes)
-                let privateCache = response.headers[.cacheControl] == "no-store"
-                #expect(privateCache)
-                let object = try JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as! [String: Any]
-                let id = UUID(uuidString: object["challengeID"] as! String)!
-                _ = try await pool.query("DELETE FROM public.passkey_registration_intents WHERE challenge_id=\(id)").collect()
-                _ = try await pool.query("DELETE FROM public.webauthn_challenges WHERE id=\(id)").collect()
-            }
-            for (origin, profile) in [("http://localhost:5173", "customer"), ("http://localhost:5174", "staff")] {
-                try await client.execute(uri: "/auth/passkeys/authentication/options", method: .post, headers: [.origin: origin]) { response in
+        try await FixtureDatabase.withClient(timeout: .seconds(20)) { pool in
+            let app = try makeApplication(configuration: .init(), api: .init(authenticationClient: pool))
+            try await app.test(.live) { client in
+                try await client.execute(uri: "/auth/passkeys/registration/options", method: .post, headers: [.origin: "http://localhost:5173"]) { response in
                     #expect(response.status == .ok)
-                    let cookie = response.headers[.setCookie] ?? ""
-                    let correctCookie = cookie.hasPrefix("__Host-sauna-\(profile)-flow=")
-                        && cookie.contains("; Secure;") && cookie.contains("HttpOnly")
-                        && cookie.contains("SameSite=Strict") && !cookie.contains("Domain=")
-                    #expect(correctCookie)
-                    let payload = try JSONDecoder().decode(AuthenticationOptions.self, from: Data(response.body.readableBytesView))
-                    #expect(payload.publicKey.rpId == "localhost")
-                    let rows = try await pool.query("""
-                        SELECT 1 FROM public.webauthn_challenges
-                        WHERE id = \(payload.challengeID) AND rp_id = 'localhost'
-                          AND origin = \(origin) AND purpose = 'authentication'
-                        """).collect()
-                    #expect(rows.count == 1)
-                    _ = try await pool.query("DELETE FROM public.webauthn_challenges WHERE id=\(payload.challengeID)").collect()
+                    let raw = response.headers[.setCookie] ?? ""
+                    let attributes = raw.hasPrefix("__Host-sauna-customer-flow=") && raw.contains("; Secure;") && raw.contains("HttpOnly") && raw.contains("SameSite=Strict") && !raw.contains("Domain=")
+                    #expect(attributes)
+                    let privateCache = response.headers[.cacheControl] == "no-store"
+                    #expect(privateCache)
+                    let object = try JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as! [String: Any]
+                    let id = UUID(uuidString: object["challengeID"] as! String)!
+                    _ = try await pool.query("DELETE FROM public.passkey_registration_intents WHERE challenge_id=\(id)").collect()
+                    _ = try await pool.query("DELETE FROM public.webauthn_challenges WHERE id=\(id)").collect()
                 }
-            }
-            try await client.execute(uri: "/auth/session", method: .get,
-                headers: [.origin: "http://localhost:5173", .cookie: "__Host-sauna-customer-session=" + String(repeating: "A", count: 43)]) { response in
-                #expect(response.status == .unauthorized)
-                #expect(response.headers[.setCookie] == nil)
-                #expect(response.headers[.cacheControl] == "no-store")
+                for (origin, profile) in [("http://localhost:5173", "customer"), ("http://localhost:5174", "staff")] {
+                    try await client.execute(uri: "/auth/passkeys/authentication/options", method: .post, headers: [.origin: origin]) { response in
+                        #expect(response.status == .ok)
+                        let cookie = response.headers[.setCookie] ?? ""
+                        let correctCookie = cookie.hasPrefix("__Host-sauna-\(profile)-flow=")
+                            && cookie.contains("; Secure;") && cookie.contains("HttpOnly")
+                            && cookie.contains("SameSite=Strict") && !cookie.contains("Domain=")
+                        #expect(correctCookie)
+                        let payload = try JSONDecoder().decode(AuthenticationOptions.self, from: Data(response.body.readableBytesView))
+                        #expect(payload.publicKey.rpId == "localhost")
+                        let rows = try await pool.query("""
+                            SELECT 1 FROM public.webauthn_challenges
+                            WHERE id = \(payload.challengeID) AND rp_id = 'localhost'
+                              AND origin = \(origin) AND purpose = 'authentication'
+                            """).collect()
+                        #expect(rows.count == 1)
+                        _ = try await pool.query("DELETE FROM public.webauthn_challenges WHERE id=\(payload.challengeID)").collect()
+                    }
+                }
+                try await client.execute(uri: "/auth/session", method: .get,
+                    headers: [.origin: "http://localhost:5173", .cookie: "__Host-sauna-customer-session=" + String(repeating: "A", count: 43)]) { response in
+                    #expect(response.status == .unauthorized)
+                    #expect(response.headers[.setCookie] == nil)
+                    #expect(response.headers[.cacheControl] == "no-store")
+                }
             }
         }
     }

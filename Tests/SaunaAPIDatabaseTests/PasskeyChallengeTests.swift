@@ -1,20 +1,15 @@
 import Foundation
 import Logging
 import PostgresNIO
+import SaunaAPITestSupport
 import Testing
 @testable import SaunaAPIDatabase
 @testable import SaunaAPIIdentity
 
 private let challengeLogger = Logger(label: "SaunaChallengeTests") { _ in SwiftLogNoOpLogHandler() }
 
-private func challengeConfiguration() throws -> LocalDatabaseConfiguration {
-    var environment = ProcessInfo.processInfo.environment
-    environment["PGDATABASE"] = "sauna_atlas_replay"
-    return try LocalDatabaseConfiguration(environment: environment)
-}
-
 private func withChallengeTransaction(_ body: @escaping @Sendable (PostgresConnection) async throws -> Void) async throws {
-    try await LocalDatabase.withClient(configuration: challengeConfiguration(), timeout: .seconds(10)) { client in
+    try await FixtureDatabase.withClient(timeout: .seconds(10)) { client in
         try await client.withConnection { connection in
             _ = try await connection.query("BEGIN", logger: challengeLogger).collect()
             do {
@@ -116,7 +111,7 @@ struct PasskeyChallengeTests {
     func concurrentConsumptionHasExactlyOneWinner() async throws {
         // This test commits one temporary nonce in the owned disposable replay DB,
         // then deletes that exact UUID on both success and error paths.
-        try await LocalDatabase.withClient(configuration: challengeConfiguration(), timeout: .seconds(10)) { client in
+        try await FixtureDatabase.withClient(timeout: .seconds(10)) { client in
             let store = PasskeyChallengeStore(client: client, relyingParty: .customer)
             let binding = PasskeyFlowBinding.generate()
             let issued = try await store.issue(purpose: .authentication, binding: binding)
@@ -145,7 +140,7 @@ struct PasskeyChallengeTests {
     }
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires explicit local PostgreSQL password file"))
     func deadlineIsCheckedAfterWaitingForRowLock() async throws {
-        try await LocalDatabase.withClient(configuration: challengeConfiguration(), timeout: .seconds(10)) { client in
+        try await FixtureDatabase.withClient(timeout: .seconds(10)) { client in
             let store = PasskeyChallengeStore(client: client, relyingParty: .customer)
             let binding = PasskeyFlowBinding.generate()
             let issued = try await store.issue(purpose: .authentication, binding: binding, ttlMilliseconds: 1_000)

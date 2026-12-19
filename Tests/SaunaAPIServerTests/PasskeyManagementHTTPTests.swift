@@ -6,6 +6,7 @@ import HTTPTypes
 import HummingbirdTesting
 import PostgresNIO
 import SaunaAPIDatabase
+import SaunaAPITestSupport
 import Testing
 @testable import SaunaAPIIdentity
 @testable import SaunaAPIServer
@@ -53,10 +54,7 @@ private actor HTTPManagementRecords {
 struct PasskeyManagementHTTPTests {
   @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires local PostgreSQL password file"))
   func realHTTPManagementRequiresSessionAndCSRFAndClearsCookieAfterChanges() async throws {
-    var env = ProcessInfo.processInfo.environment
-    env["PGDATABASE"] = "sauna_atlas_replay"
-    let config = try LocalDatabaseConfiguration(environment: env)
-    try await LocalDatabase.withClient(configuration: config, timeout: .seconds(25)) { pool in
+    try await FixtureDatabase.withClient(timeout: .seconds(25)) { pool in
       let userID = UUID(), handle = authRandomBytes(), first = HTTPVirtualPasskey(), second = HTTPVirtualPasskey()
       let records = HTTPManagementRecords()
       func cleanup() async throws {

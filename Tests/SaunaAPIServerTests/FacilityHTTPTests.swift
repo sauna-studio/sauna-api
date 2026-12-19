@@ -5,6 +5,7 @@ import HummingbirdTesting
 import Logging
 import PostgresNIO
 @testable import SaunaAPIDatabase
+import SaunaAPITestSupport
 import Testing
 @testable import SaunaAPIIdentity
 @testable import SaunaAPIServer
@@ -24,10 +25,7 @@ struct FacilityHTTPFixture: Sendable {
 }
 
 func withFacilityHTTPFixture(_ body: @escaping @Sendable (FacilityHTTPFixture) async throws -> Void) async throws {
-    var env = ProcessInfo.processInfo.environment
-    env["PGDATABASE"] = "sauna_atlas_replay"
-    let config = try LocalDatabaseConfiguration(environment: env)
-    try await LocalDatabase.withClient(configuration: config, timeout: .seconds(30)) { pool in
+    try await FixtureDatabase.withClient(timeout: .seconds(30)) { pool in
         let facilities = [UUID(), UUID(), UUID()]
         let users = [UUID(), UUID(), UUID(), UUID()]
         let credentials = users.map { _ in authRandomBytes() }

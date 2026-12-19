@@ -1,5 +1,6 @@
 import Foundation
 import PostgresNIO
+import SaunaAPITestSupport
 import Testing
 import SaunaAPIDatabase
 @testable import SaunaAPIIdentity
@@ -16,10 +17,7 @@ struct TestOptions: Decodable {
     let user: User?
 }
 func withAuthDatabase(_ body: @escaping @Sendable (PostgresClient, AuthFixtureRecords) async throws -> Void) async throws {
-    var env = ProcessInfo.processInfo.environment
-    env["PGDATABASE"] = "sauna_atlas_replay"
-    let configuration = try LocalDatabaseConfiguration(environment: env)
-    try await LocalDatabase.withClient(configuration: configuration, timeout: .seconds(25)) { client in
+    try await FixtureDatabase.withClient(timeout: .seconds(25)) { client in
         let records = AuthFixtureRecords()
         func cleanup() async throws {
             for user in await records.users {
