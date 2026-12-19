@@ -192,7 +192,9 @@ struct ConfirmationScenarios {
         case .commit:
             guard try await attempt(candidate, on: store, intent: intent) == expected else { throw LocalDatabaseError.unavailable }
         }
-        guard loss.didDrop else { throw LocalDatabaseError.unavailable }
+        guard loss.didDrop, point != .commit || loss.delayedAfterDisconnect else {
+            throw LocalDatabaseError.unavailable
+        }
         try await closed.get()
         try await awaitDisconnect(original)
         let after = try await counts()

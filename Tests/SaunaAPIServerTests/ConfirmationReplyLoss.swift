@@ -1,3 +1,4 @@
+import class Foundation.Thread
 import NIOCore
 @testable import PostgresNIO
 import Synchronization
@@ -10,6 +11,7 @@ final class ConfirmationReplyLoss: Sendable {
 
     private let point: Point
     private let dropped = Mutex(false)
+    private let inactive = Mutex(false)
 
     init(_ point: Point) { self.point = point }
 
@@ -22,6 +24,7 @@ final class ConfirmationReplyLoss: Sendable {
     }
 
     var didDrop: Bool { dropped.withLock { $0 } }
+    var delayedAfterDisconnect: Bool { inactive.withLock { $0 } }
 
     private struct Frames: ByteToMessageDecoder {
         typealias InboundOut = ByteBuffer
@@ -52,6 +55,13 @@ final class ConfirmationReplyLoss: Sendable {
                     fault.dropped.withLock { $0 = true }
                     buffer.clear()
                     context.close(promise: nil)
+                    // Model a busy event loop after channelInactive, before
+                    // the pool sees closeFuture. Delaying the caller instead
+                    // would hide a lease returned during this interval.
+                    if fault.point == .commit && !context.channel.isActive {
+                        fault.inactive.withLock { $0 = true }
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
                     return .needMoreData
                 }
             }

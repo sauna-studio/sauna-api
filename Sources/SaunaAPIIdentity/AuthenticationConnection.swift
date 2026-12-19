@@ -20,9 +20,12 @@ private final class AuthenticationLease: Sendable {
     }
   }
   func finish() async {
-    let closing = state.withLock { state in
+    let closing = state.withLock { state -> EventLoopFuture<Void>? in
       state.finished = true
-      return state.closing
+      // On a peer disconnect the query may fail before the pool is
+      // notified. close() on an inactive channel can return immediately.
+      guard state.closing != nil || state.connection.isClosed else { return nil }
+      return state.connection.closeFuture
     }
     // The query's original result/error remains authoritative. A failed close
     // also denotes a dead connection; it must finish before releasing the lease.
