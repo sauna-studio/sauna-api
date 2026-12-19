@@ -139,6 +139,16 @@ python scripts/local_integration_db.py --confirmation-worker
 
 設置後に列単位の余分な付与、関数の定義・公開範囲、他の接続からの直接アクセスを検査する。別接続の競合は `pg_blocking_pids` で待機を確認してから確定またはロールバックする。対象外の照会による認証行の保持は別接続からの `FOR UPDATE NOWAIT` で検出する。通常の Swift 統合 DB と入金確定ワーカーにはこの設置用スクリプトや合成データを渡さない。
 
+### 取消の受理時に割当を記録する
+
+[#197](https://github.com/sauna-studio/sauna-api/issues/197) の [移行](../db/migrations/20261219144247_cancellation_claim_snapshots.sql) は、割当と予約明細の位置を含む一意索引と、割当ごとの `cancellation_claim_snapshots` を追加する。施設・予約・申請・仮押さえ、見積もり・割当の位置、予約明細の位置を複合外部キーで結ぶ。過去の受理には行を追加しない。
+
+- [受理](../db/cancellation/002_accept.sql) が新しい親を書き込んだときだけ同じ取引で保存する。対象は1〜256件。保存後の別の文で受理時の全件を確認し、待機後にも本人・時刻・返金額の条件を検査する。過不足や失敗があれば親と子を一緒に取り消す。
+- [内部関数](../db/cancellation/002_allocations.sql) は呼出者の権限で実行する。対象の予約と全割当のロックが必要。解放済みを含む割当総数、未解放で明細と一致する件数、保存件数を照合し、全列を両方向に比較する。見積もりの通貨・明細・総額と請求単位も再確認する。関数単独で本人や施設を認可しない。
+- 保存表は通常・入金確定・申請の接続から直接扱えない。申請の関数所有者には列単位の参照と追加だけを許す。[試験](../scripts/cancellation_replay.sh) では専用の設置権限を外す前に、[4明細・6割当の予約](../scripts/fixtures/cancellation_allocations.sql) を使って保存の途中失敗、設備や座席の変更、一部解放、過不足、履歴の欠落を検査する。Swift 試験にはこの追加データを入れない。
+
+[ADR-0047](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0047-cancellation-allocation-snapshot.md) の受理時の保存と照合が対象。返金と在庫解放は実行しない。
+
 ### 顧客の取消申請と受理結果を Swift から検証する
 
 [#193](https://github.com/sauna-studio/sauna-api/issues/193) の結合試験は `python3 scripts/local_integration_db.py --cancellation-worker` で単独実行する。通常・監査制限・入金確定用の試験と同じホストポート 55433 を使うため、並行実行しない。テスト名のフィルターや観測モードは指定できない。

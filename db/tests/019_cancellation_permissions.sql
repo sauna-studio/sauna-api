@@ -11,6 +11,7 @@ BEGIN
     END IF;
     FOREACH target IN ARRAY ARRAY[
         'public.reservation_cancellations'::regclass,
+        'public.cancellation_claim_snapshots'::regclass,
         'public.cancellation_refund_starts'::regclass,
         'public.cancellation_refund_results'::regclass,
         'public.cancellation_inventory_releases'::regclass

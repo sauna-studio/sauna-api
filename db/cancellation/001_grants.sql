@@ -27,7 +27,8 @@ GRANT SELECT (facility_id,reservation_id,position,item_id), UPDATE (position)
     ON public.reservation_item_positions TO sauna_cancellation_owner;
 GRANT SELECT (facility_id,hold_id,quote_id,position,claim_id), UPDATE (claim_id)
     ON public.inventory_hold_claims TO sauna_cancellation_owner;
-GRANT SELECT (facility_id,id,product_id,product_kind,starts_at,ends_at,released_at), UPDATE (id)
+GRANT SELECT (facility_id,id,product_id,product_kind,resource_id,resource_capacity,starts_at,ends_at,
+              seat_slots,created_at,released_at), UPDATE (id)
     ON public.inventory_claims TO sauna_cancellation_owner;
 GRANT SELECT (facility_id,reservation_id,paid,payment_id)
     ON public.checkout_event_receipts TO sauna_cancellation_owner;
@@ -39,8 +40,15 @@ GRANT SELECT (facility_id,reservation_id,user_id,reservation_created_at,policy_e
     ON public.reservation_cancellation_terms TO sauna_cancellation_owner;
 GRANT SELECT (facility_id,effective_at,customer_rule,closure_rule)
     ON public.facility_cancellation_policies TO sauna_cancellation_owner;
-GRANT SELECT (facility_id,reservation_id,request_id,user_id,currency,fee_minor,refund_minor,accepted_at),
+GRANT SELECT (facility_id,reservation_id,request_id,user_id,hold_id,currency,total_minor,fee_minor,refund_minor,accepted_at),
       INSERT (facility_id,reservation_id,request_id,user_id,hold_id,payment_id,currency,total_minor,
               reservation_created_at,checkout_created_at,hold_expires_at,confirmed_at,policy_effective_at,
               customer_rule,first_item_id,first_use_at,accepted_at,fee_minor,refund_minor)
     ON public.reservation_cancellations TO sauna_cancellation_owner;
+GRANT SELECT (facility_id,reservation_id,request_id,hold_id,quote_id,position,item_id,claim_id,product_id,
+              product_kind,resource_id,resource_capacity,starts_at,ends_at,seat_slots,claim_created_at,
+              people,tents,unit_price_minor,quantity,total_minor),
+      INSERT (facility_id,reservation_id,request_id,hold_id,quote_id,position,item_id,claim_id,product_id,
+              product_kind,resource_id,resource_capacity,starts_at,ends_at,seat_slots,claim_created_at,
+              people,tents,unit_price_minor,quantity,total_minor)
+    ON public.cancellation_claim_snapshots TO sauna_cancellation_owner;

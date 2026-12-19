@@ -6,7 +6,7 @@ import secrets
 import worker_database
 
 INPUTS = ('db/confirmation/002_allocations.sql', 'db/cancellation/001_grants.sql',
-          'db/cancellation/001_access.sql', 'db/cancellation/002_accept.sql',
+          'db/cancellation/001_access.sql', 'db/cancellation/002_allocations.sql', 'db/cancellation/002_accept.sql',
           'scripts/fixtures/cancellation_requests.sql')
 
 BOOTSTRAP = r'''set -eu
@@ -89,6 +89,7 @@ query sauna_admin "$database" -c "BEGIN; SET LOCAL statement_timeout='10s';
     COMMIT;" > "$run_dir/schema.log" 2>&1
 query sauna_cancel_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_cancellation_owner;
     $(cat "$run_dir/db/cancellation/001_access.sql")
+    $(cat "$run_dir/db/cancellation/002_allocations.sql")
     $(cat "$run_dir/db/cancellation/002_accept.sql")
     GRANT EXECUTE ON FUNCTION customer_cancellation.accept(uuid,uuid,uuid,uuid,bytea,text,bigint,bigint),
         customer_cancellation.outcome(uuid,uuid,uuid,uuid,bytea) TO sauna_cancel_east;
@@ -132,6 +133,7 @@ SQL
     role_oid='sauna_cancel_east'::regrole::oid::bigint AND role_name='sauna_cancel_east'
     AND facility_id='02000000-0000-4000-8000-000000000001' AND enabled)
     AND NOT EXISTS (SELECT FROM public.reservation_cancellations)
+    AND NOT EXISTS (SELECT FROM public.cancellation_claim_snapshots)
     AND NOT EXISTS (SELECT FROM public.cancellation_refund_starts)
     AND NOT EXISTS (SELECT FROM public.cancellation_refund_results)
     AND NOT EXISTS (SELECT FROM public.cancellation_inventory_releases)
@@ -179,7 +181,7 @@ for role in sauna_cancel_east sauna_app; do
             OR has_any_column_privilege(oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
           AND NOT EXISTS (TABLE actual EXCEPT TABLE expected)
           AND NOT EXISTS (TABLE expected EXCEPT TABLE actual)
-          AND (SELECT count(*)=7 AND count(*) FILTER (WHERE entry)=2
+          AND (SELECT count(*)=9 AND count(*) FILTER (WHERE entry)=2
               AND bool_and(proowner='sauna_cancellation_owner'::regrole
               AND proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
               AND prosecdef=entry AND has_function_privilege(oid,'EXECUTE')=(entry AND current_user='sauna_cancel_east')

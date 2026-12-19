@@ -214,6 +214,8 @@ REVOKE ALL ON public.cancellation_refund_results FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, request_id, refund_minor, accepted_at, result, refund_key, started_at, refund_id, resolved_at) ON public.cancellation_refund_results FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.cancellation_inventory_releases FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, request_id, hold_id, resolved_at, released_at) ON public.cancellation_inventory_releases FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_claim_snapshots FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, request_id, hold_id, quote_id, position, item_id, claim_id, product_id, product_kind, resource_id, resource_capacity, starts_at, ends_at, seat_slots, claim_created_at, people, tents, unit_price_minor, quantity, total_minor) ON public.cancellation_claim_snapshots FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 REVOKE ALL (claim_token, facility_id, user_id, revoked_at) ON public.workspace_employment_revocation_audit FROM PUBLIC, sauna_app;
 GRANT INSERT (claim_token, facility_id, user_id) ON public.workspace_employment_revocation_audit TO sauna_app;

@@ -54,6 +54,7 @@ DECLARE
     instant timestamptz;
     later timestamptz;
     refund bigint;
+    captured bigint;
 BEGIN
     PERFORM customer_cancellation.lock_scope(requested);
     IF application IS NULL OR expected_currency IS NULL OR expected_fee IS NULL OR expected_refund IS NULL
@@ -143,6 +144,13 @@ BEGIN
             basis.customer_rule,basis.first_item,basis.first_use,instant,basis.total_minor-refund,refund
         ) ON CONFLICT DO NOTHING;
         IF NOT FOUND THEN RETURN; END IF;
+        INSERT INTO public.cancellation_claim_snapshots
+        SELECT * FROM customer_cancellation.current_claims(requested,booking,application,basis.hold_id);
+        GET DIAGNOSTICS captured = ROW_COUNT;
+        IF captured NOT BETWEEN 1 AND 256
+           OR customer_cancellation.claims_match(requested,booking,application,basis.hold_id) IS NOT TRUE THEN
+            RAISE SQLSTATE 'P0190' USING MESSAGE='Incomplete cancellation allocation history';
+        END IF;
         later := clock_timestamp();
         IF later<instant OR later>=basis.first_use
            OR NOT customer_cancellation.owns_booking(requested,booking,customer,proof,later)
