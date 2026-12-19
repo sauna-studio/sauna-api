@@ -2,6 +2,7 @@ import Crypto
 import Foundation
 
 struct StripeRefunds: Sendable, CustomStringConvertible {
+    private typealias Charge = StripePaymentIntent.Charge
     private static let refunds = "/v1/refunds"
     private let transport: any StripeTransport
     private let target: CheckoutRefundTarget
@@ -23,15 +24,16 @@ struct StripeRefunds: Sendable, CustomStringConvertible {
         // Any second or unrelated refund makes automatic full compensation
         // unsafe. Do not search past it for a convenient match.
         let path = Self.refunds + "?payment_intent=" + target.paymentID + "&limit=1"
-        let response = try await transport.validatedResponse(StripeRequest(get: path),
-            unsignedIntegersAt: [["data", "amount"]])
+        let response = try await transport.validatedResponse(StripeRequest(get: path), unsignedIntegersAt: [])
         // Even a manual or partial refund without our metadata rules out
         // another submission. Persist that before interpreting its outcome.
-        let index = try response.decode(RefundIndex.self)
-        if index.object == "list", index.url == Self.refunds, index.data.contains(where: { $0.matches(target.paymentID) }) {
-            try await onRefund()
+        let index = try response.decode(StripeRefundIndex.self)
+        switch index.status(paymentID: target.paymentID) {
+        case .observed: try await onRefund()
+        case .unknown: throw InventoryError.unavailable
+        case .noneReported: break
         }
-        let page = try response.decode(RefundPage.self)
+        let page = try response.decode(RefundPage.self, unsignedIntegersAt: [["data", "amount"]])
         guard page.object == "list", page.url == Self.refunds, !page.has_more, page.data.count <= 1 else {
             throw InventoryError.unavailable
         }
@@ -46,21 +48,16 @@ struct StripeRefunds: Sendable, CustomStringConvertible {
         guard case .paid(let id, _) = session.state, id.utf8.elementsEqual(target.paymentID.utf8) else {
             throw InventoryError.unavailable
         }
-        let payment = StripeRequest(get: "/v1/payment_intents/" + target.paymentID + "?expand%5B0%5D=latest_charge")
-        let intent = try await transport.decode(payment, as: Intent.self,
-            unsignedIntegersAt: [["amount"], ["amount_received"], ["amount_capturable"]] + Self.chargeAmounts(in: "latest_charge"))
-        guard intent.object == "payment_intent", intent.id.utf8.elementsEqual(target.paymentID.utf8), !intent.livemode else {
-            throw InventoryError.unavailable
-        }
-        let charge = intent.latest_charge
-        try verifyIdentity(charge)
-        if charge.amount_refunded > 0 || charge.refunded {
+        let intent = try await StripePaymentIntent.retrieve(target.paymentID, using: transport)
+        let charge = intent.latestCharge
+        switch intent.refundStatus {
+        case .observed:
             try await onRefund()
             throw InventoryError.unavailable
+        case .unknown: throw InventoryError.unavailable
+        case .noneReported: break
         }
-        guard intent.status == "succeeded", matches(amount: intent.amount, currency: intent.currency),
-              intent.amount_received == intent.amount, intent.amount_capturable == 0 else { throw InventoryError.unavailable }
-        try verifyCaptured(charge)
+        try intent.verifyCaptured(for: target.order)
 
         // Use the persisted intent in the form. A new read of latest_charge
         // must not change the payload associated with this idempotency key.
@@ -82,16 +79,18 @@ struct StripeRefunds: Sendable, CustomStringConvertible {
 
     private func send(_ request: StripeRequest, expectedID: String?, expectedCharge: String?,
                       onRefund: (@Sendable () async throws -> Void)? = nil) async throws -> CheckoutRefund {
-        let response = try await transport.validatedResponse(request,
-            unsignedIntegersAt: [["amount"]] + Self.chargeAmounts(in: "charge"))
+        // An invalid amount cannot establish success. It also cannot make
+        // it safe to repeat a POST whose refund ID we already received.
+        let response = try await transport.validatedResponse(request, unsignedIntegersAt: [])
         if let onRefund, try response.decode(RefundIdentity.self).matches(target.paymentID) {
             try await onRefund()
         }
-        let result = try response.decode(Refund<Charge>.self)
+        let result = try response.decode(Refund<Charge>.self,
+            unsignedIntegersAt: [["amount"]] + Charge.amountPaths(in: "charge"))
         let charge = result.charge
         try validate(result, chargeID: charge.id)
-        try verifyIdentity(charge)
-        try verifyCaptured(charge)
+        try charge.verifyIdentity(paymentID: target.paymentID)
+        try charge.verifyCaptured(for: target.order)
         guard expectedID == nil || expectedID == result.id,
               expectedCharge == nil || expectedCharge == charge.id,
               charge.amount_refunded == 0 || charge.amount_refunded == charge.amount,
@@ -129,39 +128,6 @@ struct StripeRefunds: Sendable, CustomStringConvertible {
         }
     }
 
-    private static func chargeAmounts(in field: String) -> [[String]] {
-        ["amount", "amount_captured", "amount_refunded"].map { [field, $0] }
-    }
-
-    private func verifyIdentity(_ charge: Charge) throws {
-        // Refund has no livemode field. Require the expanded charge for every
-        // response that can affect stock, including replies to a POST.
-        guard charge.object == "charge", CheckoutAttempt.validID(charge.id, prefix: "ch_"),
-              !charge.livemode, charge.payment_intent.utf8.elementsEqual(target.paymentID.utf8) else {
-            throw InventoryError.unavailable
-        }
-    }
-
-    private func verifyCaptured(_ charge: Charge) throws {
-        guard !charge.disputed, charge.paid, charge.captured, charge.status == "succeeded",
-              matches(amount: charge.amount, currency: charge.currency), charge.amount_captured == charge.amount else {
-            throw InventoryError.unavailable
-        }
-    }
-
-    private struct Intent: Decodable {
-        let object, id, status, currency: String
-        let livemode: Bool
-        let amount, amount_received, amount_capturable: Int64
-        let latest_charge: Charge
-    }
-
-    private struct Charge: Decodable {
-        let object, id, status, currency, payment_intent: String
-        let livemode, paid, captured, refunded, disputed: Bool
-        let amount, amount_captured, amount_refunded: Int64
-    }
-
     private struct RefundIdentity: Decodable {
         let object, id: String
         let payment_intent: String?
@@ -170,11 +136,6 @@ struct StripeRefunds: Sendable, CustomStringConvertible {
             object == "refund" && CheckoutAttempt.validID(id, prefix: "re_")
                 && payment_intent?.utf8.elementsEqual(paymentID.utf8) == true
         }
-    }
-
-    private struct RefundIndex: Decodable {
-        let object, url: String
-        let data: [RefundIdentity]
     }
 
     private struct RefundPage: Decodable {
