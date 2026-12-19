@@ -22,15 +22,18 @@ struct CheckoutConfirmationOutcome: Sendable, Equatable {
     }
 }
 
-struct CheckoutConfirmationStore: Sendable {
+package struct CheckoutConfirmationStore: Sendable {
     let client: PostgresClient
     let facilityID: UUID
 
-    func process(_ candidate: CheckoutConfirmationCandidate,
-                 using verifier: CheckoutConfirmationVerifier) async throws -> CheckoutConfirmationOutcome {
+    func process(_ candidate: CheckoutConfirmationCandidate, using verifier: CheckoutConfirmationVerifier,
+                 onCommit: @escaping @Sendable (CheckoutConfirmationOutcome) -> Void = { _ in }
+    ) async throws -> CheckoutConfirmationOutcome {
         guard candidate.facilityID == facilityID else { throw InventoryError.invalidInput }
         return try await verifier.process(candidate) { evidence in
-            try await apply(evidence)
+            let outcome = try await apply(evidence)
+            onCommit(outcome)
+            return outcome
         }
     }
 
@@ -85,12 +88,12 @@ struct CheckoutConfirmationStore: Sendable {
         return CheckoutConfirmationOutcome(status: status, refundObserved: row.refundObserved, disputeObserved: row.disputeObserved)
     }
 
-    struct Cursor: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    package struct Cursor: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
         fileprivate let facilityID, reservationID: UUID
         fileprivate let eventID: String
 
-        var description: String { "CheckoutConfirmationStore.Cursor(<redacted>)" }
-        var debugDescription: String { description }
+        package var description: String { "CheckoutConfirmationStore.Cursor(<redacted>)" }
+        package var debugDescription: String { description }
 
         init(_ candidate: CheckoutConfirmationCandidate) {
             facilityID = candidate.facilityID
