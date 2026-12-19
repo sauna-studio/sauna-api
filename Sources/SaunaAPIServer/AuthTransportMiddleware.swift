@@ -5,6 +5,13 @@ import SaunaAPIContract
 import SaunaAPIIdentity
 import Synchronization
 
+func isUTF8JSONContentType(_ field: String) -> Bool {
+  guard field.utf8.allSatisfy({ (32...126).contains($0) || $0 == 9 }) else { return false }
+  let parts = field.lowercased().split(separator: ";", omittingEmptySubsequences: false)
+    .map { $0.trimmingCharacters(in: .whitespaces) }
+  return parts == ["application/json"] || parts == ["application/json", "charset=utf-8"]
+}
+
 struct AuthHTTPFailure: Error, HTTPResponseConvertible {
   let status: HTTPResponse.Status
   var httpStatus: HTTPResponse.Status { status }
@@ -114,11 +121,18 @@ struct AuthTransportMiddleware: ServerMiddleware {
       return try await publicCatalog(request, body: body, metadata: metadata, operationID: operationID, next: next)
     }
     do {
+      let cancellation: AuthenticationTransportBody? = switch operationID {
+      case Operations.PreviewReservationCancellation.id: .cancellationPreview
+      case Operations.RequestReservationCancellation.id: .cancellationRequest
+      case Operations.GetReservationCancellationReceipt.id: .cancellationReceipt
+      default: nil
+      }
       let createsHold = operationID == "createInventoryHold"
       let changesHold = createsHold || operationID == "createReservation"
         || operationID == "cancelInventoryHold" || operationID == "createCheckoutSession"
       let readsReservation = operationID == "listCustomerReservations" || operationID == "getCustomerReservation"
-      let customerCart = changesHold || readsReservation || operationID == "createCartQuote" || operationID == "getCartQuote"
+      let requiresCartCSRF = changesHold || cancellation != nil || operationID == "createCartQuote"
+      let customerCart = requiresCartCSRF || readsReservation || operationID == "getCartQuote"
       if customerCart || operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
       }
@@ -153,15 +167,25 @@ struct AuthTransportMiddleware: ServerMiddleware {
       guard request.headerFields.filter({ $0.name == csrfName }).count <= 1 else {
         throw AuthHTTPFailure(status: .badRequest)
       }
-      if changesHold || operationID == "createCartQuote", request.headerFields[csrfName] == nil {
+      if requiresCartCSRF, request.headerFields[csrfName] == nil {
         throw AuthHTTPFailure(status: .unauthorized)
       }
-      if createsHold {
+      if createsHold || cancellation != nil {
         let keyName = HTTPField.Name("Idempotency-Key")!
         let keys = request.headerFields.filter { $0.name == keyName }
-        guard keys.count == 1, keys[0].value.utf8.count == 36, UUID(uuidString: keys[0].value) != nil else {
+        if createsHold || cancellation == .cancellationRequest {
+          guard keys.count == 1, keys[0].value.utf8.count == 36, UUID(uuidString: keys[0].value) != nil else {
+            throw AuthHTTPFailure(status: .badRequest)
+          }
+        } else if !keys.isEmpty {
           throw AuthHTTPFailure(status: .badRequest)
         }
+      }
+      if cancellation != nil {
+        let types = request.headerFields.filter { $0.name == .contentType }
+        guard body != nil, types.count == 1, isUTF8JSONContentType(types[0].value),
+          request.headerFields[.contentEncoding] == nil
+        else { throw AuthHTTPFailure(status: .badRequest) }
       }
       var cookies: [String: String] = [:]
       for header in request.headerFields.filter({ $0.name == .cookie }) {
@@ -191,7 +215,11 @@ struct AuthTransportMiddleware: ServerMiddleware {
         } catch is CancellationError { throw CancellationError() } catch let failure
           as AuthHTTPFailure
         { throw failure } catch { throw AuthHTTPFailure(status: .serviceUnavailable) }
-        if !bytes.isEmpty {
+        if let cancellation {
+          do {
+            try validateAuthenticationTransportJSON(bytes, shape: cancellation)
+          } catch { throw AuthHTTPFailure(status: .badRequest) }
+        } else if !bytes.isEmpty {
           guard !readsReservation, operationID != "getCartQuote", operationID != "cancelInventoryHold" else {
             throw AuthHTTPFailure(status: .badRequest)
           }
@@ -225,8 +253,9 @@ struct AuthTransportMiddleware: ServerMiddleware {
       var response = result.0
       if response.status.code >= 400 {
         let allowed = [400, 401, 403, 404, 413, 429, 503]
+        let conflicts = changesHold || cancellation == .cancellationPreview || cancellation == .cancellationRequest
         let status =
-          allowed.contains(response.status.code) || (changesHold && response.status == .conflict)
+          allowed.contains(response.status.code) || (conflicts && response.status == .conflict)
           ? response.status
           : (response.status.code >= 500 ? HTTPResponse.Status.serviceUnavailable : .badRequest)
         return AuthHTTPFailure(status: status).response()

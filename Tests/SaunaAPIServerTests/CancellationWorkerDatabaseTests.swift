@@ -114,7 +114,7 @@ struct CancellationScenarios: Sendable {
         UUID(uuidString: "0200000\(kind)-0000-4000-8000-" + ("000000000000" + String(index)).suffix(12))!
     }
 
-    private func token(_ customer: Int) throws -> AuthSessionToken {
+    func token(_ customer: Int) throws -> AuthSessionToken {
         guard (1...sessions.count).contains(customer) else { throw LocalDatabaseError.invalidConfiguration }
         return sessions[customer - 1]
     }
@@ -444,5 +444,6 @@ struct CancellationScenarios: Sendable {
         try await verifyDispatch()
         try await verifyReleases()
         try await verifyRedelivery()
+        try await verifyCancellationHTTP()
     }
 }

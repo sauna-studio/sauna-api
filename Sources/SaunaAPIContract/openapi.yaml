@@ -1485,6 +1485,137 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/reservation-cancellations/preview:
+    post:
+      operationId: previewReservationCancellation
+      tags: [Reservations]
+      summary: Preview the cost of cancelling a whole confirmed booking
+      description: >-
+        No amount is reserved and no application is created. The earliest visit
+        includes zero-price lines. The 24-hour rule includes the exact boundary.
+        A manual decision, an existing cancellation, use already started or an
+        inconsistent booking can prevent a new preview.
+        Requires the customer's session and CSRF token. Do not log identifiers
+        or amounts. Reject query parameters and unknown or duplicate JSON keys.
+        The executable returns 503 without a configured cancellation connection.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CancellationPreviewRequest'}
+      responses:
+        '200':
+          description: The amount under the original customer policy at the current decision time.
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, pattern: '^no-store$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CancellationPreview'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: A new cancellation amount is unavailable.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/reservation-cancellations:
+    post:
+      operationId: requestReservationCancellation
+      tags: [Reservations]
+      summary: Request a whole cancellation on the terms the customer confirmed
+      description: >-
+        Keep one random UUID v4 per application. The server recomputes the cost
+        after waiting for locks and requires the confirmed currency and both amounts
+        to match. An existing application with the same key and terms returns its
+        original receipt. After a lost reply look up the original key. Never
+        automatically submit another request, even with the same key.
+        Requires the customer's session and CSRF token. Do not log identifiers
+        or amounts. Reject query parameters and unknown or duplicate JSON keys.
+        The executable returns 503 without a configured cancellation connection.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {$ref: '#/components/schemas/CancellationRequestID'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CancellationRequest'}
+      responses:
+        '200':
+          description: Original acceptance. The planned refund does not establish settlement or release.
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, pattern: '^no-store$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CancellationReceipt'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: No acceptance confirmed for this key and these terms.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/reservation-cancellations/receipt:
+    post:
+      operationId: getReservationCancellationReceipt
+      tags: [Reservations]
+      summary: Look up a previous cancellation acceptance without submitting again
+      description: >-
+        Use the original application key, including after the refund window has
+        passed or inventory has been released. No matching receipt does not prove
+        rollback. This operation cannot create or change a cancellation.
+        Requires the customer's session and CSRF token. Do not log identifiers
+        or amounts. Reject query parameters and unknown or duplicate JSON keys.
+        The executable returns 503 without a configured cancellation connection.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CancellationReceiptRequest'}
+      responses:
+        '200':
+          description: Original acceptance. The planned refund does not establish settlement or release.
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, pattern: '^no-store$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CancellationReceipt'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /facilities/{facilityID}/checkout-sessions:
     post:
       operationId: createCheckoutSession
@@ -1704,6 +1835,63 @@ components:
           type: string
           pattern: '^https://checkout\.stripe\.com/\S+(?![\s\S])'
         expiresAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+    CancellationRequestID:
+      type: string
+      format: uuid
+      description: Random UUID v4 identifying one cancellation application across facilities.
+      minLength: 36
+      maxLength: 36
+      pattern: '^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-4[a-fA-F0-9]{3}-[89aAbB][a-fA-F0-9]{3}-[a-fA-F0-9]{12}$'
+    CancellationPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [reservationID]
+      properties:
+        reservationID: {type: string, format: uuid}
+    CancellationRequest:
+      type: object
+      additionalProperties: false
+      description: Confirmed costs in minor units. Exactly one of feeMinor and refundMinor must be positive.
+      required: [reservationID, currency, feeMinor, refundMinor]
+      properties:
+        reservationID: {type: string, format: uuid}
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        feeMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        refundMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+    CancellationReceiptRequest:
+      type: object
+      additionalProperties: false
+      required: [reservationID, requestID]
+      properties:
+        reservationID: {type: string, format: uuid}
+        requestID: {$ref: '#/components/schemas/CancellationRequestID'}
+    CancellationPreview:
+      type: object
+      additionalProperties: false
+      required: [currency, feeMinor, refundMinor, customerRule, firstUseAt]
+      properties:
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        feeMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        refundMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        customerRule:
+          type: string
+          description: Full refund before the start or at least 86400 seconds before it, respectively.
+          enum: [before_start, at_least_24_hours_before]
+        firstUseAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+    CancellationReceipt:
+      type: object
+      additionalProperties: false
+      required: [currency, feeMinor, refundMinor, acceptedAt]
+      properties:
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        feeMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        refundMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        acceptedAt:
+          type: string
+          description: UTC time of acceptance with six fractional digits. This is not a refund timestamp.
+          minLength: 27
+          maxLength: 27
+          pattern: '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][.][0-9]{6}Z$'
     ReservationPage:
       type: object
       additionalProperties: false
