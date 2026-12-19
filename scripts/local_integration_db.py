@@ -105,6 +105,9 @@ GRANT INSERT (facility_id, reservation_id, user_id, hold_id, reservation_status)
 REVOKE INSERT,UPDATE,DELETE ON public.checkout_attempts FROM sauna_app;
 GRANT INSERT (facility_id, reservation_id, user_id, reservation_status, create_key, refund_key, currency, total_minor, expires_at, created_at) ON public.checkout_attempts TO sauna_app;
 GRANT UPDATE (state, session_id, payment_id, paid_at, refund_id, refund_started_at) ON public.checkout_attempts TO sauna_app;
+REVOKE ALL ON public.checkout_completion_observations FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, observed_at) ON public.checkout_completion_observations FROM PUBLIC, sauna_app;
+GRANT SELECT (facility_id, reservation_id), INSERT (facility_id, reservation_id) ON public.checkout_completion_observations TO sauna_app;
 REVOKE ALL ON public.checkout_event_receipts FROM PUBLIC, sauna_app;
 GRANT SELECT ON public.checkout_event_receipts TO sauna_app;
 GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id) ON public.checkout_event_receipts TO sauna_app;
@@ -126,6 +129,7 @@ if [[ "$audit" == fixture ]]; then
                  GRANT DELETE ON public.reservation_holds, public.reservation_item_positions TO sauna_app;
                  GRANT UPDATE (payment_status) ON public.reservation_holds TO sauna_app;
                  GRANT DELETE ON public.checkout_attempts TO sauna_app;
+                 GRANT DELETE ON public.checkout_completion_observations TO sauna_app;
                  GRANT DELETE ON public.checkout_event_receipts TO sauna_app;
                  GRANT SELECT, DELETE ON public.checkout_refund_history TO sauna_app;
                  GRANT UPDATE (created_at, expires_at) ON public.inventory_holds TO sauna_app;

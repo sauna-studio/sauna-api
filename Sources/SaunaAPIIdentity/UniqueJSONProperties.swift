@@ -75,7 +75,7 @@ private struct UniqueJSONProperties {
             whitespace()
             if position < bytes.count, bytes[position] == 0x5d { position += 1; return }
             while true {
-                try value(depth: depth + 1)
+                try value(depth: depth + 1, unsignedIntegersAt: paths)
                 whitespace()
                 guard position < bytes.count else { throw PasskeyVerificationError.rejected }
                 if bytes[position] == 0x5d { position += 1; return }

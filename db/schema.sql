@@ -433,6 +433,18 @@ CREATE TABLE public.checkout_attempts (
     )
 );
 
+-- A list can report completion before an individual read verifies the
+-- session. This signal only prevents release and never establishes payment.
+CREATE TABLE public.checkout_completion_observations (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    observed_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY (facility_id, reservation_id),
+    CONSTRAINT checkout_observation_attempt_fk FOREIGN KEY (facility_id, reservation_id)
+        REFERENCES public.checkout_attempts (facility_id, reservation_id),
+    CONSTRAINT checkout_observation_time_valid CHECK (isfinite(observed_at))
+);
+
 -- Separate references to a booking and a session could point at two different
 -- checkouts. A receipt must keep its original target even after a full refund.
 CREATE UNIQUE INDEX checkout_session_target_idx ON public.checkout_attempts (facility_id, reservation_id, session_id);

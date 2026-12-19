@@ -4,8 +4,13 @@ import Testing
 
 actor StripeSessionFixture: StripeTransport {
     enum Status: Sendable { case open, expired, paid, processing }
+    enum Listing: Sendable {
+        case candidate(Status, id: String? = nil)
+        case other(String, created: Int64 = 2_000_000_000)
+    }
     enum Reply: Sendable {
         case session(Status, replacing: String = "", with: String = "")
+        case list([Listing], more: Bool = false, replacing: String = "", with: String = "", padding: Int = 0)
         case error(Int), disconnected, cancelled, validBody(status: Int, bytes: Int)
     }
     enum Failure: Error { case unexpectedRequest, lostReply }
@@ -16,6 +21,8 @@ actor StripeSessionFixture: StripeTransport {
     let paymentID = "pi_" + UUID().uuidString
     nonisolated var url: String { "https://checkout.stripe.com/c/pay/" + id + "#synthetic-fragment" }
     private var replies: [Reply]
+    private var onRead: (@Sendable () async throws -> Void)?
+    private var onList: (@Sendable () async throws -> Void)?
     private var reference = knownReference
     private(set) var requests: [StripeRequest] = []
 
@@ -28,6 +35,9 @@ actor StripeSessionFixture: StripeTransport {
         try StripeCheckoutGateway(transport: self, reservationPage: URL(string: Self.page)!, now: now)
     }
 
+    func whenReading(_ operation: @escaping @Sendable () async throws -> Void) { onRead = operation }
+    func whenListing(_ operation: @escaping @Sendable () async throws -> Void) { onList = operation }
+
     func send(_ request: StripeRequest) async throws -> StripeResponse {
         requests.append(request)
         guard !replies.isEmpty else { throw Failure.unexpectedRequest }
@@ -38,7 +48,16 @@ actor StripeSessionFixture: StripeTransport {
             }
             reference = String(value.dropFirst("client_reference_id=".count))
         }
-        switch replies.removeFirst() {
+        let reply = replies.removeFirst()
+        if request.method == .get, request.path.hasPrefix(Self.sessions + "?"), let onList {
+            self.onList = nil
+            try await onList()
+        }
+        if request.method == .get, request.path == Self.sessions + "/" + id, let onRead {
+            self.onRead = nil
+            try await onRead()
+        }
+        switch reply {
         case .disconnected: throw Failure.lostReply
         case .cancelled: throw CancellationError()
         case .error(let status): return .init(status: status, body: Data("synthetic-payment-error".utf8))
@@ -47,17 +66,36 @@ actor StripeSessionFixture: StripeTransport {
             guard data.count <= bytes else { throw Failure.unexpectedRequest }
             data.append(Data(repeating: 32, count: bytes - data.count))
             return .init(status: status, body: data)
-        case .session(let kind, let original, let replacement):
-            var body = sessionBody(kind)
-            if !original.isEmpty {
-                guard body.contains(original) else {
-                    Issue.record("Missing fixture field")
-                    throw Failure.unexpectedRequest
+        case .list(let items, let more, let original, let replacement, let padding):
+            let data = items.map { item in
+                switch item {
+                case .candidate(let kind, let otherID): sessionBody(kind).replacing(id, with: otherID ?? id)
+                case .other(let otherID, let created):
+                    """
+                    {"id":"\(otherID)","object":"checkout.session","livemode":false,"created":\(created),
+                     "client_reference_id":null,"amount_total":null,"status":null,"payment_status":"no_payment_required",
+                     "customer_details":{"name":"ignored"}}
+                    """
                 }
-                body = body.replacing(original, with: replacement)
-            }
-            return .init(status: 200, body: Data(body.utf8))
+            }.joined(separator: ",")
+            let list = """
+            {"object":"list","url":"\(Self.sessions)","data":[\(data)],"has_more":\(more)}
+            """
+            var body = try dataForReply(list, original, replacement)
+            if padding > body.count { body.append(Data(repeating: 32, count: padding - body.count)) }
+            return .init(status: 200, body: body)
+        case .session(let kind, let original, let replacement):
+            return .init(status: 200, body: try dataForReply(sessionBody(kind), original, replacement))
         }
+    }
+
+    private func dataForReply(_ body: String, _ original: String, _ replacement: String) throws -> Data {
+        guard !original.isEmpty else { return Data(body.utf8) }
+        guard body.contains(original) else {
+            Issue.record("Missing fixture field")
+            throw Failure.unexpectedRequest
+        }
+        return Data(body.replacing(original, with: replacement).utf8)
     }
 
     private func sessionBody(_ kind: Status) -> String {
@@ -80,7 +118,7 @@ actor StripeSessionFixture: StripeTransport {
     }
 }
 
-private func fixtureOrder(
+func fixtureOrder(
     facility: String = "11111111-1111-4111-8111-111111111111",
     booking: String = "22222222-2222-4222-8222-222222222222",
     key: String = "33333333-3333-4333-8333-333333333333",
@@ -91,7 +129,7 @@ private func fixtureOrder(
                   createKey: UUID(uuidString: key)!)
 }
 
-private func expectUnavailable(_ operation: () async throws -> Void) async {
+func expectUnavailable(_ operation: () async throws -> Void) async {
     do { try await operation(); Issue.record("An untrusted response was accepted") }
     catch { #expect(error as? InventoryError == .unavailable) }
 }

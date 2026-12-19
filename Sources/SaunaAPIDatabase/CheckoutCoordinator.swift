@@ -12,8 +12,19 @@ struct CheckoutCoordinator: Sendable {
         let target = Target(client: client, facilityID: original.order.facilityID,
                             reservationID: original.order.reservationID, clock: nil)
         try await target.transaction { store in
-            guard let latest = try await store.current(), latest.row.state == "creating" || latest.row.state == "open"
-            else { throw InventoryError.conflict }
+            guard let latest = try await store.current() else { throw InventoryError.conflict }
+            if latest.row.state == "payment_unresolved" {
+                // A concurrent lookup can protect this session while an
+                // in-flight expiry reply carries its first payment ID.
+                guard case .paid(let id, _) = response.state, CheckoutAttempt.validID(id, prefix: "pi_"),
+                      latest.row.sessionID == response.sessionID else { throw InventoryError.conflict }
+                try latest.verifySession(response, for: original)
+                try await store.preservePayment(id, sessionID: response.sessionID, attempt: latest)
+                return
+            }
+            guard !latest.paymentProtected, latest.row.state == "creating" || latest.row.state == "open" else {
+                throw InventoryError.conflict
+            }
             try latest.verifySession(response, for: original)
             try await store.recordSession(response, for: latest)
             switch response.state {
@@ -54,14 +65,16 @@ struct CheckoutCoordinator: Sendable {
             snapshot = try await gateway.retrieve(sessionID: id, for: attempt.order)
         } else {
             // Recovery must not create another payable session after expiry.
-            let recovered = try await gateway.recover(attempt.order)
+            let recovered = try await gateway.recover(attempt.order, createdAt: attempt.row.createdAt) {
+                try await protectCompletion(for: attempt, target: target)
+            }
             try Task.checkCancellation()
             guard let recovered else { return }
             snapshot = recovered
         }
         try Task.checkCancellation()
         try attempt.verify(snapshot)
-        if case .open = snapshot.state, now >= attempt.order.expiresAt, attempt.row.state != "payment_unresolved" {
+        if case .open = snapshot.state, now >= attempt.order.expiresAt, !attempt.paymentProtected {
             guard try await prepareExpiry(snapshot, for: attempt, target: target) else { return }
             try Task.checkCancellation()
             let reply: CheckoutSnapshot?
@@ -104,7 +117,7 @@ struct CheckoutCoordinator: Sendable {
                 try await store.preservePayment(nil, sessionID: verified.sessionID, attempt: latest)
                 return nil
             case .expiredUnpaid:
-                guard latest.row.state != "payment_unresolved", now >= latest.order.expiresAt else { return nil }
+                guard !latest.paymentProtected, now >= latest.order.expiresAt else { return nil }
                 let checkedAt = try await target.sampleTime(store)
                 guard checkedAt >= latest.order.expiresAt else { return nil }
                 try await store.apply(InventoryQueries.markCheckoutExpired(facilityID: target.facilityID,
@@ -135,6 +148,21 @@ struct CheckoutCoordinator: Sendable {
         if let refund { try await reconcileRefund(refund, target: target, now: now) }
     }
 
+    private func protectCompletion(for attempt: CheckoutAttempt, target: Target) async throws {
+        try await target.transaction { store in
+            guard let latest = try await store.current() else { throw InventoryError.conflict }
+            try latest.verifyOrder(attempt)
+            guard !latest.paymentProtected else { return }
+            guard latest.row.state == "creating" || latest.row.state == "open" else { throw InventoryError.conflict }
+            try await store.apply(InventoryQueries.observeCheckoutCompletion(facilityID: target.facilityID,
+                reservationID: target.reservationID, createKey: latest.order.createKey, userID: latest.userID))
+            // A retry may have bound a verified session during pagination.
+            if let id = latest.row.sessionID {
+                try await store.preservePayment(nil, sessionID: id, attempt: latest)
+            }
+        }
+    }
+
     private func prepareExpiry(_ snapshot: CheckoutSnapshot, for attempt: CheckoutAttempt,
                                target: Target) async throws -> Bool {
         try await target.transaction { store in
@@ -144,6 +172,7 @@ struct CheckoutCoordinator: Sendable {
             // A recovered session must pass the unique ID constraint
             // before a request can expire it at the provider.
             try await store.recordSession(snapshot, for: latest)
+            guard !latest.paymentProtected else { return false }
             let checkedAt = try await target.sampleTime(store)
             return checkedAt >= latest.order.expiresAt
         }
@@ -247,11 +276,16 @@ struct CheckoutCoordinator: Sendable {
 }
 
 private extension CheckoutAttempt {
-    func verifySession(_ snapshot: CheckoutSnapshot, for original: CheckoutAttempt) throws {
-        guard userID == original.userID, holdID == original.holdID,
+    func verifyOrder(_ original: CheckoutAttempt) throws {
+        guard order == original.order, order.currency.utf8.elementsEqual(original.order.currency.utf8),
+              userID == original.userID, holdID == original.holdID, row.createdAt == original.row.createdAt,
               original.row.sessionID == nil || row.sessionID == original.row.sessionID else {
             throw InventoryError.unavailable
         }
+    }
+
+    func verifySession(_ snapshot: CheckoutSnapshot, for original: CheckoutAttempt) throws {
+        try verifyOrder(original)
         try verify(snapshot)
     }
 

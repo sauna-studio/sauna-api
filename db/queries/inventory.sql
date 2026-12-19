@@ -416,7 +416,9 @@ FOR UPDATE OF f;
 
 -- name: LockCheckoutAttempt :one
 SELECT a.create_key,a.refund_key,a.currency,a.total_minor,a.created_at,a.expires_at,a.state,
-       a.session_id,a.payment_id,a.paid_at,a.refund_id,a.refund_started_at
+       a.session_id,a.payment_id,a.paid_at,a.refund_id,a.refund_started_at,
+       EXISTS (SELECT 1 FROM public.checkout_completion_observations AS o
+               WHERE o.facility_id=a.facility_id AND o.reservation_id=a.reservation_id) AS completion_observed
 FROM public.checkout_attempts AS a
 WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id) AND a.user_id=sqlc.arg(user_id)
 FOR UPDATE OF a;
@@ -434,8 +436,19 @@ WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id) AND 
   AND l.payment_status='not_started' AND r.total_minor>0
 RETURNING create_key;
 
+-- name: ObserveCheckoutCompletion :one
+INSERT INTO public.checkout_completion_observations (facility_id,reservation_id)
+SELECT a.facility_id,a.reservation_id FROM public.checkout_attempts AS a
+WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
+  AND a.create_key=sqlc.arg(create_key) AND a.user_id=sqlc.arg(user_id)
+  AND a.state IN ('creating','open') AND a.reservation_status='pending_payment'
+RETURNING reservation_id;
+
 -- name: RecordCheckoutSession :one
-UPDATE public.checkout_attempts AS a SET session_id=sqlc.arg(session_id),state='open'
+UPDATE public.checkout_attempts AS a SET session_id=sqlc.arg(session_id),
+    state=CASE WHEN EXISTS (SELECT 1 FROM public.checkout_completion_observations AS o
+                            WHERE o.facility_id=a.facility_id AND o.reservation_id=a.reservation_id)
+               THEN 'payment_unresolved' ELSE 'open' END
 WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
   AND a.create_key=sqlc.arg(create_key) AND a.state='creating'
 RETURNING create_key;
@@ -479,6 +492,8 @@ RETURNING create_key;
 UPDATE public.checkout_attempts AS a SET state='expired'
 WHERE a.facility_id=sqlc.arg(facility_id) AND a.reservation_id=sqlc.arg(reservation_id)
   AND a.create_key=sqlc.arg(create_key) AND a.session_id=sqlc.arg(session_id) AND a.state='open'
+  AND NOT EXISTS (SELECT 1 FROM public.checkout_completion_observations AS o
+                  WHERE o.facility_id=a.facility_id AND o.reservation_id=a.reservation_id)
 RETURNING create_key;
 
 -- name: ExpireCheckoutBooking :one

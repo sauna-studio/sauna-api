@@ -1,4 +1,4 @@
-h1:VllppG9fu/xIDlDlqTYhJWPU/1+6vJVz+uMhJdkeR6k=
+h1:4xhZxSaJ8/sP6HpVLqB+6WlmjsxpL6XSHpNDSckzQl4=
 20261031164426_initial_schema.sql h1:kvYqCyuGIeSIYr8Wjr+8TSWn0VwZKj0zd2LmDSGm55I=
 20261031165105_webauthn_challenge_lifecycle.sql h1:WtYCDOsmvFEUnDnzmcYD68Dw9PKXwIrgpV4pRZ8sois=
 20261031172216_passkey_accounts_sessions.sql h1:uOMkwI/MT8Yae4wHCzEX1UUwSsvzTsB1dSDhncA3KQk=
@@ -13,3 +13,4 @@ h1:VllppG9fu/xIDlDlqTYhJWPU/1+6vJVz+uMhJdkeR6k=
 20261212150659_checkout_attempts.sql h1:XxpZ5Nq0LQDDEIQg6+9bw34aeh6h6L+4+jSYx9n8mCE=
 20261219051329_checkout_event_receipts.sql h1:x5zrL7wdcB/K+cNwYejfn8MxqMopUh8NvsWfpTe5GJA=
 20261219062400_checkout_refund_history.sql h1:67fdznn5ftRdOFA/P45nKeWgq1PjCgir2d4oTn1p56g=
+20261219084236_checkout_completion_observations.sql h1:5jzBt0egD5wiRyDLsPqemEWt9gQB3wHzVK/Y/wcI8fM=

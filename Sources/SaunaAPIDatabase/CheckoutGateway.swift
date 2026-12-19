@@ -50,7 +50,8 @@ package struct CheckoutRefund: Sendable {
 package protocol CheckoutGateway: Sendable {
     func create(_ order: CheckoutOrder) async throws -> CheckoutSnapshot
     func retrieve(sessionID: String, for order: CheckoutOrder) async throws -> CheckoutSnapshot
-    func recover(_ order: CheckoutOrder) async throws -> CheckoutSnapshot?
+    func recover(_ order: CheckoutOrder, createdAt: Date,
+                 onCompletion: @Sendable () async throws -> Void) async throws -> CheckoutSnapshot?
     // A nil result can authorize another refund request. An unavailable
     // or inconclusive search must throw, never default to a missing refund.
     func findRefund(key: UUID) async throws -> CheckoutRefund?
