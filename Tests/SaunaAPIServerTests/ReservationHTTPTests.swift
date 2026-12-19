@@ -43,7 +43,7 @@ extension CartFixture {
     }
 
     func checkAggregate(_ holdID: UUID, hold: String, reservation: String? = nil,
-                        payment: String? = nil) async throws {
+                        payment: String? = nil, expectedPositions: Int = 2, expectedTerms: Int = 1) async throws {
         let rows = try await base.pool.query("""
             SELECT h.state, r.status, b.payment_status,
                    (SELECT count(*) FROM public.reservations WHERE facility_id=h.facility_id),
@@ -63,7 +63,7 @@ extension CartFixture {
             #expect(paymentState == payment)
             actual.append([records, items, positions, terms])
         }
-        let expected = reservation == nil ? [0, 0, 0, 0] : [1, 2, 2, 1]
+        let expected = reservation == nil ? [0, 0, 0, 0] : [1, 2, expectedPositions, expectedTerms]
         #expect(actual == [expected])
     }
 

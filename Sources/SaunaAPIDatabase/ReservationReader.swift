@@ -29,6 +29,14 @@ struct ReservationReader: Sendable {
     private typealias Summary = InventoryQueries.CustomerReservationsRow
     private var userID: UUID { cart.subject.userID }
 
+    func cancellationBasis(id: UUID) async throws -> (basis: CustomerCancellationBasis, now: Date) {
+        let reader = try await lockReader()
+        let rows = try await query(InventoryQueries.customerCancellationBasis(facilityID: cart.facilityID,
+            userID: userID, reservationID: id)).map(CustomerCancellationBasis.Row.init(row:))
+        let now = try await checkTime(reader)
+        return (try CustomerCancellationBasis(rows: rows), now)
+    }
+
     func page(before: UUID?, limit: Int) async throws -> (reservations: [CustomerReservation], nextBefore: UUID?) {
         guard (1...20).contains(limit) else { throw FacilityStoreError.invalidInput }
         let reader = try await lockReader()
