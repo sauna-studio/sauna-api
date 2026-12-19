@@ -32,11 +32,11 @@
 ## 検証と残作業
 
 ```sh
-.venv/bin/python scripts/local_integration_db.py --filter 'CheckoutHTTPTests|InventoryExpiryTests|ReservationHTTPTests'
+.venv/bin/python scripts/local_integration_db.py --filter 'CheckoutHTTPTests|CheckoutEventTests|SignedStripeDeliveryTests|InventoryExpiryTests|ReservationHTTPTests'
 .venv/bin/python scripts/migration_ci.py --runtime apple --base "$(git rev-parse origin/main)"
 ```
 
-実Stripeのクライアント、正確な決済成立時刻と注文・返金の照合手段は #24 に残る。署名検証と確定は #25、定期照合と監査は #26、支払い済み予約の通常取消は #27 で扱う。現在のDB制約は決済試行のある予約の確定を許可しない。署名済み決済の検証と専用権限を追加するときに変更する。
+実Stripeのクライアント、正確な決済成立時刻と注文・返金の照合手段は #24 に残る。外部受付と予約確定は #25、定期照合と監査は #26、支払い済み予約の通常取消は #27 で扱う。現在のDB制約は決済試行のある予約の確定を許可しない。署名済み決済の検証と専用権限を追加するときに変更する。
 
 ## 通知の署名と時刻の照合
 
@@ -46,7 +46,26 @@
 - 時刻の文字列、ピリオド、本文の順でHMAC-SHA256を求める。本文をJSONに変換する前に照合する。複数のv1がある場合は正しい長さで復号できた各署名と照合し、一致するものが1件以上必要になる。他の方式やデバッグ情報は署名の根拠にできない。
 - 過去・未来とも300秒ちょうどまでを許容する。これは通知の署名時刻であり、入金時刻や仮押さえ期限の判定には使えない。再送のたびに新しい時刻と署名になり得る。同じ本文が複数回検証を通るため、署名だけで処理済みかどうかは決められない。
 
-`swift test --force-resolved-versions --filter SignedStripeDeliveryTests` は公開テスト用のバイト列と合成本文を使う。運用の鍵は不要。署名照合後のイベント形式・環境・注文と施設の確認、イベントIDと業務単位での重複排除、DB書き込み失敗からの再送検証、予約確定は #25 に残る。
+`swift test --force-resolved-versions --filter SignedStripeDeliveryTests` は公開テスト用のバイト列と合成本文を使う。運用の鍵は不要。
+
+## 署名済み通知の再送と在庫の保護
+
+[API #125](https://github.com/sauna-studio/sauna-api/issues/125) と [ADR-0036](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0036-checkout-event-receipts.md) に基づき、`CheckoutEventStore.record` は署名を検証した本文だけを読み取る。[イベントの種類](https://docs.stripe.com/api/events/types) と [決済画面の状態](https://docs.stripe.com/api/checkout/sessions/object) を組み合わせて判定する。
+
+| テスト用イベント | 受け付ける状態 | 受領時の扱い |
+| --- | --- | --- |
+| `checkout.session.completed` | complete / paid または unpaid | paid の場合のみ入金の証拠を記録 |
+| `checkout.session.async_payment_succeeded` | complete / paid | 入金の証拠を記録 |
+| `checkout.session.async_payment_failed` | complete / unpaid | 受領だけを記録 |
+| `checkout.session.expired` | expired / unpaid | 受領だけを記録 |
+
+合成データは単一アカウントのテスト用スナップショット（`2026-12-16.endive`、最大65,536バイト）に限定する。重複キー、対象外のモード、別アカウント、決済 ID のない入金を拒否する。金額は元の JSON で十進数字だけの正の整数とし、通貨は小文字の ASCII 3字を検査して大文字に変換する。登録済み決済画面の ID から施設と予約を特定し、ロック取得後に注文と照合する。画面 ID 未登録時は処理済みにせず、作成結果が保存されてから再送できる。
+
+`checkout_event_receipts` の主キーはイベント ID。施設、予約、決済画面を複合外部キーで決済試行に固定する。対象、種別、入金の有無、決済 ID が一致する再送では、署名や配信先の残数が変わっても `duplicate` を返す。アプリには受領時刻を除く列の追加と参照だけを許可する。通知本文、署名、氏名、メールアドレスは保存しない。
+
+新しい入金の記録と受領は同じ DB 取引で行う。未照合の入金は `payment_unresolved` で在庫を保護し、未払い通知や古い失効照会でも維持する。同じ決済の成功を別のイベントが伝えても、判定済みの状態を戻さない。受領処理自体は決済先を呼び出さない。テストでは別途 `CheckoutCoordinator` に模擬応答を渡し、成立時刻に応じた判断を確認する。未入金で失効が完了した後の入金通知は競合として拒否し、再取得や自動確定は行わない。
+
+使い捨て DB の試験では、並行した8件の再送、未払い完了から非同期入金への遷移、失効照会との競合、返金完了後の再送、別の決済試行との ID 衝突時のロールバックと再送を確認する。コミット応答が失われる障害の注入、実際の配信・受付、定期実行は含まない。
 
 ## 返金の再照会と応答の順序
 

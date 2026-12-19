@@ -6,6 +6,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import local_integration_db as integration
 import local_migrations as migrations
 import local_postgres as db
 
@@ -140,6 +141,24 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertIn(f'GRANT INSERT (claim_token, facility_id, user_id) ON {audit_table} TO sauna_app;', sql)
         self.assertNotIn('GRANT CREATE', sql)
         self.assertNotIn('TRUNCATE', sql)
+
+    def test_receipt_grants_allow_only_the_disposable_fixture_to_remove_rows(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        expected = [
+            'REVOKE ALL ON public.checkout_event_receipts FROM PUBLIC, sauna_app;',
+            'GRANT SELECT ON public.checkout_event_receipts TO sauna_app;',
+            'GRANT INSERT (event_id, facility_id, reservation_id, session_id, event_type, paid, payment_id) '
+            'ON public.checkout_event_receipts TO sauna_app;',
+        ]
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                self.assertEqual([line.strip() for line in script.splitlines() if 'checkout_event_receipts' in line],
+                                 expected)
+        self.assertEqual([line.strip() for line in fixture.splitlines() if 'checkout_event_receipts' in line],
+                         ['GRANT DELETE ON public.checkout_event_receipts TO sauna_app;'])
 
     def test_password_file_shell_keeps_pgpassfile_name(self):
         with patch.object(db, 'owned'), patch.object(db, 'command', return_value='1') as command:

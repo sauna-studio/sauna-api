@@ -1,4 +1,4 @@
-h1:r02Utieu2xTv22qUeK+QIXKoZoStejzBtxWnO2S3jNA=
+h1:vCJ5VHgCQh2uyX+9ktwEvo4pW6nc8johJZm/pHTj5V0=
 20261031164426_initial_schema.sql h1:kvYqCyuGIeSIYr8Wjr+8TSWn0VwZKj0zd2LmDSGm55I=
 20261031165105_webauthn_challenge_lifecycle.sql h1:WtYCDOsmvFEUnDnzmcYD68Dw9PKXwIrgpV4pRZ8sois=
 20261031172216_passkey_accounts_sessions.sql h1:uOMkwI/MT8Yae4wHCzEX1UUwSsvzTsB1dSDhncA3KQk=
@@ -11,3 +11,4 @@ h1:r02Utieu2xTv22qUeK+QIXKoZoStejzBtxWnO2S3jNA=
 20261212143557_inventory_holds.sql h1:rw7U6xbm97oMPMnyHofm7xawoTOQa1qhU25mNQxfdeU=
 20261212144626_pending_reservations.sql h1:6uuDlTqmWxqmCQyTW/SNrVKGdpsspfnTVHyvKer4wcs=
 20261212150659_checkout_attempts.sql h1:XxpZ5Nq0LQDDEIQg6+9bw34aeh6h6L+4+jSYx9n8mCE=
+20261219051329_checkout_event_receipts.sql h1:x5zrL7wdcB/K+cNwYejfn8MxqMopUh8NvsWfpTe5GJA=

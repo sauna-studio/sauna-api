@@ -433,6 +433,34 @@ CREATE TABLE public.checkout_attempts (
     )
 );
 
+-- Separate references to a booking and a session could point at two different
+-- checkouts. A receipt must keep its original target even after a full refund.
+CREATE UNIQUE INDEX checkout_session_target_idx ON public.checkout_attempts (facility_id, reservation_id, session_id);
+CREATE TABLE public.checkout_event_receipts (
+    event_id text PRIMARY KEY,
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    session_id text NOT NULL,
+    event_type text NOT NULL,
+    paid boolean NOT NULL,
+    payment_id text,
+    received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT checkout_receipt_target_fk FOREIGN KEY (facility_id, reservation_id, session_id)
+        REFERENCES public.checkout_attempts (facility_id, reservation_id, session_id),
+    CONSTRAINT checkout_receipt_identifiers_valid CHECK (
+        event_id ~ '^evt_[a-zA-Z0-9_-]{1,251}$'
+        AND session_id ~ '^cs_test_[a-zA-Z0-9_-]{1,247}$'
+        AND (payment_id IS NULL OR payment_id ~ '^pi_[a-zA-Z0-9_-]{1,252}$')
+    ),
+    CONSTRAINT checkout_receipt_payment_valid CHECK (
+        (NOT paid OR payment_id IS NOT NULL)
+        AND (event_type = 'checkout.session.completed'
+             OR (paid AND event_type = 'checkout.session.async_payment_succeeded')
+             OR (NOT paid AND event_type IN ('checkout.session.async_payment_failed', 'checkout.session.expired')))
+    )
+);
+CREATE INDEX checkout_receipt_target_idx ON public.checkout_event_receipts (facility_id, reservation_id);
+
 -- Public WebAuthn challenge state, not a credential or authenticated session.
 -- The browser's independent flow secret is stored only as a SHA-256 digest.
 CREATE TABLE public.webauthn_challenges (

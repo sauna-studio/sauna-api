@@ -471,6 +471,27 @@ WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(reservation_id)
               AND a.reservation_id=r.id AND a.user_id=r.user_id AND a.state IN ('expired','refunded'))
 RETURNING id;
 
+-- name: CheckoutEventTarget :one
+-- A signed session ID is unique across facilities. Ignore routing hints in metadata.
+SELECT a.facility_id,a.reservation_id FROM public.checkout_attempts AS a
+WHERE a.session_id=sqlc.arg(session_id)::text;
+
+-- name: InsertCheckoutReceipt :one
+INSERT INTO public.checkout_event_receipts
+    (event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id)
+VALUES (sqlc.arg(event_id),sqlc.arg(facility_id),sqlc.arg(reservation_id),sqlc.arg(session_id),
+        sqlc.arg(event_type),sqlc.arg(paid),sqlc.narg(payment_id))
+ON CONFLICT (event_id) DO NOTHING
+RETURNING event_id;
+
+-- name: MatchCheckoutReceipt :one
+-- A conflict may have waited for a transaction invisible to the INSERT snapshot.
+SELECT event_id FROM public.checkout_event_receipts
+WHERE event_id=sqlc.arg(event_id) AND facility_id=sqlc.arg(facility_id)
+  AND reservation_id=sqlc.arg(reservation_id) AND session_id=sqlc.arg(session_id)
+  AND event_type=sqlc.arg(event_type) AND paid=sqlc.arg(paid)
+  AND payment_id IS NOT DISTINCT FROM sqlc.narg(payment_id)::text;
+
 -- name: LockReservationReader :one
 -- Check elapsed time again after reading the page. A revoke must not commit
 -- between the last session check and completion of this short read transaction.
