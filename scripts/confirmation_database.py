@@ -1,7 +1,5 @@
 """Isolated, single-facility TCP fixture for the confirmation worker tests."""
-import os
-import secrets
-import subprocess
+import worker_database
 
 BOOTSTRAP = r'''set -eu
 umask 077
@@ -113,23 +111,11 @@ while sleep 30; do :; done
 
 
 def create_password(directory):
-    path = directory / 'worker-password'
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'wb') as writer:
-        writer.write(secrets.token_urlsafe(36).encode('ascii'))
-    return path
+    return worker_database.create_password(directory, 'worker-password')
 
 
 def run_swift(args, root, password, owner):
-    build_keys = ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'DEVELOPER_DIR', 'SDKROOT', 'TOOLCHAINS', 'LANG', 'LC_ALL')
-    env = {key: os.environ[key] for key in build_keys if key in os.environ}
-    env.update(SAUNA_CONFIRMATION_TEST_PASSWORD_FILE=str(password), SAUNA_CONFIRMATION_TEST_RUN=owner)
-    # A missing filter target or a disabled Swift test can return zero. Require
-    # one receipt from the current run, after every assertion has completed.
-    result = subprocess.run([*args, '--filter', 'ConfirmationWorkerDatabaseTests'], cwd=root, env=env,
-                            timeout=1200, capture_output=True)
-    receipt = f'confirmation-worker-verified {owner}'.encode('ascii')
-    if result.returncode or result.stdout.splitlines().count(receipt) != 1:
-        raise RuntimeError('Confirmation database test did not complete')
-    print('Confirmation worker verified on isolated PostgreSQL 18', flush=True)
-    return 0
+    return worker_database.run_suite(args, root, suite='ConfirmationWorkerDatabaseTests',
+                                     variables={'SAUNA_CONFIRMATION_TEST_PASSWORD_FILE': str(password),
+                                                'SAUNA_CONFIRMATION_TEST_RUN': owner},
+                                     receipt=f'confirmation-worker-verified {owner}')

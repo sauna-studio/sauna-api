@@ -317,3 +317,93 @@ extension CustomerCancellationTests {
         }
     }
 }
+
+private struct CancellationProbe: CustomerCancellationProcessing {
+    static let unexpected = Self { _ in
+        Issue.record("An unauthorized request reached the cancellation authority")
+        throw InventoryError.unavailable
+    }
+
+    let perform: @Sendable (CustomerCancellationRequest) async throws -> CustomerCancellationReceipt?
+    func process(_ request: CustomerCancellationRequest) async throws -> CustomerCancellationReceipt? {
+        try await perform(request)
+    }
+}
+
+private extension CartFixture {
+    func cancellation(_ booking: ReservationResponse, _ action: CustomerCancellationAction,
+        grant: SessionGrant? = nil, party: LocalPasskeyRelyingParty = .customer, site: UUID? = nil,
+        csrf: String? = nil, using probe: CancellationProbe = .unexpected) async throws -> CustomerCancellationReceipt? {
+        let owner = grant ?? base.customer
+        return try await FacilityService(client: base.pool, token: owner.token, relyingParty: party)
+            .customerCancellation(facilityID: site ?? facility, reservationID: booking.reservationID, requestID: UUID(),
+                csrfToken: csrf ?? owner.session.csrfToken, action: action, using: probe)
+    }
+}
+
+extension CustomerCancellationTests {
+    @Test(arguments: [true, false])
+    func bothOperationsRequireTheCustomerAndReleaseTheApplicationConnection(accept: Bool) async throws {
+        try await confirmed { f, booking, _ in
+            let other = try await f.customer(for: f.base.managerID)
+            let action: CustomerCancellationAction = accept
+                ? .accept(.calculated(currency: "JPY", feeMinor: 0, refundMinor: 3200)) : .outcome
+            await #expect(throws: InventoryError.notAvailable) {
+                try await f.cancellation(booking, action, grant: other)
+            }
+            await #expect(throws: InventoryError.notAvailable) {
+                try await f.cancellation(booking, action, site: f.base.facilityB)
+            }
+            await #expect(throws: AuthenticationError.rejected) {
+                try await f.cancellation(booking, action, grant: f.base.staff, party: .staff)
+            }
+            await #expect(throws: AuthenticationError.rejected) {
+                try await f.cancellation(booking, action, grant: f.base.staff)
+            }
+            await #expect(throws: AuthenticationError.rejected) {
+                try await f.cancellation(booking, action, csrf: other.session.csrfToken)
+            }
+            let pool = f.base.pool
+            let probe = CancellationProbe { request in
+                let redacted = String(describing: request) == "CustomerCancellationRequest(<redacted>)" &&
+                    String(reflecting: request) == "CustomerCancellationRequest(<redacted>)"
+                #expect(redacted)
+                await #expect(throws: InventoryError.invalidInput) {
+                    try await CustomerCancellationStore(client: pool, facilityID: f.base.facilityB).process(request)
+                }
+                try await f.checkReceipts(booking, count: 1)
+                throw InventoryError.conflict
+            }
+            await #expect(throws: InventoryError.conflict) {
+                try await authenticationDeadline {
+                    try await pool.withConnection { _ in
+                        try await pool.withConnection { _ in
+                            try await pool.withConnection { _ in try await f.cancellation(booking, action, using: probe) }
+                        }
+                    }
+                }
+            }
+            let owner = f.base.customer
+            try await SessionStore(client: pool, relyingParty: .customer)
+                .revoke(token: owner.token, csrfToken: owner.session.csrfToken)
+            await #expect(throws: AuthenticationError.rejected) { try await f.cancellation(booking, action) }
+        }
+    }
+
+    @Test func unpricedAndInvalidAmountsCannotRequestACancellation() async throws {
+        try await confirmed { f, booking, _ in
+            let invalid: [CancellationSnapshot.Estimate] = [
+                .needsReview, .calculated(currency: "jpy", feeMinor: 0, refundMinor: 3200),
+                .calculated(currency: "ＪＰＹ", feeMinor: 0, refundMinor: 3200),
+                .calculated(currency: "JPY", feeMinor: 0, refundMinor: 0),
+                .calculated(currency: "JPY", feeMinor: -1, refundMinor: 3201),
+                .calculated(currency: "JPY", feeMinor: 3201, refundMinor: -1),
+                .calculated(currency: "JPY", feeMinor: 1600, refundMinor: 1600),
+                .calculated(currency: "JPY", feeMinor: .max, refundMinor: 1)
+            ]
+            for amount in invalid {
+                await #expect(throws: InventoryError.invalidInput) { try await f.cancellation(booking, .accept(amount)) }
+            }
+        }
+    }
+}

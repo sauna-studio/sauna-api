@@ -27,7 +27,10 @@ DECLARE
     n text;
 BEGIN
     IF current_user<>'sauna_admin' OR session_user<>current_user
-       OR current_database()<>'sauna_atlas_replay' OR inet_client_addr() IS NOT NULL
+       OR NOT (current_database()='sauna_atlas_replay' OR
+               (current_database()='sauna_cancellation_worker_test' AND
+                current_setting('sauna.disposable_cancellation',true) IS NOT DISTINCT FROM 'on'))
+       OR inet_client_addr() IS NOT NULL OR current_setting('listen_addresses')<>''
        OR EXISTS (SELECT FROM pg_roles WHERE rolname=current_user AND
                   (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
         RAISE EXCEPTION 'Unexpected cancellation fixture context';
