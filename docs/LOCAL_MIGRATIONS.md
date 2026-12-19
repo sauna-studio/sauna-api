@@ -114,6 +114,23 @@ python scripts/local_integration_db.py --confirmation-worker
 
 [SQL 試験](../db/tests/018_reservation_cancellation_terms.sql) は使い捨て DB に管理者が固定の合成規定を用意し、通常のアプリ接続で制約と列権限を検証する。Swift 統合試験の一般の使い捨て環境だけに、規定の追加・削除、保存行の削除、旧予約の同時刻ページングを再現するための作成時刻更新を許可する。
 
+## 確定後の取消履歴
+
+[#188](https://github.com/sauna-studio/sauna-api/issues/188) は [ADR-0046](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0046-confirmed-cancellation-history.md) に沿って顧客本人からの全体取消を記録する4表を追加する。既存予約への補完は行わない。確定入金、予約と仮押さえの確定状態、期限後入金の返金履歴は保持する。
+
+| 表 | 制約で保証する範囲 |
+| --- | --- |
+| `reservation_cancellations` | 施設・予約ごとに受理1件、申請 ID は全体で一意。確定入金と元の規定、本人、仮押さえ、位置のある明細の利用開始時刻に結び付ける。予約作成から確定と受理までの順序を検査し、開始前の受理に限定する。 |
+| `cancellation_refund_starts` | 返金額が正の受理だけに送信前の開始を1件記録できる。冪等キーを別の開始に流用できない。 |
+| `cancellation_refund_results` | 返金成功は同じ申請の返金額・開始時刻・冪等キーを参照し、返金 ID を一意に保存する。返金不要は受理の返金額が0で、開始への参照と返金 ID がすべて空のときだけ許す。 |
+| `cancellation_inventory_releases` | 同じ申請・仮押さえで、返金成功または返金不要の記録以後に解放完了を1回だけ記録できる。 |
+
+該当規定がない場合、手動確認の規定、開始時刻以降は自動受理できない。開始の24時間前は経過時間で判定し、ちょうど86,400秒前を含める。対象の全額を返金するか、全額が取消料になる場合だけ記録する。いずれの運用規定も有効にしていない。
+
+通常アプリには4表の表・列権限を与えない。[権限の試験](../db/tests/019_cancellation_permissions.sql) は通常アプリで行う。[履歴の試験](../scripts/fixtures/cancellation_history.sql) はソケット専用の使い捨て環境だけで、非スーパーユーザーの所有者が合成データを使って実行する。照合専用の権限では実行できない。[同時書き込みの試験](../scripts/confirmation_replay.sh) は別接続の待機を PostgreSQL で確認してから、先行の書き込みをコミットまたはロールバックする。
+
+この移行だけでは実際の取消を受け付けない。最も早い明細の選択、当時の有効版、本人の認可、停止履歴、期限後入金の返金との重複、外部返金の成功は受理・実行時に別途検査する。在庫の実際の解放と完了記録は同じ取引で行う必要がある。
+
 ## 画面 ID の照合前に受け取った完了情報
 
 [#141](https://github.com/sauna-studio/sauna-api/issues/141) の `checkout_completion_observations` は、決済試行と同じ施設・予約の組に限って1行を保持する。DB が最初の記録時刻を付ける。[一覧からの復旧](CHECKOUT_ATTEMPTS.md)で画面 ID の照合を終える前に通信が切れても、後の未払い応答で解放しないために参照する。既存の試行の制約・権限は変更しない。

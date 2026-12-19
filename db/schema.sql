@@ -743,3 +743,136 @@ CREATE TABLE public.workspace_employment_revocation_audit (
     user_id uuid NOT NULL,
     revoked_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+
+-- A later cancellation cannot rewrite the fact that payment was confirmed.
+CREATE UNIQUE INDEX cancellation_confirmation_idx ON public.checkout_confirmation_history
+    (facility_id, reservation_id, kind, payment_id, currency, total_minor, created_at, expires_at, recorded_at);
+CREATE UNIQUE INDEX cancellation_terms_idx ON public.reservation_cancellation_terms
+    (facility_id, reservation_id, user_id, reservation_created_at, policy_effective_at, customer_rule);
+CREATE UNIQUE INDEX cancellation_item_idx ON public.reservation_items
+    (facility_id, reservation_id, id, starts_at);
+CREATE UNIQUE INDEX cancellation_hold_idx ON public.reservation_holds
+    (facility_id, reservation_id, hold_id);
+
+CREATE TABLE public.reservation_cancellations (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    request_id uuid NOT NULL UNIQUE,
+    user_id uuid NOT NULL,
+    hold_id uuid NOT NULL,
+    confirmation_kind text NOT NULL DEFAULT 'confirmed',
+    payment_id text NOT NULL,
+    currency text NOT NULL,
+    total_minor bigint NOT NULL,
+    reservation_created_at timestamptz NOT NULL,
+    checkout_created_at timestamptz NOT NULL,
+    hold_expires_at timestamptz NOT NULL,
+    confirmed_at timestamptz NOT NULL,
+    policy_effective_at timestamptz NOT NULL,
+    customer_rule text NOT NULL,
+    first_item_id uuid NOT NULL,
+    first_use_at timestamptz NOT NULL,
+    accepted_at timestamptz NOT NULL,
+    fee_minor bigint NOT NULL,
+    refund_minor bigint NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id),
+    UNIQUE (facility_id, reservation_id, request_id, hold_id),
+    UNIQUE (facility_id, reservation_id, request_id, refund_minor, accepted_at),
+    CONSTRAINT cancellation_payment_fk FOREIGN KEY
+        (facility_id, reservation_id, confirmation_kind, payment_id, currency, total_minor, checkout_created_at, hold_expires_at, confirmed_at)
+        REFERENCES public.checkout_confirmation_history
+        (facility_id, reservation_id, kind, payment_id, currency, total_minor, created_at, expires_at, recorded_at),
+    CONSTRAINT cancellation_terms_fk FOREIGN KEY
+        (facility_id, reservation_id, user_id, reservation_created_at, policy_effective_at, customer_rule)
+        REFERENCES public.reservation_cancellation_terms
+        (facility_id, reservation_id, user_id, reservation_created_at, policy_effective_at, customer_rule),
+    CONSTRAINT cancellation_item_fk FOREIGN KEY (facility_id, reservation_id, first_item_id, first_use_at)
+        REFERENCES public.reservation_items (facility_id, reservation_id, id, starts_at),
+    CONSTRAINT cancellation_position_fk FOREIGN KEY (facility_id, first_item_id)
+        REFERENCES public.reservation_item_positions (facility_id, item_id),
+    CONSTRAINT cancellation_hold_fk FOREIGN KEY (facility_id, reservation_id, hold_id)
+        REFERENCES public.reservation_holds (facility_id, reservation_id, hold_id),
+    CONSTRAINT cancellation_source_valid CHECK (
+        confirmation_kind = 'confirmed' AND customer_rule IN ('before_start', 'at_least_24_hours_before')
+    ),
+    CONSTRAINT cancellation_time_valid CHECK (
+        isfinite(accepted_at) AND confirmed_at <= accepted_at AND accepted_at < first_use_at
+        AND reservation_created_at <= checkout_created_at AND checkout_created_at <= confirmed_at
+        AND hold_expires_at <= first_use_at AND policy_effective_at <= reservation_created_at
+        AND date_trunc('minute', first_use_at, 'UTC') = first_use_at
+    ),
+    CONSTRAINT cancellation_price_valid CHECK (
+        total_minor > 0 AND CASE
+            WHEN customer_rule = 'before_start' OR first_use_at - accepted_at >= interval '24 hours'
+                THEN fee_minor = 0 AND refund_minor = total_minor
+            ELSE fee_minor = total_minor AND refund_minor = 0
+        END
+    )
+);
+
+CREATE TABLE public.cancellation_refund_starts (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    refund_minor bigint NOT NULL,
+    accepted_at timestamptz NOT NULL,
+    refund_key uuid NOT NULL UNIQUE,
+    started_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id),
+    UNIQUE (facility_id, reservation_id, request_id, refund_minor, refund_key, started_at),
+    CONSTRAINT refund_start_cancellation_fk FOREIGN KEY
+        (facility_id, reservation_id, request_id, refund_minor, accepted_at)
+        REFERENCES public.reservation_cancellations
+        (facility_id, reservation_id, request_id, refund_minor, accepted_at),
+    CONSTRAINT cancellation_refund_start_valid CHECK (
+        refund_minor > 0 AND refund_key <> request_id AND isfinite(started_at) AND accepted_at <= started_at
+    )
+);
+
+CREATE TABLE public.cancellation_refund_results (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    refund_minor bigint NOT NULL,
+    accepted_at timestamptz NOT NULL,
+    result text NOT NULL,
+    refund_key uuid,
+    started_at timestamptz,
+    refund_id text UNIQUE,
+    resolved_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id),
+    UNIQUE (facility_id, reservation_id, request_id, resolved_at),
+    CONSTRAINT refund_result_cancellation_fk FOREIGN KEY
+        (facility_id, reservation_id, request_id, refund_minor, accepted_at)
+        REFERENCES public.reservation_cancellations
+        (facility_id, reservation_id, request_id, refund_minor, accepted_at),
+    CONSTRAINT refund_result_start_fk FOREIGN KEY
+        (facility_id, reservation_id, request_id, refund_minor, refund_key, started_at)
+        REFERENCES public.cancellation_refund_starts
+        (facility_id, reservation_id, request_id, refund_minor, refund_key, started_at),
+    -- The optional start reference must never be partially NULL on a success.
+    CONSTRAINT cancellation_result_valid CHECK (
+        isfinite(resolved_at) AND accepted_at <= resolved_at AND (
+            (result = 'not_required' AND refund_minor = 0
+                AND refund_key IS NULL AND started_at IS NULL AND refund_id IS NULL)
+            OR (result = 'succeeded' AND refund_minor > 0
+                AND refund_key IS NOT NULL AND started_at IS NOT NULL AND started_at <= resolved_at
+                AND refund_id IS NOT NULL AND refund_id ~ '^re_[a-zA-Z0-9_-]{1,252}$')
+        )
+    )
+);
+
+CREATE TABLE public.cancellation_inventory_releases (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    hold_id uuid NOT NULL,
+    resolved_at timestamptz NOT NULL,
+    released_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id),
+    CONSTRAINT release_cancellation_fk FOREIGN KEY (facility_id, reservation_id, request_id, hold_id)
+        REFERENCES public.reservation_cancellations (facility_id, reservation_id, request_id, hold_id),
+    CONSTRAINT release_refund_result_fk FOREIGN KEY (facility_id, reservation_id, request_id, resolved_at)
+        REFERENCES public.cancellation_refund_results (facility_id, reservation_id, request_id, resolved_at),
+    CONSTRAINT cancellation_release_time_valid CHECK (isfinite(released_at) AND resolved_at <= released_at)
+);

@@ -30,6 +30,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             'scripts/confirmation_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/fixtures/confirmation_candidates.sql': 'SELECT 3;',
             'scripts/fixtures/confirmation_effects.sql': 'SELECT 8;',
+            'scripts/fixtures/cancellation_history.sql': 'SELECT 9;',
         }.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,11 +97,11 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'untracked'):
                     ci.validated_inputs()
 
-    def test_confirmation_definitions_must_be_regular_files(self):
+    def test_confirmation_definitions_and_replay_fixtures_must_be_regular_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.fixture(root)
-            for path in sorted((root / 'db/confirmation').glob('*.sql')):
+            for path in sorted((root / 'db/confirmation').glob('*.sql')) + sorted((root / 'scripts/fixtures').glob('*.sql')):
                 with self.subTest(path=path):
                     contents = path.read_bytes()
                     path.unlink()
@@ -122,7 +123,8 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 path.write_text('NOT AN INPUT')
             with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
                 snapshot = ci.validated_inputs()
-            self.assertEqual(len(snapshot), 15)
+            self.assertEqual(len(snapshot), 16)
+            self.assertNotIn('scripts/fixtures/cancellation_history.sql', ci.CONFIRMATION_INPUTS)
             staged = root / 'stage'
             ci.stage_inputs(staged, snapshot)
             self.assertEqual(sorted(str(p.relative_to(staged)) for p in staged.rglob('*') if p.is_file()), [
@@ -132,8 +134,8 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 'db/confirmation/002_outcome.sql', 'db/confirmation/002_writer_grants.sql',
                 'db/migrations/20261101000000_fixture.sql', 'db/migrations/atlas.sum', 'db/postgresql-prerequisites.json',
                 'db/schema.sql', 'db/tests/001_fixture.sql', 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
-                'replay.sh', 'scripts/confirmation_replay.sh', 'scripts/fixtures/confirmation_candidates.sql',
-                'scripts/fixtures/confirmation_effects.sql'])
+                'replay.sh', 'scripts/confirmation_replay.sh', 'scripts/fixtures/cancellation_history.sql',
+                'scripts/fixtures/confirmation_candidates.sql', 'scripts/fixtures/confirmation_effects.sql'])
             # Later source edits cannot change already validated snapshot bytes.
             (root / 'db/schema.sql').write_text('CHANGED AFTER SNAPSHOT')
             self.assertEqual((staged / 'db/schema.sql').read_text(), 'CREATE TABLE fixture(id int);')

@@ -556,7 +556,11 @@ race() {
         [[ $SECONDS -lt $deadline ]] && kill -0 "$first_process" "$second_process" 2>/dev/null || exit 1
         sleep 0.05
     done
-    printf '%s\n' 'COMMIT;' '\q' >&"$pipe"
+    if [[ ${7:-commit} == rollback ]]; then
+        printf '%s\n' 'ROLLBACK;' '\q' >&"$pipe"
+    else
+        printf '%s\n' 'COMMIT;' '\q' >&"$pipe"
+    fi
     wait "$first_process"
     [[ $(sed "/^backend-$first_backend\$/d" "$first_file") == "$3" ]]
     if [[ $6 == revoked ]]; then
@@ -608,3 +612,68 @@ expect_scope_denial sauna_checkout_east "$outcome"
 expect_scope_denial sauna_checkout_east "$dispute"
 check_booking pending_payment not_started 0 6
 printf 'Confirmation effects verified: payment identity, rollback, reread, allocation checks, races and revocation\n'
+
+# Replay-only DDL fixtures. No login is granted the cancellation writer's
+# future privileges. The owner here cannot authorize a real cancellation.
+query sauna_admin -c "BEGIN; SET LOCAL statement_timeout='10s';
+    $(cat "$run_dir/scripts/fixtures/cancellation_history.sql")
+    COMMIT;"
+
+cancellation_insert() {
+    local site="01900000-0000-4000-8000-0000000000$1"
+    printf '%s' "WITH saved AS (
+        INSERT INTO public.reservation_cancellations
+        SELECT h.facility_id,h.reservation_id,'$2',t.user_id,l.hold_id,h.kind,h.payment_id,h.currency,h.total_minor,
+               t.reservation_created_at,h.created_at,h.expires_at,h.recorded_at,
+               t.policy_effective_at,t.customer_rule,i.id,i.starts_at,i.starts_at-interval '24 hours',0,h.total_minor
+        FROM public.checkout_confirmation_history AS h
+        JOIN public.reservation_cancellation_terms AS t USING (facility_id,reservation_id)
+        JOIN public.reservation_holds AS l USING (facility_id,reservation_id,user_id)
+        JOIN public.reservation_items AS i USING (facility_id,reservation_id)
+        WHERE h.facility_id='$site' AND h.kind='confirmed' AND i.unit_price_minor=0
+        ON CONFLICT DO NOTHING RETURNING 1
+    ) SELECT count(*) FROM saved"
+}
+request_a='01900000-0001-4000-8000-000000000001'
+request_b='01900000-0001-4000-8000-000000000002'
+request_c='01900000-0001-4000-8000-000000000003'
+race sauna_admin "$(cancellation_insert 04 "$request_a")" 1 sauna_admin "$(cancellation_insert 04 "$request_b")" 1 rollback
+assert_result sauna_admin "SELECT request_id FROM public.reservation_cancellations
+    WHERE facility_id='01900000-0000-4000-8000-000000000004'" "$request_b"
+race sauna_admin "$(cancellation_insert 05 "$request_a")" 1 sauna_admin "$(cancellation_insert 05 "$request_c")" 0
+race sauna_admin "$(cancellation_insert 13 "$request_c")" 1 sauna_admin "$(cancellation_insert 14 "$request_c")" 0
+assert_result sauna_admin "SELECT count(*) FROM public.reservation_cancellations
+    WHERE request_id='$request_c' AND facility_id='01900000-0000-4000-8000-000000000013'" 1
+
+start_refund="WITH saved AS (
+    INSERT INTO public.cancellation_refund_starts
+    SELECT facility_id,reservation_id,request_id,refund_minor,accepted_at,gen_random_uuid(),accepted_at
+    FROM public.reservation_cancellations WHERE request_id='$request_a'
+    ON CONFLICT DO NOTHING RETURNING 1
+) SELECT count(*) FROM saved"
+race sauna_admin "$start_refund" 1 sauna_admin "$start_refund" 0
+query sauna_admin -c "INSERT INTO public.cancellation_refund_starts
+    SELECT facility_id,reservation_id,request_id,refund_minor,accepted_at,gen_random_uuid(),accepted_at
+    FROM public.reservation_cancellations WHERE request_id='$request_b'"
+refund_result_insert() {
+    printf '%s' "WITH saved AS (
+        INSERT INTO public.cancellation_refund_results
+        SELECT facility_id,reservation_id,request_id,refund_minor,accepted_at,'succeeded',refund_key,started_at,
+               're_cancel_race',started_at FROM public.cancellation_refund_starts WHERE request_id='$1'
+        ON CONFLICT DO NOTHING RETURNING 1
+    ) SELECT count(*) FROM saved"
+}
+race sauna_admin "$(refund_result_insert "$request_a")" 1 sauna_admin "$(refund_result_insert "$request_b")" 0
+assert_result sauna_admin "SELECT request_id,refund_minor FROM public.cancellation_refund_results
+    WHERE refund_id='re_cancel_race'" "$request_a|1000"
+release_record="WITH saved AS (
+    INSERT INTO public.cancellation_inventory_releases
+    SELECT facility_id,reservation_id,request_id,c.hold_id,r.resolved_at,r.resolved_at
+    FROM public.reservation_cancellations c JOIN public.cancellation_refund_results r
+    USING (facility_id,reservation_id,request_id) WHERE request_id='$request_a'
+    ON CONFLICT DO NOTHING RETURNING 1
+) SELECT count(*) FROM saved"
+race sauna_admin "$release_record" 1 sauna_admin "$release_record" 0
+assert_result sauna_admin "SELECT count(*) FROM public.cancellation_inventory_releases
+    WHERE request_id='$request_a'" 1
+printf 'Cancellation history verified: restricted roles, fees, timestamps, refund references and concurrent writes\n'
