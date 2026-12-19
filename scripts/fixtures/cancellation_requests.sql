@@ -40,7 +40,8 @@ BEGIN
     INSERT INTO public.cancellation_request_roles(role_oid,role_name,facility_id,enabled)
         SELECT oid,rolname,CASE WHEN rolname='sauna_cancel_west' THEN west ELSE east END,true
         FROM pg_roles WHERE rolname IN ('sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused');
-    FOR i IN 1..28 LOOP
+    -- Cases 29 and 30 are changed by the socket-only allocation replay.
+    FOR i IN 1..(CASE current_database() WHEN 'sauna_atlas_replay' THEN 30 ELSE 28 END) LOOP
         n := lpad(i::text,12,'0');
         site := CASE WHEN i IN (18,20,22) THEN west ELSE east END;
         booking := ('02000001-0000-4000-8000-'||n)::uuid;
@@ -60,7 +61,7 @@ BEGIN
         effective := booked-interval '5 seconds';
         rule := CASE i WHEN 4 THEN 'manual_review' WHEN 5 THEN 'before_start' ELSE 'at_least_24_hours_before' END;
         use_at := date_trunc('day',observed,'Asia/Tokyo')+interval '3 days 8 hours';
-        IF i IN (5,6) THEN
+        IF i IN (5,6,29,30) THEN
             use_at := date_trunc('day',observed,'Asia/Tokyo') +
                 CASE WHEN extract(hour FROM observed AT TIME ZONE 'Asia/Tokyo')<12
                     THEN interval '15 hours' ELSE interval '25 hours' END;

@@ -888,3 +888,64 @@ CREATE TABLE public.cancellation_request_roles (
     CONSTRAINT cancellation_role_name_valid CHECK (octet_length(role_name) BETWEEN 1 AND 63)
 );
 CREATE INDEX cancellation_roles_facility_idx ON public.cancellation_request_roles (facility_id);
+
+-- Keep the accepted IDs tied to the same positions. The seat and price
+-- are copied, since referencing their current values would hide drift.
+CREATE UNIQUE INDEX hold_claims_position_id_idx ON public.inventory_hold_claims
+    (facility_id, hold_id, quote_id, position, claim_id);
+CREATE UNIQUE INDEX reservation_positions_id_idx ON public.reservation_item_positions
+    (facility_id, reservation_id, position, item_id);
+
+CREATE TABLE public.cancellation_claim_snapshots (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    hold_id uuid NOT NULL,
+    quote_id uuid NOT NULL,
+    position integer NOT NULL,
+    item_id uuid NOT NULL,
+    claim_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    product_kind text NOT NULL,
+    resource_id uuid NOT NULL,
+    resource_capacity integer NOT NULL,
+    starts_at timestamptz NOT NULL,
+    ends_at timestamptz NOT NULL,
+    seat_slots int4range NOT NULL,
+    claim_created_at timestamptz NOT NULL,
+    people integer NOT NULL,
+    tents integer NOT NULL,
+    unit_price_minor bigint NOT NULL,
+    quantity integer NOT NULL,
+    total_minor bigint NOT NULL,
+    PRIMARY KEY (facility_id, claim_id),
+    CONSTRAINT cancellation_claims_request_fk FOREIGN KEY (facility_id, reservation_id, request_id, hold_id)
+        REFERENCES public.reservation_cancellations (facility_id, reservation_id, request_id, hold_id),
+    CONSTRAINT cancellation_claims_allocation_fk FOREIGN KEY (facility_id, hold_id, quote_id, position, claim_id)
+        REFERENCES public.inventory_hold_claims (facility_id, hold_id, quote_id, position, claim_id),
+    CONSTRAINT cancellation_claims_item_fk FOREIGN KEY (facility_id, reservation_id, position, item_id)
+        REFERENCES public.reservation_item_positions (facility_id, reservation_id, position, item_id),
+    CONSTRAINT cancellation_claims_period_valid CHECK (
+        isfinite(claim_created_at) AND isfinite(starts_at) AND isfinite(ends_at) AND starts_at < ends_at
+        AND date_trunc('minute', starts_at, 'UTC') = starts_at
+        AND date_trunc('minute', ends_at, 'UTC') = ends_at
+        AND ends_at - starts_at <= interval '366 days'
+    ),
+    CONSTRAINT cancellation_claims_line_valid CHECK (
+        unit_price_minor >= 0 AND quantity > 0 AND unit_price_minor::numeric * quantity = total_minor
+        AND people > 0 AND (
+            (product_kind IN ('shared_sauna','private_sauna') AND tents = 0) OR
+            (product_kind IN ('day_tent','overnight_tent') AND tents > 0)
+        )
+    ),
+    CONSTRAINT cancellation_claims_seats_valid CHECK (
+        resource_capacity > 0 AND NOT isempty(seat_slots) AND (
+            (product_kind='shared_sauna' AND NOT lower_inf(seat_slots) AND NOT upper_inf(seat_slots)
+             AND lower(seat_slots)>=0 AND upper(seat_slots)<=resource_capacity
+             AND upper(seat_slots)::bigint-lower(seat_slots)::bigint=1) OR
+            (product_kind IN ('private_sauna','day_tent','overnight_tent') AND lower_inf(seat_slots) AND upper_inf(seat_slots))
+        )
+    )
+);
+CREATE INDEX cancellation_claims_request_idx ON public.cancellation_claim_snapshots
+    (facility_id, reservation_id, request_id, hold_id);

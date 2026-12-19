@@ -34,8 +34,10 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             'db/cancellation/001_grants.sql': 'SELECT 10;',
             'db/cancellation/001_access.sql': 'SELECT 11;',
             'db/cancellation/002_accept.sql': 'SELECT 12;',
+            'db/cancellation/002_allocations.sql': 'SELECT 14;',
             'scripts/cancellation_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/fixtures/cancellation_requests.sql': 'SELECT 13;',
+            'scripts/fixtures/cancellation_allocations.sql': 'SELECT 15;',
         }.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +132,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 path.write_text('NOT AN INPUT')
             with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
                 snapshot = ci.validated_inputs()
-            self.assertEqual(len(snapshot), 21)
+            self.assertEqual(len(snapshot), 23)
             self.assertNotIn('scripts/fixtures/cancellation_history.sql', ci.CONFIRMATION_INPUTS)
             self.assertTrue(set(ci.CANCELLATION_INPUTS).isdisjoint(ci.CONFIRMATION_INPUTS))
             staged = root / 'stage'
@@ -138,13 +140,15 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             self.assertEqual(sorted(str(p.relative_to(staged)) for p in staged.rglob('*') if p.is_file()), [
                 'audit-retention-apply.sql', 'audit-retention-marker.sql', 'audit-retention-preview.sql',
                 'db/cancellation/001_access.sql', 'db/cancellation/001_grants.sql', 'db/cancellation/002_accept.sql',
+                'db/cancellation/002_allocations.sql',
                 'db/confirmation/001_candidates.sql', 'db/confirmation/001_reader_grants.sql',
                 'db/confirmation/002_allocations.sql', 'db/confirmation/002_apply.sql',
                 'db/confirmation/002_outcome.sql', 'db/confirmation/002_writer_grants.sql',
                 'db/migrations/20261101000000_fixture.sql', 'db/migrations/atlas.sum', 'db/postgresql-prerequisites.json',
                 'db/schema.sql', 'db/tests/001_fixture.sql', 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
                 'replay.sh', 'scripts/cancellation_replay.sh', 'scripts/confirmation_replay.sh',
-                'scripts/fixtures/cancellation_history.sql', 'scripts/fixtures/cancellation_requests.sql',
+                'scripts/fixtures/cancellation_allocations.sql', 'scripts/fixtures/cancellation_history.sql',
+                'scripts/fixtures/cancellation_requests.sql',
                 'scripts/fixtures/confirmation_candidates.sql', 'scripts/fixtures/confirmation_effects.sql'])
             # Later source edits cannot change already validated snapshot bytes.
             (root / 'db/schema.sql').write_text('CHANGED AFTER SNAPSHOT')
