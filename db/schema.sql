@@ -1077,3 +1077,64 @@ CREATE TABLE public.cancellation_refund_stops (
         reason IN ('other_refund', 'dispute', 'conflict', 'failed') AND isfinite(recorded_at)
     )
 );
+
+CREATE UNIQUE INDEX workspace_link_session_idx ON public.auth_sessions (user_id, token_hash, origin);
+
+CREATE TABLE public.workspace_link_intents (
+    intent_id uuid PRIMARY KEY,
+    user_id uuid NOT NULL,
+    session_hash bytea NOT NULL,
+    rp_id text NOT NULL,
+    origin text NOT NULL,
+    challenge bytea NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    UNIQUE (intent_id, user_id, created_at, expires_at),
+    CONSTRAINT workspace_link_intent_session_fk FOREIGN KEY (user_id, session_hash, origin)
+        REFERENCES public.auth_sessions (user_id, token_hash, origin),
+    CONSTRAINT workspace_link_intent_staff CHECK (rp_id = 'localhost' AND origin = 'http://localhost:5174'),
+    CONSTRAINT workspace_link_intent_challenge CHECK (octet_length(challenge) = 32),
+    CONSTRAINT workspace_link_intent_expiry CHECK (isfinite(created_at) AND isfinite(expires_at)
+        AND created_at < expires_at AND expires_at <= created_at + interval '5 minutes')
+);
+
+CREATE TABLE public.workspace_link_consumptions (
+    intent_id uuid PRIMARY KEY,
+    user_id uuid NOT NULL,
+    created_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    consumed_at timestamptz NOT NULL,
+    UNIQUE (intent_id, user_id, consumed_at, expires_at),
+    CONSTRAINT workspace_link_consumption_intent_fk FOREIGN KEY (intent_id, user_id, created_at, expires_at)
+        REFERENCES public.workspace_link_intents (intent_id, user_id, created_at, expires_at),
+    CONSTRAINT workspace_link_consumption_time CHECK (isfinite(consumed_at)
+        AND created_at <= consumed_at AND consumed_at < expires_at)
+);
+
+CREATE TABLE public.workspace_link_authorizations (
+    intent_id uuid PRIMARY KEY,
+    user_id uuid NOT NULL,
+    consumed_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    credential_id bytea NOT NULL,
+    authorized_at timestamptz NOT NULL,
+    UNIQUE (intent_id, user_id, authorized_at, expires_at),
+    CONSTRAINT workspace_link_authorization_consumption_fk FOREIGN KEY (intent_id, user_id, consumed_at, expires_at)
+        REFERENCES public.workspace_link_consumptions (intent_id, user_id, consumed_at, expires_at),
+    CONSTRAINT workspace_link_authorization_credential_fk FOREIGN KEY (user_id, credential_id)
+        REFERENCES public.passkey_credentials (user_id, id),
+    CONSTRAINT workspace_link_authorization_time CHECK (isfinite(authorized_at)
+        AND consumed_at <= authorized_at AND authorized_at < expires_at)
+);
+
+CREATE TABLE public.workspace_link_handoffs (
+    intent_id uuid PRIMARY KEY,
+    user_id uuid NOT NULL,
+    authorized_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    handed_off_at timestamptz NOT NULL,
+    CONSTRAINT workspace_link_handoff_authorization_fk FOREIGN KEY (intent_id, user_id, authorized_at, expires_at)
+        REFERENCES public.workspace_link_authorizations (intent_id, user_id, authorized_at, expires_at),
+    CONSTRAINT workspace_link_handoff_time CHECK (isfinite(handed_off_at)
+        AND authorized_at <= handed_off_at AND handed_off_at < expires_at)
+);

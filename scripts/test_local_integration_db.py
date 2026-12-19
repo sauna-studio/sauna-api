@@ -250,7 +250,7 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
         self.enterContext(patch.object(integration.os, 'environ', {}))
         self.enterContext(patch.object(integration.platform, 'system', return_value='Darwin'))
         self.enterContext(patch.object(integration, 'ensure_port_free'))
-        snapshot = {name: b'SELECT true;' for name in integration.migration_ci.ASSERTION_SQL}
+        snapshot = {name: b'SELECT true;' for name in integration.migration_ci.ASSERTION_INPUTS}
         snapshot['db/schema.sql'] = b'CREATE TABLE sample(id uuid);'
         self.enterContext(patch.object(integration.migration_ci, 'validated_inputs', return_value=snapshot))
         self.enterContext(patch.object(integration.prerequisites, 'validate_manifest'))
@@ -287,7 +287,7 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
                 self.assertTrue(all(p.is_file() for p in copies))
                 public = copies[0].parent.parent / 'public'
                 self.assertFalse(any('password' in entry.name for entry in public.iterdir()))
-                self.assertFalse((public / 'assertion_replay.sh').exists())
+                self.assertEqual(list(public.rglob('*_replay.sh')), [])
                 for name in integration.migration_ci.ASSERTION_SQL:
                     self.assertEqual((public / Path(name).name).read_bytes(), b'SELECT true;')
                 events.append('boot')

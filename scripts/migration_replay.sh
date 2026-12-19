@@ -199,6 +199,21 @@ REVOKE ALL (id, challenge, binding_hash, rp_id, origin, purpose, created_at, exp
 GRANT SELECT (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at, consumed_at) ON public.webauthn_challenges TO sauna_app;
 GRANT INSERT (id, challenge, binding_hash, rp_id, origin, purpose, created_at, expires_at) ON public.webauthn_challenges TO sauna_app;
 GRANT UPDATE (consumed_at) ON public.webauthn_challenges TO sauna_app;
+REVOKE ALL ON public.workspace_link_intents FROM PUBLIC, sauna_app;
+REVOKE ALL (intent_id, user_id, session_hash, rp_id, origin, challenge, created_at, expires_at) ON public.workspace_link_intents FROM PUBLIC, sauna_app;
+GRANT SELECT (intent_id, user_id, session_hash, rp_id, origin, created_at, expires_at) ON public.workspace_link_intents TO sauna_app;
+GRANT INSERT (intent_id, user_id, session_hash, rp_id, origin, challenge, created_at, expires_at) ON public.workspace_link_intents TO sauna_app;
+REVOKE ALL ON public.workspace_link_consumptions FROM PUBLIC, sauna_app;
+REVOKE ALL (intent_id, user_id, created_at, expires_at, consumed_at) ON public.workspace_link_consumptions FROM PUBLIC, sauna_app;
+GRANT SELECT (intent_id) ON public.workspace_link_consumptions TO sauna_app;
+GRANT INSERT (intent_id, user_id, created_at, expires_at, consumed_at) ON public.workspace_link_consumptions TO sauna_app;
+REVOKE ALL ON public.workspace_link_authorizations FROM PUBLIC, sauna_app;
+REVOKE ALL (intent_id, user_id, consumed_at, expires_at, credential_id, authorized_at) ON public.workspace_link_authorizations FROM PUBLIC, sauna_app;
+GRANT SELECT (intent_id, user_id, expires_at, credential_id, authorized_at) ON public.workspace_link_authorizations TO sauna_app;
+REVOKE ALL ON public.workspace_link_handoffs FROM PUBLIC, sauna_app;
+REVOKE ALL (intent_id, user_id, authorized_at, expires_at, handed_off_at) ON public.workspace_link_handoffs FROM PUBLIC, sauna_app;
+GRANT SELECT (intent_id) ON public.workspace_link_handoffs TO sauna_app;
+GRANT INSERT (intent_id, user_id, authorized_at, expires_at, handed_off_at) ON public.workspace_link_handoffs TO sauna_app;
 REVOKE ALL ON public.passkey_credentials FROM PUBLIC, sauna_app;
 REVOKE ALL (id, user_id, user_handle, public_key_cose, sign_count, backup_eligible, is_backed_up, created_at, last_used_at, revoked_at) ON public.passkey_credentials FROM PUBLIC, sauna_app;
 GRANT SELECT (id, user_id, user_handle, sign_count, backup_eligible, created_at, last_used_at, revoked_at) ON public.passkey_credentials TO sauna_app;
@@ -277,6 +292,7 @@ grep -Fq 'pg_hba.conf rejects connection' "$run_dir/confirmation-denial.log"
 [[ -s "$run_dir/db/tests/018_reservation_cancellation_terms.sql" ]]
 [[ -s "$run_dir/db/tests/019_cancellation_permissions.sql" ]]
 [[ -s "$run_dir/db/tests/020_cancellation_roles.sql" ]]
+[[ -s "$run_dir/db/tests/021_workspace_link_intents.sql" ]]
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 count=0
 for file in "$run_dir"/db/tests/*.sql; do
