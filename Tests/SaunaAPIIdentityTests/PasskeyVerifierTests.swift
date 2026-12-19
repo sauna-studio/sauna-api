@@ -14,14 +14,21 @@ struct VirtualPasskey: Sendable, CustomStringConvertible {
     private let key = P256.Signing.PrivateKey()
     let id = authRandomBytes()
     var description: String { "VirtualPasskey(<redacted>)" }
-    var cose: Data {
+    var cose: Data { Data(CBOR.map(publicFields).encode()) }
+    private var publicFields: [CBOR: CBOR] {
         let point = Array(key.publicKey.x963Representation)
-        return Data(CBOR.map([
+        return [
             .unsignedInt(1): .unsignedInt(2), .unsignedInt(3): .negativeInt(6),
             .negativeInt(0): .unsignedInt(1),
             .negativeInt(1): .byteString(Array(point[1..<33])),
             .negativeInt(2): .byteString(Array(point[33..<65])),
-        ]).encode())
+        ]
+    }
+    var withSyntheticPrivateField: Data {
+        var fields = publicFields
+        // EC2 label -4 represents d. Never export the virtual authenticator's private key.
+        fields[.negativeInt(3)] = .byteString(Array(repeating: 0, count: 32))
+        return Data(CBOR.map(fields).encode())
     }
     func authenticatorData(flags: UInt8, counter: UInt32, rp: String) -> Data {
         Data(SHA256.hash(data: Data(rp.utf8))) + Data([flags, UInt8(truncatingIfNeeded: counter >> 24), UInt8(truncatingIfNeeded: counter >> 16), UInt8(truncatingIfNeeded: counter >> 8), UInt8(truncatingIfNeeded: counter)])
@@ -31,9 +38,9 @@ struct VirtualPasskey: Sendable, CustomStringConvertible {
         for (key, value) in extras { object[key] = value }
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
-    func registration(challenge: Data = fixtureChallenge, origin: String = "http://localhost:5173", flags: UInt8 = 0x45, rp: String = "localhost", idOverride: Data? = nil, rawIDOverride: Data? = nil, extras: [String: Any] = [:], extensions: [String: Any] = [:], clientOverride: Data? = nil) throws -> Data {
+    func registration(challenge: Data = fixtureChallenge, origin: String = "http://localhost:5173", flags: UInt8 = 0x45, rp: String = "localhost", idOverride: Data? = nil, rawIDOverride: Data? = nil, extras: [String: Any] = [:], extensions: [String: Any] = [:], clientOverride: Data? = nil, publicKey: Data? = nil) throws -> Data {
         let clientData = try clientOverride ?? client(challenge: challenge, origin: origin, type: "webauthn.create", extras: extras)
-        let auth = authenticatorData(flags: flags, counter: 0, rp: rp) + Data(repeating: 0, count: 16) + Data([0, UInt8(id.count)]) + id + cose
+        let auth = authenticatorData(flags: flags, counter: 0, rp: rp) + Data(repeating: 0, count: 16) + Data([0, UInt8(id.count)]) + id + (publicKey ?? cose)
         let attestation = Data(CBOR.map([.textString("fmt"): .textString("none"), .textString("authData"): .byteString(Array(auth)), .textString("attStmt"): .map([:])]).encode())
         return try JSONSerialization.data(withJSONObject: ["id": passkeyBase64URL(idOverride ?? id), "rawId": passkeyBase64URL(rawIDOverride ?? id), "type": "public-key", "clientExtensionResults": extensions, "response": ["clientDataJSON": passkeyBase64URL(clientData), "attestationObject": passkeyBase64URL(attestation)]])
     }

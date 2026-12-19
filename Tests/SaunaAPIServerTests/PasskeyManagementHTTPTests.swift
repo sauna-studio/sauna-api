@@ -51,24 +51,69 @@ private actor HTTPManagementRecords {
   var ids: [UUID] { values }
 }
 
+private struct ListedCredential: Decodable {
+  let credentialID: String
+  let createdAtUnixSeconds: Int64
+  let lastUsedAtUnixSeconds: Int64
+  let isCurrentSessionCredential: Bool
+}
+
+private func matchesCredentialList(_ data: Data, pool: PostgresClient, user: UUID, expected: [Data], current: Data) async throws -> Bool {
+  let entries: [ListedCredential]
+  do {
+    try rejectDuplicateJSONProperties(data)
+    guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      object.count == 1, let raw = object["credentials"] as? [[String: Any]], raw.count == expected.count,
+      raw.allSatisfy({ Set($0.keys) == ["credentialID", "createdAtUnixSeconds", "lastUsedAtUnixSeconds", "isCurrentSessionCredential"] }),
+      let decoded = try JSONDecoder().decode([String: [ListedCredential]].self, from: data)["credentials"]
+    else { return false }
+    entries = decoded
+  } catch {
+    // Do not pass a credential response or a decoding error to a test macro.
+    return false
+  }
+  guard Set(entries.map(\.credentialID)) == Set(expected.map { authEncode($0) }),
+    entries.filter(\.isCurrentSessionCredential).map(\.credentialID) == [authEncode(current)] else { return false }
+  // Both test keys have already signed in when listed, so the optional
+  // last-used timestamp is present and must match that key's stored time.
+  let rows = try await pool.query("""
+    SELECT id,created_at,last_used_at FROM public.passkey_credentials
+    WHERE user_id=\(user) AND revoked_at IS NULL
+    """)
+  var count = 0
+  for try await (id, created, used) in rows.decode((Data, Date, Date?).self) {
+    guard let entry = entries.first(where: { $0.credentialID == authEncode(id) }), let used,
+      entry.createdAtUnixSeconds == Int64(created.timeIntervalSince1970),
+      entry.lastUsedAtUnixSeconds == Int64(used.timeIntervalSince1970) else { return false }
+    count += 1
+  }
+  return count == expected.count
+}
+
 struct PasskeyManagementHTTPTests {
   @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires local PostgreSQL password file"))
   func realHTTPManagementRequiresSessionAndCSRFAndClearsCookieAfterChanges() async throws {
     try await FixtureDatabase.withClient(timeout: .seconds(25)) { pool in
       let userID = UUID(), handle = authRandomBytes(), first = HTTPVirtualPasskey(), second = HTTPVirtualPasskey()
+      let otherUser = UUID()
       let records = HTTPManagementRecords()
       func cleanup() async throws {
         _ = try await pool.query("DELETE FROM public.passkey_management_intents WHERE user_id=\(userID)").collect()
         _ = try await pool.query("DELETE FROM public.auth_sessions WHERE user_id=\(userID)").collect()
-        _ = try await pool.query("DELETE FROM public.passkey_credentials WHERE user_id=\(userID)").collect()
-        _ = try await pool.query("DELETE FROM public.passkey_accounts WHERE user_id=\(userID)").collect()
-        _ = try await pool.query("DELETE FROM public.users WHERE id=\(userID)").collect()
+        _ = try await pool.query("DELETE FROM public.passkey_credentials WHERE user_id IN (\(userID),\(otherUser))").collect()
+        _ = try await pool.query("DELETE FROM public.passkey_accounts WHERE user_id IN (\(userID),\(otherUser))").collect()
+        _ = try await pool.query("DELETE FROM public.users WHERE id IN (\(userID),\(otherUser))").collect()
         for id in await records.ids { _ = try await pool.query("DELETE FROM public.webauthn_challenges WHERE id=\(id)").collect() }
       }
       do {
-        _ = try await pool.query("INSERT INTO public.users(id) VALUES (\(userID))").collect()
-        _ = try await pool.query("INSERT INTO public.passkey_accounts(user_id,user_handle) VALUES (\(userID),\(handle))").collect()
-        _ = try await pool.query("INSERT INTO public.passkey_credentials(id,user_id,user_handle,public_key_cose,sign_count,backup_eligible,is_backed_up) VALUES (\(first.id),\(userID),\(handle),\(first.cose),0,false,false)").collect()
+        for (user, accountHandle, key) in [(userID, handle, first), (otherUser, authRandomBytes(), HTTPVirtualPasskey())] {
+          _ = try await pool.query("INSERT INTO public.users(id) VALUES (\(user))").collect()
+          _ = try await pool.query("INSERT INTO public.passkey_accounts(user_id,user_handle) VALUES (\(user),\(accountHandle))").collect()
+          _ = try await pool.query("""
+            INSERT INTO public.passkey_credentials(id,user_id,user_handle,public_key_cose,sign_count,backup_eligible,is_backed_up)
+            VALUES (\(key.id),\(user),\(accountHandle),\(key.cose),0,false,false)
+            """).collect()
+        }
         let login = try PasskeyAuthService(client: pool, relyingParty: .customer)
         @Sendable func signedLogin(_ key: HTTPVirtualPasskey) async throws -> SessionGrant {
           let binding = PasskeyFlowBinding.generate()
@@ -88,11 +133,9 @@ struct PasskeyManagementHTTPTests {
           }
           try await client.execute(uri: "/auth/passkeys", method: .get, headers: headers) { response in
             #expect(response.status == .ok)
-            let object = try #require(JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: [[String: Any]]])
-            let credentials = try #require(object["credentials"])
-            #expect(credentials.count == 1)
-            let fields = Set(credentials[0].keys)
-            #expect(fields.isSubset(of: ["credentialID", "createdAtUnixSeconds", "lastUsedAtUnixSeconds", "isCurrentSessionCredential"]))
+            let exact = try await matchesCredentialList(Data(response.body.readableBytesView), pool: pool,
+              user: userID, expected: [first.id], current: first.id)
+            #expect(exact)
           }
           let paths = ["/auth/passkeys/addition/authorization/options", "/auth/passkeys/addition/authorization/finish", "/auth/passkeys/addition/finish", "/auth/passkeys/revocation/options", "/auth/passkeys/revocation/finish"]
           for path in paths {
@@ -133,6 +176,12 @@ struct PasskeyManagementHTTPTests {
           try await client.execute(uri: "/auth/passkeys", method: .get, headers: headers) { response in #expect(response.status == .unauthorized) }
           let secondGrant = try await signedLogin(second)
           let fresh: HTTPFields = [.origin: "http://localhost:5173", .cookie: "__Host-sauna-customer-session=" + secondGrant.token.encoded, HTTPField.Name("X-Sauna-CSRF")!: secondGrant.session.csrfToken, .contentType: "application/json"]
+          try await client.execute(uri: "/auth/passkeys", method: .get, headers: fresh) { response in
+            #expect(response.status == .ok)
+            let exact = try await matchesCredentialList(Data(response.body.readableBytesView), pool: pool,
+              user: userID, expected: [first.id, second.id], current: second.id)
+            #expect(exact)
+          }
           let target = String(decoding: try JSONSerialization.data(withJSONObject: ["credentialID": authEncode(first.id)]), as: UTF8.self)
           let removal = try await client.execute(uri: paths[3], method: .post, headers: fresh, body: .init(string: target)) { response in
             #expect(response.status == .ok)
