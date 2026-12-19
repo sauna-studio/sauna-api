@@ -158,6 +158,15 @@ python scripts/local_integration_db.py --confirmation-worker
 - [Swift 試験](../Tests/SaunaAPIServerTests/CancellationWorkerDatabaseTests.swift) は実行 ID、DB、ロール、権限を検査し、顧客と申請の照合、期限・失効、同一申請の並行呼び出し、応答消失を確認する。セッション・認証情報の失効は対象の接続が実際にロックを待っていることを確かめてから確定する。同一申請の競合での DB の待機は上記の socket 試験でも確認する。パスキーの署名はこの合成データでは検証しない。
 - 障害は認証と接続確認の後、試験用のクライアントだけで応答を破棄する。初回受理の SQL 応答を失う場合と COMMIT 応答を失う場合で、旧接続の終了と別の接続、関数の呼出回数を確認する。Swift の終了コードと今回の完了記録1件を要求し、失敗時にも所有者を確認して VM を片付ける。ホストや通常 DB の実行でこの専用試験がスキップされた場合、成功件数に数えない。
 
+### 返金不要の取消で全割当を解放する
+
+[#195](https://github.com/sauna-studio/sauna-api/issues/195) は [移行](../db/migrations/20261219145122_cancellation_release_roles.sql) で空の `cancellation_release_roles` を追加する。登録時の既定は無効。[権限設定](../db/cancellation/003_release_grants.sql) と [関数](../db/cancellation/003_release.sql) は使い捨ての socket 試験だけに導入する。顧客の申請用、入金確定用の Swift 試験に解放の権限を追加しない。
+
+- 専用ログインの名前・OID・施設・有効状態、ロール属性と双方向の所属を検査する。ログインに表の直接権限を与えず、返金不要の完了と結果照会の2関数だけを公開する。関数所有者にはセッション・Passkey の権限を与えない。業務データで書き換えるのは対象の `inventory_claims.released_at` だけ。他の列の UPDATE 権限は行ロックに必要になる。通常アプリの既存の在庫操作権限は変えない。
+- `complete_without_refund` は、施設・予約・申請を指定する。受理済みの本人を取得し、申請時と同じ順で予約一式をロックする。待機後に完了記録を再照会する。未完了なら、[受理時と共通の照合](../db/cancellation/002_accept.sql) で元の入金、最初の利用、規定、停止情報を確認する。受理時の金額と [割当履歴](../db/cancellation/002_allocations.sql) がすべて一致した場合だけ、返金不要、全割当の解放、完了を一括で確定する。更新件数が不足した場合も途中の変更を残さない。
+- `outcome` は返金不要と解放完了が同じ申請にそろったときだけ、その時刻を返す。完了後に新たな停止記録や別の予約が追加されても元の結果を返す。別接続で処理中の場合や COMMIT 応答の消失後に0件でも、未実行と断定して自動再試行しない。
+- [2接続の試験](../scripts/release_replay.sh) は `pg_blocking_pids` で競合を確認する。施設登録の失効、別決済、返金や紛争、座席変更、一部・全部解放済みの拒否を試す。更新を1件だけ省くトリガーと完了記録を拒否する制約は、この使い捨て DB に試験中だけ導入する。同時実行・先行処理のロールバック、再販売後の照会と再実行も検査する。
+
 ## 画面 ID の照合前に受け取った完了情報
 
 [#141](https://github.com/sauna-studio/sauna-api/issues/141) の `checkout_completion_observations` は、決済試行と同じ施設・予約の組に限って1行を保持する。DB が最初の記録時刻を付ける。[一覧からの復旧](CHECKOUT_ATTEMPTS.md)で画面 ID の照合を終える前に通信が切れても、後の未払い応答で解放しないために参照する。既存の試行の制約・権限は変更しない。

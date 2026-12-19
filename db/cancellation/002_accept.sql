@@ -42,6 +42,64 @@ END;
 $locks$;
 REVOKE ALL ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid) FROM PUBLIC;
 
+-- Both application and settlement must recheck the same payment, policy
+-- and stop records. Each caller supplies its own facility authorization.
+CREATE OR REPLACE FUNCTION customer_cancellation.booking_basis(requested uuid, booking uuid, customer uuid)
+RETURNS TABLE (
+    hold_id uuid, payment_id text, currency text, total_minor bigint, booked timestamptz,
+    attempted timestamptz, expires_at timestamptz, confirmed timestamptz, policy_effective_at timestamptz,
+    customer_rule text, first_item uuid, first_use timestamptz
+)
+LANGUAGE sql STABLE SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp AS $basis$
+    SELECT h.id AS hold_id,a.payment_id,a.currency,a.total_minor,r.created_at AS booked,
+           a.created_at AS attempted,a.expires_at,c.recorded_at AS confirmed,
+           t.policy_effective_at,t.customer_rule,i.id AS first_item,i.starts_at AS first_use
+    FROM public.reservations AS r
+    JOIN public.reservation_holds AS l ON l.facility_id=r.facility_id AND l.reservation_id=r.id AND l.user_id=r.user_id
+    JOIN public.inventory_holds AS h ON h.facility_id=l.facility_id AND h.id=l.hold_id AND h.user_id=l.user_id
+    JOIN public.cart_quotes AS q ON q.facility_id=h.facility_id AND q.id=h.quote_id AND q.user_id=h.user_id
+    JOIN public.checkout_attempts AS a ON a.facility_id=r.facility_id AND a.reservation_id=r.id AND a.user_id=r.user_id
+    JOIN public.checkout_confirmation_history AS c ON c.facility_id=a.facility_id AND c.reservation_id=a.reservation_id
+      AND c.kind='confirmed' AND c.payment_id=a.payment_id AND c.currency=a.currency AND c.total_minor=a.total_minor
+      AND c.created_at=a.created_at AND c.paid_at=a.paid_at AND c.expires_at=a.expires_at
+    JOIN public.reservation_cancellation_terms AS t ON t.facility_id=r.facility_id AND t.reservation_id=r.id
+      AND t.user_id=r.user_id AND t.reservation_created_at=r.created_at
+    JOIN public.facility_cancellation_policies AS v ON v.facility_id=t.facility_id
+      AND v.effective_at=t.policy_effective_at AND v.customer_rule=t.customer_rule AND v.closure_rule=t.closure_rule
+    JOIN LATERAL (
+        SELECT x.id,x.starts_at FROM public.reservation_items AS x
+        WHERE x.facility_id=r.facility_id AND x.reservation_id=r.id ORDER BY x.starts_at,x.id LIMIT 1
+    ) AS i ON true
+    WHERE r.facility_id=requested AND r.id=booking AND r.user_id=customer
+      AND r.status='confirmed' AND l.reservation_status=r.status AND h.state=r.status AND a.reservation_status=r.status
+      AND l.payment_status='paid' AND a.state='paid_on_time' AND a.expires_at=h.expires_at
+      AND a.total_minor=r.total_minor AND a.currency=r.currency AND a.total_minor=q.total_minor AND a.currency=q.currency
+      AND h.created_at>=date_trunc('second',q.issued_at) AND h.created_at<q.expires_at
+      AND h.created_at<=r.created_at AND r.created_at<=a.created_at AND a.created_at<=c.recorded_at
+      AND r.created_at>=timestamptz '0001-01-01 00:00:00+00'
+      AND NOT EXISTS (SELECT FROM public.reservation_items AS x
+                      WHERE x.facility_id=r.facility_id AND x.reservation_id=r.id
+                        AND x.starts_at>=timestamptz '10000-01-01 00:00:00+00')
+      AND a.paid_at>=date_trunc('second',a.created_at) AND a.paid_at<a.expires_at AND a.paid_at<=c.recorded_at
+      AND (a.paid_at>=r.created_at OR a.paid_at=date_trunc('second',r.created_at))
+      AND t.customer_rule IN ('before_start','at_least_24_hours_before') AND v.effective_at<=r.created_at
+      AND NOT EXISTS (SELECT FROM public.facility_cancellation_policies AS newer
+                      WHERE newer.facility_id=r.facility_id AND newer.effective_at>v.effective_at
+                        AND newer.effective_at<=r.created_at)
+      AND NOT EXISTS (SELECT FROM public.checkout_event_receipts AS other
+                      WHERE other.facility_id=a.facility_id AND other.reservation_id=a.reservation_id
+                        AND other.paid AND other.payment_id IS DISTINCT FROM a.payment_id)
+      AND NOT EXISTS (SELECT FROM public.checkout_confirmation_history AS stop
+                      WHERE stop.facility_id=a.facility_id AND stop.reservation_id=a.reservation_id AND stop.kind<>'confirmed')
+      AND NOT EXISTS (SELECT FROM public.checkout_refund_evidence AS x
+                      WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
+      AND NOT EXISTS (SELECT FROM public.checkout_refund_history AS x
+                      WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
+      AND checkout_confirmation.allocations_match(r.facility_id,r.id,h.id,q.id,a.total_minor);
+$basis$;
+REVOKE ALL ON FUNCTION customer_cancellation.booking_basis(uuid,uuid,uuid) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION customer_cancellation.accept(
     requested uuid, booking uuid, application uuid, customer uuid, proof bytea,
     expected_currency text, expected_fee bigint, expected_refund bigint
@@ -73,53 +131,9 @@ BEGIN
     IF NOT customer_cancellation.lock_booking(requested,booking,customer) THEN RETURN; END IF;
     IF NOT customer_cancellation.lock_customer(customer,proof) THEN RETURN; END IF;
 
-    SELECT h.id AS hold_id,a.payment_id,a.currency,a.total_minor,r.created_at AS booked,
-           a.created_at AS attempted,a.expires_at,c.recorded_at AS confirmed,
-           t.policy_effective_at,t.customer_rule,i.id AS first_item,i.starts_at AS first_use
-    INTO basis
-    FROM public.reservations AS r
-    JOIN public.reservation_holds AS l ON l.facility_id=r.facility_id AND l.reservation_id=r.id AND l.user_id=r.user_id
-    JOIN public.inventory_holds AS h ON h.facility_id=l.facility_id AND h.id=l.hold_id AND h.user_id=l.user_id
-    JOIN public.cart_quotes AS q ON q.facility_id=h.facility_id AND q.id=h.quote_id AND q.user_id=h.user_id
-    JOIN public.checkout_attempts AS a ON a.facility_id=r.facility_id AND a.reservation_id=r.id AND a.user_id=r.user_id
-    JOIN public.checkout_confirmation_history AS c ON c.facility_id=a.facility_id AND c.reservation_id=a.reservation_id
-      AND c.kind='confirmed' AND c.payment_id=a.payment_id AND c.currency=a.currency AND c.total_minor=a.total_minor
-      AND c.created_at=a.created_at AND c.paid_at=a.paid_at AND c.expires_at=a.expires_at
-    JOIN public.reservation_cancellation_terms AS t ON t.facility_id=r.facility_id AND t.reservation_id=r.id
-      AND t.user_id=r.user_id AND t.reservation_created_at=r.created_at
-    JOIN public.facility_cancellation_policies AS v ON v.facility_id=t.facility_id
-      AND v.effective_at=t.policy_effective_at AND v.customer_rule=t.customer_rule AND v.closure_rule=t.closure_rule
-    JOIN LATERAL (
-        SELECT x.id,x.starts_at FROM public.reservation_items AS x
-        WHERE x.facility_id=r.facility_id AND x.reservation_id=r.id ORDER BY x.starts_at,x.id LIMIT 1
-    ) AS i ON true
-    WHERE r.facility_id=customer_cancellation.require_facility(requested) AND r.id=booking AND r.user_id=customer
-      AND r.status='confirmed' AND l.reservation_status=r.status AND h.state=r.status AND a.reservation_status=r.status
-      AND l.payment_status='paid' AND a.state='paid_on_time' AND a.expires_at=h.expires_at
-      AND a.total_minor=r.total_minor AND a.currency=r.currency AND a.total_minor=q.total_minor AND a.currency=q.currency
-      AND a.currency COLLATE "C"=expected_currency
-      AND h.created_at>=date_trunc('second',q.issued_at) AND h.created_at<q.expires_at
-      AND h.created_at<=r.created_at AND r.created_at<=a.created_at AND a.created_at<=c.recorded_at
-      AND r.created_at>=timestamptz '0001-01-01 00:00:00+00'
-      AND NOT EXISTS (SELECT FROM public.reservation_items AS x
-                      WHERE x.facility_id=r.facility_id AND x.reservation_id=r.id
-                        AND x.starts_at>=timestamptz '10000-01-01 00:00:00+00')
-      AND a.paid_at>=date_trunc('second',a.created_at) AND a.paid_at<a.expires_at AND a.paid_at<=c.recorded_at
-      AND (a.paid_at>=r.created_at OR a.paid_at=date_trunc('second',r.created_at))
-      AND t.customer_rule IN ('before_start','at_least_24_hours_before') AND v.effective_at<=r.created_at
-      AND NOT EXISTS (SELECT FROM public.facility_cancellation_policies AS newer
-                      WHERE newer.facility_id=r.facility_id AND newer.effective_at>v.effective_at
-                        AND newer.effective_at<=r.created_at)
-      AND NOT EXISTS (SELECT FROM public.checkout_event_receipts AS other
-                      WHERE other.facility_id=a.facility_id AND other.reservation_id=a.reservation_id
-                        AND other.paid AND other.payment_id IS DISTINCT FROM a.payment_id)
-      AND NOT EXISTS (SELECT FROM public.checkout_confirmation_history AS stop
-                      WHERE stop.facility_id=a.facility_id AND stop.reservation_id=a.reservation_id AND stop.kind<>'confirmed')
-      AND NOT EXISTS (SELECT FROM public.checkout_refund_evidence AS x
-                      WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
-      AND NOT EXISTS (SELECT FROM public.checkout_refund_history AS x
-                      WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
-      AND checkout_confirmation.allocations_match(r.facility_id,r.id,h.id,q.id,a.total_minor);
+    SELECT b.* INTO basis FROM customer_cancellation.booking_basis(
+        customer_cancellation.require_facility(requested),booking,customer
+    ) AS b WHERE b.currency COLLATE "C"=expected_currency;
     IF NOT FOUND THEN RETURN; END IF;
 
     instant := clock_timestamp();

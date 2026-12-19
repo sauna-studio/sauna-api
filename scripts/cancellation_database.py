@@ -132,6 +132,7 @@ SQL
 [[ $(query sauna_admin "$database" -c "SELECT count(*)=1 AND bool_and(
     role_oid='sauna_cancel_east'::regrole::oid::bigint AND role_name='sauna_cancel_east'
     AND facility_id='02000000-0000-4000-8000-000000000001' AND enabled)
+    AND NOT EXISTS (SELECT FROM public.cancellation_release_roles)
     AND NOT EXISTS (SELECT FROM public.reservation_cancellations)
     AND NOT EXISTS (SELECT FROM public.cancellation_claim_snapshots)
     AND NOT EXISTS (SELECT FROM public.cancellation_refund_starts)
@@ -181,7 +182,7 @@ for role in sauna_cancel_east sauna_app; do
             OR has_any_column_privilege(oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
           AND NOT EXISTS (TABLE actual EXCEPT TABLE expected)
           AND NOT EXISTS (TABLE expected EXCEPT TABLE actual)
-          AND (SELECT count(*)=9 AND count(*) FILTER (WHERE entry)=2
+          AND (SELECT count(*)=10 AND count(*) FILTER (WHERE entry)=2
               AND bool_and(proowner='sauna_cancellation_owner'::regrole
               AND proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
               AND prosecdef=entry AND has_function_privilege(oid,'EXECUTE')=(entry AND current_user='sauna_cancel_east')

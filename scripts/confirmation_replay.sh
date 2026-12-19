@@ -124,11 +124,11 @@ signature='checkout_confirmation.candidates(uuid,uuid,text,integer)'
 allocation_grant=''
 allocation_owners='ARRAY[p.proowner]'
 if [[ $database == sauna_atlas_replay ]]; then
-    # The independent cancellation owner can reuse the invoker-only allocation
-    # predicate. Do not install any cancellation roles in the Swift worker VM.
-    query postgres -c 'CREATE ROLE sauna_cancellation_owner NOLOGIN NOINHERIT'
-    allocation_grant='GRANT EXECUTE ON FUNCTION checkout_confirmation.allocations_match(uuid,uuid,uuid,uuid,bigint) TO sauna_cancellation_owner;'
-    allocation_owners="ARRAY(SELECT oid FROM pg_roles WHERE rolname IN ('sauna_confirmation_owner','sauna_cancellation_owner') ORDER BY oid)"
+    # The two cancellation owners reuse the invoker-only predicate.
+    # Do not install either role in the Swift confirmation worker VM.
+    query postgres -c 'CREATE ROLE sauna_cancellation_owner NOLOGIN NOINHERIT; CREATE ROLE sauna_release_owner NOLOGIN NOINHERIT'
+    allocation_grant='GRANT EXECUTE ON FUNCTION checkout_confirmation.allocations_match(uuid,uuid,uuid,uuid,bigint) TO sauna_cancellation_owner,sauna_release_owner;'
+    allocation_owners="ARRAY(SELECT oid FROM pg_roles WHERE rolname IN ('sauna_confirmation_owner','sauna_cancellation_owner','sauna_release_owner') ORDER BY oid)"
 fi
 arguments='uuid,uuid,uuid,uuid,uuid,text,text,text,text,text,bigint,bigint,bigint,bigint'
 apply_signature="checkout_confirmation.apply($arguments,text)"
@@ -573,13 +573,24 @@ race() {
         printf '%s\n' 'COMMIT;' '\q' >&"$pipe"
     fi
     wait "$first_process"
-    [[ $(sed "/^backend-$first_backend\$/d" "$first_file") == "$3" ]]
+    local first_result
+    first_result=$(sed "/^backend-$first_backend\$/d" "$first_file")
+    if [[ $3 == same_release && $6 == same_release ]]; then
+        [[ -n $first_result && ${7:-commit} == commit ]]
+        wait "$second_process"
+        [[ $(sed "/^backend-$second_backend\$/d" "$second_file") == "$first_result" ]]
+        return
+    fi
+    [[ $first_result == "$3" ]]
     if [[ $6 == revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Confirmation scope unavailable' "$second_file"
     elif [[ $6 == cancellation_revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  42501: Cancellation scope unavailable' "$second_file"
+    elif [[ $6 == release_revoked ]]; then
+        if wait "$second_process"; then exit 1; fi
+        grep -Fq 'ERROR:  42501: Release scope unavailable' "$second_file"
     else
         wait "$second_process"
         [[ $(sed "/^backend-$second_backend\$/d" "$second_file") == "$6" ]]
@@ -694,3 +705,5 @@ printf 'Cancellation history verified: restricted roles, fees, timestamps, refun
 
 # shellcheck source=scripts/cancellation_replay.sh
 source "$run_dir/scripts/cancellation_replay.sh"
+# shellcheck source=scripts/release_replay.sh
+source "$run_dir/scripts/release_replay.sh"

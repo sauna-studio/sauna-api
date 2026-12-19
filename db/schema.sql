@@ -949,3 +949,14 @@ CREATE TABLE public.cancellation_claim_snapshots (
 );
 CREATE INDEX cancellation_claims_request_idx ON public.cancellation_claim_snapshots
     (facility_id, reservation_id, request_id, hold_id);
+
+-- A customer request may not release inventory directly.
+CREATE TABLE public.cancellation_release_roles (
+    role_oid bigint PRIMARY KEY,
+    role_name text NOT NULL UNIQUE,
+    facility_id uuid NOT NULL REFERENCES public.facilities (id),
+    enabled boolean NOT NULL DEFAULT false,
+    CONSTRAINT release_role_oid_valid CHECK (role_oid BETWEEN 1 AND 4294967295),
+    CONSTRAINT release_role_name_valid CHECK (octet_length(role_name) BETWEEN 1 AND 63)
+);
+CREATE INDEX cancellation_release_facility_idx ON public.cancellation_release_roles (facility_id);
