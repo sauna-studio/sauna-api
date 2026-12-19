@@ -6,6 +6,7 @@ import Testing
 #if canImport(Darwin)
 import Darwin
 #else
+import CoreFoundation
 import Glibc
 #endif
 
