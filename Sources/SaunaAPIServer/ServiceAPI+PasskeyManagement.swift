@@ -6,7 +6,8 @@ extension ServiceAPI {
   private func managementResources() throws -> (AuthRequestContext, PasskeyManagementService, AuthSessionToken) {
     guard let client = authenticationClient else { throw AuthenticationError.unavailable }
     guard let context = AuthRequestContext.current else { throw AuthenticationError.rejected }
-    return (context, try .init(client: client, relyingParty: context.relyingParty), try context.token())
+    return (context, try .init(client: client, relyingParty: context.relyingParty, assertionClient: assertionClient),
+            try context.token())
   }
   private func managementCSRF(_ context: AuthRequestContext) throws -> String {
     guard let value = context.csrfToken else { throw AuthenticationError.rejected }

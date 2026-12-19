@@ -335,7 +335,8 @@ class MigrationPolicyTests(unittest.TestCase):
                                         'profile', 'started_at, attempts'),
             'webauthn_challenges': (f'{challenge}, consumed_at', f'{challenge}, consumed_at',
                                     challenge, 'consumed_at'),
-            'passkey_credentials': (f'{credential}, is_backed_up, {timestamps}', f'{credential}, {timestamps}',
+            'passkey_credentials': (f'{credential}, is_backed_up, {timestamps}',
+                                    f'id, user_id, user_handle, sign_count, backup_eligible, {timestamps}',
                                     f'{credential}, is_backed_up', 'sign_count, is_backed_up, last_used_at, revoked_at'),
         }
         for table, (columns, read, insert, update) in privileges.items():

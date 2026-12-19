@@ -146,10 +146,11 @@ CANCELLATION_INPUTS = (
 )
 
 
-ASSERTION_INPUTS = (
+ASSERTION_SQL = (
     'db/assertion/001_grants.sql', 'db/assertion/002_verification.sql',
-    'db/assertion/003_verify.sql', 'scripts/assertion_replay.sh',
+    'db/assertion/003_verify.sql',
 )
+ASSERTION_INPUTS = ASSERTION_SQL + ('scripts/assertion_replay.sh',)
 
 
 def validated_inputs():

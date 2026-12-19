@@ -1,10 +1,11 @@
 import Foundation
 import Logging
-import SaunaAPIIdentity
+package import SaunaAPIIdentity
 public import PostgresNIO
 #if canImport(Darwin)
 import Darwin
 #else
+import CoreFoundation
 import Glibc
 #endif
 
@@ -37,7 +38,8 @@ public struct LocalDatabaseConfiguration: Sendable, CustomStringConvertible, Cus
               let port = Int(portValue), (1...65535).contains(port),
               (environment["PGUSER"] ?? "sauna_app") == "sauna_app",
               ["sauna_local", "sauna_atlas_replay", "sauna_employment_worker_test"].contains(database),
-              let path = environment["PGPASSWORD_FILE"], path.hasPrefix("/") else {
+              let path = environment["PGPASSWORD_FILE"], path.hasPrefix("/"), !path.contains("\0"),
+              URL(fileURLWithPath: path).lastPathComponent.lowercased() != "assertion-password" else {
             throw LocalDatabaseError.invalidConfiguration
         }
         do {
@@ -67,7 +69,66 @@ public struct LocalDatabaseConfiguration: Sendable, CustomStringConvertible, Cus
     public func makeClient() -> PostgresClient { client(timeout: .seconds(2)) }
 
     func client(timeout: Duration) -> PostgresClient {
-        var configuration = PostgresClient.Configuration(host: host, port: port, username: "sauna_app", password: password, database: database, tls: .disable)
+        connection(username: "sauna_app", password: password, timeout: timeout)
+    }
+
+    package func makeAssertionClient(for application: PostgresClient, passwordFile: String?,
+                                     runID: String?) throws -> PasskeyAssertionClient? {
+        guard let path = passwordFile else {
+            guard runID == nil else { throw LocalDatabaseError.invalidConfiguration }
+            return nil
+        }
+        guard path.hasPrefix("/"), path.hasSuffix("/assertion-password"), !path.contains("\0"),
+              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else {
+            throw LocalDatabaseError.invalidConfiguration
+        }
+        let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+        switch database {
+        case "sauna_atlas_replay":
+            guard host == "127.0.0.1", port == 55433,
+                  directory.lastPathComponent.hasPrefix("sauna-integration-db-"),
+                  let runID, UUID(uuidString: runID)?.uuidString.lowercased() == runID else {
+                throw LocalDatabaseError.invalidConfiguration
+            }
+        case "sauna_local":
+            guard port == 55432, runID == nil, !directory.lastPathComponent.lowercased().hasPrefix("sauna-integration-db-") else {
+                throw LocalDatabaseError.invalidConfiguration
+            }
+        default: throw LocalDatabaseError.invalidConfiguration
+        }
+        do {
+            let secret = try Self.assertionPassword(in: directory)
+            guard secret != password else { throw LocalDatabaseError.invalidConfiguration }
+            let pool = connection(username: "sauna_assertion", password: secret, timeout: .seconds(2))
+            return PasskeyAssertionClient(application: application, pool: pool, database: database, runID: runID ?? "")
+        } catch {
+            throw LocalDatabaseError.invalidConfiguration
+        }
+    }
+
+    private static func assertionPassword(in directory: URL) throws -> String {
+        let parent = unsafe open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parent >= 0 else { throw LocalDatabaseError.invalidConfiguration }
+        defer { _ = close(parent) }
+        var info = stat()
+        guard unsafe fstat(parent, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o7777 == 0o700 else {
+            throw LocalDatabaseError.invalidConfiguration
+        }
+        let fd = unsafe openat(parent, "assertion-password", O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { throw LocalDatabaseError.invalidConfiguration }
+        defer { _ = close(fd) }
+        guard unsafe fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_nlink == 1,
+              info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o7777 == 0o600, info.st_size == 48,
+              let bytes = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: 49),
+              bytes.count == 48, bytes.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
+                  (48...57).contains($0) || $0 == 45 || $0 == 95 }) else {
+            throw LocalDatabaseError.invalidConfiguration
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private func connection(username: String, password: String, timeout: Duration) -> PostgresClient {
+        var configuration = PostgresClient.Configuration(host: host, port: port, username: username, password: password, database: database, tls: .disable)
         configuration.options.connectTimeout = min(timeout, .seconds(2))
         configuration.options.maximumConnections = 4
         let logger = Logger(label: "SaunaDatabase") { _ in SwiftLogNoOpLogHandler() }

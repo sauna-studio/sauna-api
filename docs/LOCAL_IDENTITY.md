@@ -30,32 +30,34 @@ clientDataの未知propertyは[WebAuthn Level 3 CollectedClientData](https://www
 
 [#184](https://github.com/sauna-studio/sauna-api/issues/184) では初回登録と再認証後の追加について、P-256 公開鍵の種類・アルゴリズム・曲線・2座標だけを受け付ける境界を検査する。[WebAuthn の公開鍵形式](https://www.w3.org/TR/webauthn-3/#sctn-attested-credential-data) と [COSE の EC2](https://www.rfc-editor.org/rfc/rfc9053.html#section-7.1.1) に従い、秘密鍵用の項目 `d`（ラベル `-4`）が混ざった場合は保存しない。拒否試験では仮想認証器の公開鍵にゼロ埋めの合成項目を追加し、秘密鍵は取り出さない。拒否時もチャレンジを再利用できない。
 
-本人が `GET /auth/passkeys` で確認できるのは未失効の認証情報の ID、作成時刻、利用歴があれば最終利用時刻、現在のセッションで利用したかの区分である。公開鍵本体や利用者ハンドルを返さない。この制限は HTTP で返す項目についてのもので、署名検証のため同じ DB ロールで取得できる公開鍵の参照範囲とは異なる。
+本人が `GET /auth/passkeys` で確認できるのは未失効の認証情報の ID、作成時刻、利用歴があれば最終利用時刻、現在のセッションで利用したかの区分である。公開鍵本体や利用者ハンドルを返さない。
 
 [#145](https://github.com/sauna-studio/sauna-api/issues/145) では、[認証 SQL](../db/queries/auth.sql) が使用する列に合わせて、ローカルのアプリ用ロール `sauna_app` に参照・追加・更新を許可する。秘密鍵はサーバーに渡さない。署名検証のために取得する公開鍵は認証処理の内部で使い、認証情報の一覧には含めない。
 
 | テーブル | 参照 | 追加 | 更新 |
 | --- | --- | --- | --- |
 | `webauthn_challenges` | 現行の9列 | 消費時刻以外の8列 | 消費時刻のみ |
-| `passkey_credentials` | `is_backed_up` を除く9列 | ID、所有者、利用者ハンドル、公開鍵、署名カウンター、バックアップ関連の2列 | カウンター、バックアップ状態、最終利用時刻、失効時刻 |
+| `passkey_credentials` | `public_key_cose` と `is_backed_up` を除く8列 | ID、所有者、利用者ハンドル、公開鍵、署名カウンター、バックアップ関連の2列 | カウンター、バックアップ状態、最終利用時刻、失効時刻 |
 
 公開鍵と所有者、バックアップ適格性、チャレンジの内容、RP・origin、用途、期限は更新できない。どちらのテーブルも通常のロールに削除を許可しない。保持試験と後片付けが必要な [使い捨て VM](LOCAL_MIGRATIONS.md) でのみ削除を追加する。
 
 この制限は列単位で、同じ DB ロールを使う処理同士の読み取りを分離しない。直接 SQL を発行できる主体による別の行の追加、許可列の値の巻き戻しも防げない。発行と一度だけの消費、署名・UV、所有者、カウンターの単調性、管理操作の再認証は引き続き認証サービスと条件付きの SQL で検査する。
 
-### 公開鍵の読取を分離する先行試験
+### 署名の検証と専用接続
 
-[#223](https://github.com/sauna-studio/sauna-api/issues/223) では、[ADR-0052](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0052-passkey-assertion-roles.md) の切替後の権限を[ソケット専用の使い捨て環境](LOCAL_MIGRATIONS.md#署名検証用の接続と公開鍵の権限)で検査する。上の表は切替前の通常環境に適用される。この段階では Swift の接続も既存の DB も変更しない。
+[#223](https://github.com/sauna-studio/sauna-api/issues/223) で検証した [ADR-0052](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0052-passkey-assertion-roles.md) の権限を、[#225](https://github.com/sauna-studio/sauna-api/issues/225) で Swift の認証処理と[使い捨て VM](LOCAL_MIGRATIONS.md#署名検証用の接続と公開鍵の権限)に適用する。上の表は切替後の通常接続に対する権限を示す。既存の DB には適用していない。
 
-切替後の通常接続は公開鍵を登録できるが、読み出せない。署名検証用の `sauna_assertion` はログイン完了、追加認可、失効に必要な列と二つの関数を使う。どちらもアカウントを先にロックする。鍵を取得する関数はアカウントと認証情報の両方が一致し、未失効の場合だけ検証用の一行を返す。
+1. 通常接続は初回登録と、追加認可後の新しい鍵の登録を行う。公開鍵を登録できるが読み出せない。
+2. ログイン完了、既存の鍵での追加認可、失効では、専用接続の設定と通常接続との組み合わせを先に検査する。設定がなければチャレンジや管理用の要求を消費せず、HTTP は 503 を返す。設定がある場合、通常接続で消費を独立して確定する。
+3. `sauna_assertion` の取引で接続先の DB、ロールと権限を照合し、アカウント、認証情報の順にロックする。所有者が一致する未失効の鍵だけを専用関数で取得する。署名・UV の検証とカウンター、セッションまたは管理操作の更新を同じ取引で行う。失敗しても先に確定した消費は戻らず、通常接続での代行や自動再試行は行わない。
 
 専用接続では認証情報と所有者の ID を読み、有効な公開鍵を一件ずつ取得できる。両接続にセッションの発行やカウンター・失効時刻の更新権限がある。接続の分離だけで、不正なセッション発行やカウンターの巻き戻しは防げない。署名・UV 検証と、検証した結果の記録は同一の取引で行う必要がある。
 
 ## Challenge・session lifecycle
 
-CSPRNGで32-byte公開nonceと独立した32-byte browser-flow bindingを生成する。bindingはcanonical base64url、DBにはSHA-256 digestのみを保存する。purpose、RP/origin、binding digest、未消費状態、DB時刻の期限を同一statementで検査する。row lock取得後にclock_timestamp()を取得し、lock待機による期限超過も拒否する。TTLは1ms〜5分。challenge消費は署名検証・後続transactionの前にautocommitし、失敗時に再利用可能へ戻さない。
+CSPRNGで32-byte公開nonceと独立した32-byte browser-flow bindingを生成する。bindingはcanonical base64url、DBにはSHA-256 digestのみを保存する。purpose、RP/origin、binding digest、未消費状態、DB時刻の期限を同一statementで検査する。row lock取得後にclock_timestamp()を取得し、lock待機による期限超過も拒否する。TTLは1ms〜5分。チャレンジの消費は検証前に通常接続で独立して確定する。初回登録は単独の文で、ログインは接続の検査と消費を同じ取引で確定し、検証失敗時にも再利用を許さない。
 
-session tokenは独立した32-byte乱数で、DBにはdigestのみを保存する。sessionのorigin、期限、失効、対応credentialの有効性を照合し、CSRF tokenはsession tokenからHMACで導出する。既定期限は8時間、最大1日。logoutと全session失効はCSRF検証が必須である。cookieはcustomer/staffごとの`__Host-sauna-…`名、Secure / HttpOnly / SameSite=Strict / Path=/を使い、Domainを設定しない。生tokenや鍵を保存・表示しない。
+session tokenは独立した32-byte乱数で、DBにはdigestのみを保存する。sessionのorigin、期限、失効、対応credentialの有効性を照合し、CSRF tokenはsession tokenからHMACで導出する。既定期限は8時間、最大1日。logoutと全session失効はCSRF検証が必須である。cookieはcustomer/staffごとの`__Host-sauna-…`名、Secure / HttpOnly / SameSite=Strict / Path=/を使い、Domainを設定しない。生のセッショントークンや秘密鍵を保存・表示しない。
 
 HTTPはexact Origin、重複cookie、JSON形式、128KiB body上限を検査し、originごとに240要求/分のローカル制限を持つ。responseはno-store、固定エラーで内部情報を返さない。SvelteKitの同一origin BFFを通す構成で、直接cross-origin CORSは公開しない。
 
@@ -115,16 +117,23 @@ DB を使う試験は [隔離 VM の手順](LOCAL_MIGRATIONS.md) で実行する
 
 ### 認証 API の単独起動
 
-既に許可されたローカル開発 DB が必要な場合に限り、対象のスキーマと稼働状況を確認して起動する。単独起動の接続設定を試験へ引き継がない。
+既に許可されたローカル開発 DB が必要な場合に限り、対象のスキーマと稼働状況を確認して起動する。単独起動の接続設定を試験へ引き継がない。以下は通常接続だけを使う例で、ログイン完了、追加認可、失効の3操作は 503 になる。
 
 ```sh
 # Apple containerのDBへ、hostで認証APIを明示的に起動
-SAUNA_LOCAL_AUTH=1 BIND_HOST=127.0.0.1 PORT=8080 PGDATABASE=sauna_atlas_replay \
+env -u SAUNA_ASSERTION_PASSWORD_FILE -u SAUNA_ASSERTION_RUN_ID \
+  -u SAUNA_LOCAL_EXPIRY_FACILITY_ID -u SAUNA_LOCAL_EMPLOYMENT_RECHECK \
+  SAUNA_LOCAL_AUTH=1 BIND_HOST=127.0.0.1 PORT=8080 \
+  PGHOST=127.0.0.1 PGPORT=55432 PGUSER=sauna_app PGDATABASE=sauna_atlas_replay \
   PGPASSWORD_FILE="$PWD/.local/secrets/postgres-app-password" \
   swift run --skip-build SaunaAPI
 ```
 
-既存の8080サービスと同時起動しない。認証有効時はloopback bindのみ許可する。`SAUNA_LOCAL_AUTH`未指定の通常serverは認証DBを接続せず、認証操作に固定503を返す。上記host起動は新しい認証経路のための手順であり、旧Containerfileによる認証経路の検証済み宣言ではない。
+単独起動で署名検証を使うには、別途許可された `sauna_local`（loopback の 55432）への[権限の切替](LOCAL_MIGRATIONS.md#署名検証用の接続と公開鍵の権限)が前提となる。通常接続は `PGPASSWORD_FILE`、専用接続は `SAUNA_ASSERTION_PASSWORD_FILE` で指定する。後者は実行者所有の専用ディレクトリ（0700）直下の通常ファイル `assertion-password`（0600）への絶対パスとする。`.local/secrets` にファイルを追加しない。最終ディレクトリとファイルのシンボリックリンク、複数のハードリンク、通常接続と同じ値を拒む。内容は ASCII の英数字と `-`、`_` からなる48バイトで改行を含めない。永続環境の専用ファイルは作成していない。
+
+専用接続を設定したときは HTTP とスケジューラの開始前に、両接続の検査に合計10秒の期限を設ける。期限に達した場合は処理を中断し、接続の終了を待つ。PostgreSQL 18、接続先 DB 名とロール、書き込み可能な Read Committed、公開鍵の直接参照禁止、専用関数へのアクセスを確認する。隔離 VM ではさらに実行 ID を確認する。`SAUNA_ASSERTION_RUN_ID` と一時ディレクトリ名の接頭辞 `sauna-integration-db-` は試験用に予約する。専用接続なしでも利用できる処理について、起動時の接続検査を保証するものではない。
+
+既存の8080サービスと同時起動しない。認証有効時はloopback bindのみ許可する。`SAUNA_LOCAL_AUTH`未指定の通常serverは認証DBを接続せず、認証操作に固定503を返す。旧Containerfileによる認証経路は検証していない。
 
 Webは各repositoryのBun lockfileを使い、`bun run build`後`bun run start`でそれぞれ5173/5174へloopback bindする。`/auth`をlocalhostで開く。`bun run test:auth`は別設定のPlaywright仮想認証器テストで、実API/DBが必要であり、trace/video/screenshot/HAR/storageStateを保存しない。実行結果は[検証記録](LOCAL_VALIDATION.md)を確認する。
 

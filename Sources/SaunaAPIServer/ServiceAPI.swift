@@ -1,6 +1,6 @@
 public import SaunaAPIContract
 package import SaunaAPIDatabase
-import SaunaAPIIdentity
+public import SaunaAPIIdentity
 public import PostgresNIO
 
 public struct ServiceAPI: APIProtocol {
@@ -10,6 +10,7 @@ public struct ServiceAPI: APIProtocol {
 
     private let isAvailable: Bool
     let authenticationClient: PostgresClient?
+    let assertionClient: PasskeyAssertionClient?
     let cartQuoteLifetimeSeconds: Int?
     let inventoryHoldLifetimeSeconds: Int?
     let checkoutGateway: (any CheckoutGateway)?
@@ -17,19 +18,23 @@ public struct ServiceAPI: APIProtocol {
 
     /// The availability override is dependency injection for tests, not a public route or environment switch.
     public init(isAvailable: Bool = true, authenticationClient: PostgresClient? = nil,
+                assertionClient: PasskeyAssertionClient? = nil,
                 cartQuoteLifetimeSeconds: Int? = nil, inventoryHoldLifetimeSeconds: Int? = nil) {
         self.init(isAvailable: isAvailable, authenticationClient: authenticationClient,
+                  assertionClient: assertionClient,
                   cartQuoteLifetimeSeconds: cartQuoteLifetimeSeconds,
                   inventoryHoldLifetimeSeconds: inventoryHoldLifetimeSeconds, checkoutGateway: nil)
     }
 
     // #24 keeps checkout unavailable in the executable until a real payment gateway is verified.
     package init(isAvailable: Bool = true, authenticationClient: PostgresClient? = nil,
+                 assertionClient: PasskeyAssertionClient? = nil,
                  cartQuoteLifetimeSeconds: Int? = nil, inventoryHoldLifetimeSeconds: Int? = nil,
                  checkoutGateway: (any CheckoutGateway)?,
                  cancellationConnection: CustomerCancellationConnection? = nil) {
         self.isAvailable = isAvailable
         self.authenticationClient = authenticationClient
+        self.assertionClient = assertionClient
         self.cartQuoteLifetimeSeconds = cartQuoteLifetimeSeconds
         self.inventoryHoldLifetimeSeconds = inventoryHoldLifetimeSeconds
         self.checkoutGateway = checkoutGateway

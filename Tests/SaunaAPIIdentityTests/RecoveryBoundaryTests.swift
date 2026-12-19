@@ -9,8 +9,8 @@ struct RecoveryBoundaryTests {
         try await withAuthDatabase { client, records in
             let (owner, _, _) = try await registration(client: client, records: records)
             let (unrelated, _, _) = try await registration(client: client, records: records)
-            let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-            let management = try PasskeyManagementService(client: client, relyingParty: .customer)
+            let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+            let management = try PasskeyManagementService(client: client, relyingParty: .customer, assertionClient: records.assertions)
             let sessions = SessionStore(client: client, relyingParty: .customer)
             let grant = try await signedLogin(owner, service: login, records: records, counter: 0)
             let options = try await management.beginAddition(token: grant.token, csrfToken: grant.session.csrfToken)

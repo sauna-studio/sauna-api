@@ -27,10 +27,10 @@ FROM public.passkey_credentials
 WHERE id = sqlc.arg(id);
 
 -- name: CredentialForAuthentication :many
-SELECT user_id, user_handle, public_key_cose, sign_count, backup_eligible
-FROM public.passkey_credentials
-WHERE id = sqlc.arg(id) AND revoked_at IS NULL
-FOR UPDATE;
+SELECT c.user_id::uuid AS user_id, c.user_handle::bytea AS user_handle,
+       c.public_key_cose::bytea AS public_key_cose, c.sign_count::bigint AS sign_count,
+       c.backup_eligible::boolean AS backup_eligible
+FROM passkey_assertion.lock_credential(sqlc.arg(user_id)::uuid, sqlc.arg(id)::bytea) AS c;
 
 -- name: SessionLookup :many
 SELECT s.user_id, s.expires_at
@@ -114,6 +114,31 @@ FROM instant RETURNING expires_at;
 -- name: LockAuthenticationAccount :many
 SELECT user_handle FROM public.passkey_accounts WHERE user_id=sqlc.arg(user_id) FOR UPDATE;
 
+-- name: LockVerificationAccount :many
+SELECT a.user_handle::bytea AS user_handle
+FROM passkey_assertion.lock_account(sqlc.arg(user_id)::uuid) AS a;
+
+-- name: CheckPasskeyConnection :many
+SELECT 1::integer AS allowed
+WHERE current_user = session_user AND current_user = sqlc.arg(login)::text
+  AND current_setting('server_version_num')::integer BETWEEN 180000 AND 189999
+  AND current_setting('transaction_isolation') = 'read committed'
+  AND current_setting('transaction_read_only') = 'off'
+  AND current_database() = sqlc.arg(database_name)::text
+  AND ((current_database() = 'sauna_local' AND sqlc.arg(run_id)::text = '')
+    OR (current_database() = 'sauna_atlas_replay'
+        AND current_setting('sauna.disposable_integration', true) = 'on'
+        AND sqlc.arg(run_id)::text <> ''
+        AND current_setting('sauna.integration_run', true) = sqlc.arg(run_id)::text))
+  AND NOT has_column_privilege('sauna_app','public.passkey_credentials','public_key_cose','SELECT')
+  AND NOT has_column_privilege('sauna_assertion','public.passkey_credentials','public_key_cose','SELECT')
+  AND NOT has_schema_privilege('sauna_app','passkey_assertion','USAGE')
+  AND has_schema_privilege('sauna_assertion','passkey_assertion','USAGE')
+  AND CASE WHEN current_user='sauna_assertion' THEN
+      has_function_privilege('passkey_assertion.lock_account(uuid)','EXECUTE')
+      AND has_function_privilege('passkey_assertion.lock_credential(uuid,bytea)','EXECUTE')
+    ELSE true END;
+
 -- name: ManagementIdentity :many
 SELECT user_id FROM public.auth_sessions WHERE token_hash=sqlc.arg(token_hash) AND origin=sqlc.arg(origin);
 
@@ -172,8 +197,9 @@ WHERE i.id=instant.id AND i.consumed_at IS NULL AND i.created_at<=instant.now AN
 RETURNING i.user_id,i.challenge,i.target_credential_id,i.authorization_credential_id;
 
 -- name: AssertionCredential :many
-SELECT user_handle,public_key_cose,sign_count,backup_eligible FROM public.passkey_credentials
-WHERE user_id=sqlc.arg(user_id) AND id=sqlc.arg(id) AND revoked_at IS NULL FOR UPDATE;
+SELECT c.user_handle::bytea AS user_handle, c.public_key_cose::bytea AS public_key_cose,
+       c.sign_count::bigint AS sign_count, c.backup_eligible::boolean AS backup_eligible
+FROM passkey_assertion.lock_credential(sqlc.arg(user_id)::uuid, sqlc.arg(id)::bytea) AS c;
 
 -- name: UpdateAssertionCredential :exec
 UPDATE public.passkey_credentials SET sign_count=sqlc.arg(new_sign_count),is_backed_up=sqlc.arg(is_backed_up),last_used_at=clock_timestamp() WHERE id=sqlc.arg(id) AND user_id=sqlc.arg(user_id);

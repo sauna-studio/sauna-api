@@ -7,7 +7,7 @@ BEGIN
     OR EXISTS (
      SELECT 1 FROM pg_attribute WHERE attrelid=target AND attnum>0 AND NOT attisdropped AND (
        has_column_privilege(target,attnum,'SELECT') IS DISTINCT FROM
-         (attname IN ('id','user_id','user_handle','public_key_cose','sign_count','backup_eligible','created_at','last_used_at','revoked_at'))
+         (attname IN ('id','user_id','user_handle','sign_count','backup_eligible','created_at','last_used_at','revoked_at'))
        OR has_column_privilege(target,attnum,'INSERT') IS DISTINCT FROM
          (attname IN ('id','user_id','user_handle','public_key_cose','sign_count','backup_eligible','is_backed_up'))
        OR has_column_privilege(target,attnum,'UPDATE') IS DISTINCT FROM
@@ -43,6 +43,8 @@ SELECT pg_temp.expect_auth_failure('UPDATE public.passkey_credentials SET user_i
 SELECT pg_temp.expect_auth_failure('UPDATE public.passkey_credentials SET public_key_cose=decode(''a1'',''hex'')','42501');
 SELECT pg_temp.expect_auth_failure('UPDATE public.passkey_credentials SET backup_eligible=true','42501');
 SELECT pg_temp.expect_auth_failure('SELECT is_backed_up FROM public.passkey_credentials','42501');
+SELECT pg_temp.expect_auth_failure('SELECT public_key_cose FROM public.passkey_credentials','42501');
+SELECT pg_temp.expect_auth_failure('UPDATE public.passkey_credentials SET sign_count=0 RETURNING public_key_cose IS NOT NULL','42501');
 SELECT pg_temp.expect_auth_failure('DELETE FROM public.passkey_credentials','42501');
 SELECT pg_temp.expect_auth_failure($sql$
  INSERT INTO public.passkey_credentials(id,user_id,user_handle,public_key_cose,sign_count,backup_eligible,is_backed_up,revoked_at)
@@ -62,9 +64,9 @@ SELECT pg_temp.expect_auth_failure('UPDATE public.auth_sessions SET expires_at='
 SELECT pg_temp.expect_auth_failure('UPDATE public.auth_sessions SET revoked_at=created_at-interval ''1 second''','23514');
 DO $$
 BEGIN
- PERFORM user_id,user_handle,public_key_cose,sign_count,backup_eligible FROM public.passkey_credentials
+ PERFORM id FROM public.passkey_credentials
  WHERE id=decode('01','hex') AND revoked_at IS NULL FOR UPDATE;
- IF NOT FOUND THEN RAISE EXCEPTION 'Credential verification unavailable'; END IF;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Credential lock unavailable'; END IF;
  UPDATE public.passkey_credentials SET sign_count=1,is_backed_up=false,last_used_at=clock_timestamp()
  WHERE id=decode('01','hex') AND revoked_at IS NULL;
  IF NOT FOUND THEN RAISE EXCEPTION 'Credential counter update unavailable'; END IF;

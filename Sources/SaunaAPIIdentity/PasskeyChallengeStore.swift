@@ -79,7 +79,7 @@ public struct PasskeyChallengeStore: Sendable {
     self.executor = .client(client)
     self.relyingParty = scope
   }
-  // Transaction-pinned integration tests only; no escaped borrowed connection API.
+  // A challenge issued or consumed inside a transaction must use the caller's lease.
   init(connection: PostgresConnection, relyingParty: LocalPasskeyRelyingParty) {
     self.executor = .connection(connection)
     self.relyingParty = relyingParty.scope
@@ -112,12 +112,10 @@ public struct PasskeyChallengeStore: Sendable {
     do {
       return try await execute { connection in
         let rows = try await connection.query(
-          AuthQueries.consumeChallenge(bindingHash: binding.digest, rpID: relyingParty.id, origin: relyingParty.origin, purpose: purpose.rawValue, id: id), logger: authLogger)
-        for try await row in rows {
-          let value = try AuthQueries.ConsumeChallengeRow(row: row)
-          return .init(id: value.id, challenge: value.challenge, expiresAt: value.expiresAt)
-        }
-        throw PasskeyChallengeError.notAvailable
+          AuthQueries.consumeChallenge(bindingHash: binding.digest, rpID: relyingParty.id, origin: relyingParty.origin, purpose: purpose.rawValue, id: id), logger: authLogger).collect()
+        guard let row = rows.first, rows.count == 1 else { throw PasskeyChallengeError.notAvailable }
+        let value = try AuthQueries.ConsumeChallengeRow(row: row)
+        return .init(id: value.id, challenge: value.challenge, expiresAt: value.expiresAt)
       }
     } catch { throw mapped(error) }
   }

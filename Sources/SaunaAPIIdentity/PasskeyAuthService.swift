@@ -10,18 +10,20 @@ public struct PasskeyOptions: Sendable {
 /// user or issue a session. A signed, UV assertion is required for every login.
 public struct PasskeyAuthService: Sendable {
   private let client: PostgresClient
+  private let assertionClient: PasskeyAssertionClient?
   private let relyingParty: LocalPasskeyRelyingParty
   private let verifier: any PasskeyVerifying
-  public init(client: PostgresClient, relyingParty: LocalPasskeyRelyingParty) throws {
-    self.client = client
-    self.relyingParty = relyingParty
-    self.verifier = LivePasskeyVerifier(scope: relyingParty.scope)
+  public init(client: PostgresClient, relyingParty: LocalPasskeyRelyingParty, assertionClient: PasskeyAssertionClient? = nil) throws {
+    self.init(client: client, relyingParty: relyingParty, assertionClient: assertionClient,
+              verifier: LivePasskeyVerifier(scope: relyingParty.scope))
   }
   // Tests may inject doubles; production HTTP cannot choose a verifier.
   init(
-    client: PostgresClient, relyingParty: LocalPasskeyRelyingParty, verifier: any PasskeyVerifying
+    client: PostgresClient, relyingParty: LocalPasskeyRelyingParty, assertionClient: PasskeyAssertionClient?,
+    verifier: any PasskeyVerifying
   ) {
     self.client = client
+    self.assertionClient = assertionClient
     self.relyingParty = relyingParty
     self.verifier = verifier
   }
@@ -135,8 +137,12 @@ public struct PasskeyAuthService: Sendable {
       guard (1...86_400).contains(sessionTTLSeconds), credentialJSON.count <= 65_536 else {
         throw AuthenticationError.invalidInput
       }
-      let challenge = try await PasskeyChallengeStore(client: client, relyingParty: relyingParty)
-        .consume(id: challengeID, purpose: .authentication, binding: binding)
+      guard let assertionClient, assertionClient.matches(client) else { throw AuthenticationError.unavailable }
+      let challenge = try await authenticationTransaction(client) { connection in
+        try await assertionClient.checkApplication(on: connection)
+        return try await PasskeyChallengeStore(connection: connection, relyingParty: relyingParty)
+          .consume(id: challengeID, purpose: .authentication, binding: binding)
+      }
       // This reference only locates server-stored material. The verifier
       // rechecks canonical id/rawId/userHandle against that stored record.
       let reference: CredentialReference
@@ -144,16 +150,16 @@ public struct PasskeyAuthService: Sendable {
         reference = try JSONDecoder().decode(CredentialReference.self, from: credentialJSON)
       } catch { throw AuthenticationError.invalidInput }
       let credentialID = try authDecode(reference.id)
-      return try await authenticationTransaction(client) { connection in
+      return try await assertionClient.transaction { connection in
         let owners = try await authQuery(AuthQueries.credentialOwner(credentialID: credentialID), on: connection)
         var lockedUserID: UUID?
         for try await row in owners { lockedUserID = try AuthQueries.CredentialOwnerRow(row: row).userID }
         guard let lockedUserID else { throw AuthenticationError.rejected }
         // Credential management and session issuance share one account lock;
         // otherwise a concurrent login could escape a management revoke-all.
-        _ = try await lockAuthenticationAccount(lockedUserID, on: connection)
+        _ = try await AccountLock.verification.acquire(lockedUserID, on: connection)
         let rows = try await authQuery(
-          AuthQueries.credentialForAuthentication(id: credentialID), on: connection)
+          AuthQueries.credentialForAuthentication(userID: lockedUserID, id: credentialID), on: connection)
         var record: AuthQueries.CredentialForAuthenticationRow?
         for try await row in rows { record = try .init(row: row) }
         guard let record,

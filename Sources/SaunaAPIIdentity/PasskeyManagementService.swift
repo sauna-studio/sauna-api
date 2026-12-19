@@ -16,18 +16,27 @@ struct ManagementSession: Sendable {
   let credentialID: Data
 }
 
-func lockAuthenticationAccount(_ userID: UUID, on connection: PostgresConnection) async throws -> Data {
-  let rows = try await authQuery(AuthQueries.lockAuthenticationAccount(userID: userID), on: connection)
-  for try await row in rows { return try AuthQueries.LockAuthenticationAccountRow(row: row).userHandle }
-  throw AuthenticationError.rejected
+enum AccountLock {
+  case application, verification
+
+  func acquire(_ userID: UUID, on connection: PostgresConnection) async throws -> Data {
+    let query = switch self {
+    case .application: try AuthQueries.lockAuthenticationAccount(userID: userID)
+    case .verification: try AuthQueries.lockVerificationAccount(userID: userID)
+    }
+    let rows = try await authQuery(query, on: connection)
+    for try await row in rows { return try AuthQueries.LockAuthenticationAccountRow(row: row).userHandle }
+    throw AuthenticationError.rejected
+  }
 }
 
-func managementSession(token: AuthSessionToken, party: LocalPasskeyRelyingParty, on connection: PostgresConnection) async throws -> ManagementSession {
+func managementSession(token: AuthSessionToken, party: LocalPasskeyRelyingParty,
+                       lock: AccountLock = .application, on connection: PostgresConnection) async throws -> ManagementSession {
   let identities = try await authQuery(AuthQueries.managementIdentity(tokenHash: token.digest, origin: party.origin), on: connection)
   var userID: UUID?
   for try await row in identities { userID = try AuthQueries.ManagementIdentityRow(row: row).userID }
   guard let userID else { throw AuthenticationError.rejected }
-  let handle = try await lockAuthenticationAccount(userID, on: connection)
+  let handle = try await lock.acquire(userID, on: connection)
   let rows = try await authQuery(AuthQueries.lockManagementSession(userID: userID, tokenHash: token.digest, origin: party.origin), on: connection)
   for try await row in rows {
     let id = try AuthQueries.LockManagementSessionRow(row: row).credentialID
@@ -53,10 +62,12 @@ private struct ManagementIntent: Sendable {
 /// action-bound UV assertion precedes every change, including new-key creation.
 public struct PasskeyManagementService: Sendable {
   private let client: PostgresClient
+  private let assertionClient: PasskeyAssertionClient?
   private let party: LocalPasskeyRelyingParty
   private let verifier: LivePasskeyVerifier
-  public init(client: PostgresClient, relyingParty: LocalPasskeyRelyingParty) throws {
+  public init(client: PostgresClient, relyingParty: LocalPasskeyRelyingParty, assertionClient: PasskeyAssertionClient? = nil) throws {
     self.client = client; self.party = relyingParty
+    self.assertionClient = assertionClient
     self.verifier = .init(scope: relyingParty.scope)
   }
 
@@ -108,13 +119,14 @@ public struct PasskeyManagementService: Sendable {
     try token.verifyCSRF(csrfToken)
     return try await authenticationDeadline {
       do {
+        guard let assertionClient, assertionClient.matches(client) else { throw AuthenticationError.unavailable }
         let intent = try await spend(id: challengeID, action: .add, registration: false, token: token)
-        return try await authenticationTransaction(client) { connection in
-          let session = try await managementSession(token: token, party: party, on: connection)
+        return try await assertionClient.transaction { connection in
+          let session = try await managementSession(token: token, party: party, lock: .verification, on: connection)
           guard session.userID == intent.userID else { throw AuthenticationError.rejected }
           let proof = try await assertion(credentialJSON, intent: intent, on: connection)
           try await validateSpentIntent(challengeID, token: token, on: connection)
-          _ = try await managementSession(token: token, party: party, on: connection)
+          _ = try await managementSession(token: token, party: party, lock: .verification, on: connection)
           let nonce = authRandomBytes()
           let rows = try await authQuery(AuthQueries.authorizeAddition(credentialID: proof.credentialID, nonce: nonce, challengeID: challengeID, userID: session.userID, tokenHash: token.digest), on: connection)
           var updated = false
@@ -162,9 +174,10 @@ public struct PasskeyManagementService: Sendable {
     try token.verifyCSRF(csrfToken)
     try await authenticationDeadline {
       do {
+        guard let assertionClient, assertionClient.matches(client) else { throw AuthenticationError.unavailable }
         let intent = try await spend(id: challengeID, action: .revoke, registration: false, token: token)
-        try await authenticationTransaction(client) { connection in
-          let session = try await managementSession(token: token, party: party, on: connection)
+        try await assertionClient.transaction { connection in
+          let session = try await managementSession(token: token, party: party, lock: .verification, on: connection)
           let ids = try await activeIDs(session.userID, on: connection)
           guard session.userID == intent.userID, let target = intent.target, ids.count > 1, ids.contains(target) else { throw AuthenticationError.rejected }
           let targets = try await authQuery(AuthQueries.lockRevocationTarget(userID: session.userID, target: target), on: connection)
@@ -175,7 +188,7 @@ public struct PasskeyManagementService: Sendable {
           guard proof.credentialID != target, try await activeIDs(session.userID, on: connection).count > 1 else { throw AuthenticationError.rejected }
           try await lockAccountSessions(session.userID, on: connection)
           try await validateSpentIntent(challengeID, token: token, on: connection)
-          _ = try await managementSession(token: token, party: party, on: connection)
+          _ = try await managementSession(token: token, party: party, lock: .verification, on: connection)
           _ = try await authQuery(AuthQueries.revokeCredential(userID: session.userID, target: target), on: connection).collect()
           _ = try await authQuery(AuthQueries.recordRevocationAuthorizer(credentialID: proof.credentialID, challengeID: challengeID), on: connection).collect()
           _ = try await authQuery(AuthQueries.revokeAllSessions(userID: session.userID), on: connection).collect()
@@ -188,6 +201,10 @@ public struct PasskeyManagementService: Sendable {
   // turn a signed or rejected management ceremony into a reusable grant.
   private func spend(id: UUID, action: ManagementAction, registration: Bool, token: AuthSessionToken) async throws -> ManagementIntent {
     try await authenticationTransaction(client) { connection in
+      if !registration {
+        guard let assertionClient else { throw AuthenticationError.unavailable }
+        try await assertionClient.checkApplication(on: connection)
+      }
       let session = try await managementSession(token: token, party: party, on: connection)
       let rows: PostgresRowSequence
       if registration {

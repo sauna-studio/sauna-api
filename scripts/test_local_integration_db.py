@@ -250,8 +250,9 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
         self.enterContext(patch.object(integration.os, 'environ', {}))
         self.enterContext(patch.object(integration.platform, 'system', return_value='Darwin'))
         self.enterContext(patch.object(integration, 'ensure_port_free'))
-        self.enterContext(patch.object(integration.migration_ci, 'validated_inputs',
-                                      return_value={'db/schema.sql': b'CREATE TABLE sample(id uuid);'}))
+        snapshot = {name: b'SELECT true;' for name in integration.migration_ci.ASSERTION_SQL}
+        snapshot['db/schema.sql'] = b'CREATE TABLE sample(id uuid);'
+        self.enterContext(patch.object(integration.migration_ci, 'validated_inputs', return_value=snapshot))
         self.enterContext(patch.object(integration.prerequisites, 'validate_manifest'))
         self.enterContext(patch.object(integration, 'approved_password', return_value=Path('synthetic')))
         self.enterContext(patch.object(integration, 'stage_password', side_effect=lambda _, dest: dest.touch(mode=0o600)))
@@ -282,12 +283,18 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
 
         def execute(args, timeout=30):
             if args[:2] == ['container', 'run']:
-                self.assertTrue(copies[0].is_file())
+                self.assertEqual([p.name for p in copies], ['app-password', 'assertion-password'])
+                self.assertTrue(all(p.is_file() for p in copies))
+                public = copies[0].parent.parent / 'public'
+                self.assertFalse(any('password' in entry.name for entry in public.iterdir()))
+                self.assertFalse((public / 'assertion_replay.sh').exists())
+                for name in integration.migration_ci.ASSERTION_SQL:
+                    self.assertEqual((public / Path(name).name).read_bytes(), b'SELECT true;')
                 events.append('boot')
                 self.assertIn('--name', args)
                 self.vm_name = args[args.index('--name') + 1]
                 return ''
-            self.assertFalse(copies[0].exists())
+            self.assertFalse(any(p.exists() for p in copies))
             self.assertEqual(args[:-1], ['container', 'exec', '--user', 'postgres', self.vm_name,
                                         '/usr/bin/env', '-i', '/usr/bin/perl', '-e'])
             self.assertGreater(timeout, 30)
@@ -296,8 +303,20 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
 
         self.command.side_effect = execute
         cleanup.side_effect = lambda *_: events.append('cleanup')
+        def swift(_, env, name, mode, observe):
+            self.assertEqual(name, self.vm_name)
+            self.assertEqual(mode, 'fixture')
+            self.assertEqual(name, 'sauna-integration-db-' + env['SAUNA_ASSERTION_RUN_ID'])
+            self.assertEqual(Path(env['SAUNA_ASSERTION_PASSWORD_FILE']), copies[1].parent.parent / 'assertion-password')
+            self.assertNotIn('PGPASSWORD', env)
+            self.assertNotIn('SAUNA_LOCAL_AUTH', env)
+            events.append('swift')
+            return 0
+
         with patch.object(integration, 'stage_password', side_effect=stage), \
-             patch.object(integration, 'run_swift', side_effect=lambda *_: events.append('swift') or 0):
+             patch.dict(integration.os.environ, {'SAUNA_ASSERTION_PASSWORD_FILE': 'other',
+                         'PGPASSWORD': 'unused', 'SAUNA_LOCAL_AUTH': '1'}), \
+             patch.object(integration, 'run_swift', side_effect=swift):
             self.assertEqual(integration.run_tests(), 0)
         self.assertEqual(events, ['boot', 'clock', 'swift', 'cleanup'])
 
@@ -319,6 +338,7 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
 
     def test_restricted_cli_preserves_swift_failure_and_does_not_observe_by_default(self):
         self.mock_vm()
+        integration.os.environ.update(SAUNA_ASSERTION_RUN_ID='other', SAUNA_ASSERTION_PASSWORD_FILE='other')
         self.process.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 7)]
         with patch.object(integration.sys, 'argv', ['integration', '--restrict-employment-audit']), \
              patch.object(integration.signal, 'signal'), patch.object(integration, 'sample_database') as sample:
@@ -326,6 +346,8 @@ class IntegrationDiagnosticsTests(unittest.TestCase):
             sample.assert_not_called()
         self.assertEqual(self.command.call_args_list[0].args[0][-1], 'restricted')
         self.assertEqual(self.process.call_args.kwargs['env']['PGDATABASE'], 'sauna_employment_worker_test')
+        self.assertNotIn('SAUNA_ASSERTION_PASSWORD_FILE', self.process.call_args.kwargs['env'])
+        self.assertNotIn('SAUNA_ASSERTION_RUN_ID', self.process.call_args.kwargs['env'])
         self.assertEqual(self.process.call_args.args[0][-2:],
                          ['--filter', 'executableStartsSyntheticEmploymentWorkerAndExitsWithSIGTERM'])
         self.assertEqual(self.stderr.getvalue(), 'Local integration failed (restricted, Swift tests)\n')

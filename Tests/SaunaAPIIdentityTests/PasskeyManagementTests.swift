@@ -7,8 +7,8 @@ import Testing
 private func nonce(_ options: PasskeyOptions) throws -> Data {
   try authDecode(JSONDecoder().decode(TestOptions.self, from: options.optionsJSON).challenge)
 }
-private func manager(_ client: PostgresClient, party: LocalPasskeyRelyingParty = .customer) throws -> PasskeyManagementService {
-  try .init(client: client, relyingParty: party)
+private func manager(_ client: PostgresClient, _ assertions: PasskeyAssertionClient, party: LocalPasskeyRelyingParty = .customer) throws -> PasskeyManagementService {
+  try .init(client: client, relyingParty: party, assertionClient: assertions)
 }
 private func authorize(_ service: PasskeyManagementService, fixture: RegisteredFixture, grant: SessionGrant) async throws -> PasskeyOptions {
   let options = try await service.beginAddition(token: grant.token, csrfToken: grant.session.csrfToken)
@@ -27,7 +27,7 @@ private func authorize(_ service: PasskeyManagementService, fixture: RegisteredF
   return creation
 }
 private func add(_ key: VirtualPasskey, service: PasskeyManagementService, fixture: RegisteredFixture,
-                 grant: SessionGrant, client: PostgresClient) async throws {
+                 grant: SessionGrant, assertions: PasskeyAssertionClient) async throws {
   let options = try await authorize(service, fixture: fixture, grant: grant)
   let payload = try JSONDecoder().decode(TestOptions.self, from: options.optionsJSON)
   let sameHandle = try payload.user.map { try authDecode($0.id) == fixture.handle } ?? false
@@ -36,7 +36,7 @@ private func add(_ key: VirtualPasskey, service: PasskeyManagementService, fixtu
   try await service.finishAddition(challengeID: options.challengeID,
     credentialJSON: key.registration(challenge: nonce(options), publicKey: publicKey),
     token: grant.token, csrfToken: grant.session.csrfToken)
-  try await checkStoredPublicKey(publicKey, credentialID: key.id, user: fixture.user, client: client)
+  try await checkStoredPublicKey(publicKey, credentialID: key.id, user: fixture.user, assertions: assertions)
 }
 private func insertFixtureKey(_ key: VirtualPasskey, fixture: RegisteredFixture, on connection: PostgresConnection) async throws {
   _ = try await authQuery("""
@@ -65,8 +65,8 @@ struct PasskeyManagementTests {
   @Test func additionalKeyBelongsToSameAccountAndRevocationRequiresAnotherKey() async throws {
     try await withAuthDatabase { client, records in
       let (first, _, _) = try await registration(client: client, records: records)
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let sessions = SessionStore(client: client, relyingParty: .customer)
       let initial = try await signedLogin(first, service: login, records: records, counter: 0)
       let initialList = try await service.list(token: initial.token)
@@ -75,7 +75,7 @@ struct PasskeyManagementTests {
       #expect(initialCurrent)
       await rejected { _ = try await service.beginAddition(token: initial.token, csrfToken: AuthSessionToken().csrfToken) }
       let secondKey = VirtualPasskey()
-      try await add(secondKey, service: service, fixture: first, grant: initial, client: client)
+      try await add(secondKey, service: service, fixture: first, grant: initial, assertions: records.assertions)
       await rejected { _ = try await sessions.resolve(token: initial.token) }
       let second = RegisteredFixture(key: secondKey, user: first.user, handle: first.handle)
       let grant = try await signedLogin(second, service: login, records: records, counter: 0)
@@ -99,8 +99,8 @@ struct PasskeyManagementTests {
   @Test func failedStepUpSpendsNonceAndCannotSkipAuthorization() async throws {
     try await withAuthDatabase { client, records in
       let (fixture, _, _) = try await registration(client: client, records: records)
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let options = try await service.beginAddition(token: grant.token, csrfToken: grant.session.csrfToken)
       let newKey = VirtualPasskey()
@@ -121,8 +121,8 @@ struct PasskeyManagementTests {
     try await withAuthDatabase { client, records in
       let (fixture, _, _) = try await registration(client: client, records: records)
       let (other, _, _) = try await registration(client: client, records: records)
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let first = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let second = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let foreign = try await signedLogin(other, service: login, records: records, counter: 0)
@@ -131,7 +131,7 @@ struct PasskeyManagementTests {
       for grant in [second, foreign] {
         await rejected { _ = try await service.authorizeAddition(challengeID: options.challengeID, credentialJSON: assertion, token: grant.token, csrfToken: grant.session.csrfToken) }
       }
-      await rejected { _ = try await manager(client, party: .staff).authorizeAddition(challengeID: options.challengeID, credentialJSON: assertion, token: first.token, csrfToken: first.session.csrfToken) }
+      await rejected { _ = try await manager(client, records.assertions, party: .staff).authorizeAddition(challengeID: options.challengeID, credentialJSON: assertion, token: first.token, csrfToken: first.session.csrfToken) }
       await rejected { try await service.finishRevocation(challengeID: options.challengeID, credentialJSON: assertion, token: first.token, csrfToken: first.session.csrfToken) }
       let creation = try await service.authorizeAddition(challengeID: options.challengeID, credentialJSON: assertion, token: first.token, csrfToken: first.session.csrfToken)
       #expect(creation.challengeID == options.challengeID)
@@ -143,9 +143,9 @@ struct PasskeyManagementTests {
   @Test func privateKeyFieldSpendsOnlyTheNewKeyRegistrationAndLeavesTheOriginalSessionActive() async throws {
     try await withAuthDatabase { client, records in
       let (fixture, _, _) = try await registration(client: client, records: records)
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
-      let service = try manager(client)
+      let service = try manager(client, records.assertions)
       let creation = try await authorize(service, fixture: fixture, grant: grant)
       let candidate = VirtualPasskey()
       let challenge = try nonce(creation)
@@ -171,15 +171,15 @@ struct PasskeyManagementTests {
       let originalOnly = list.count == 1 && list.first?.credentialID == authEncode(fixture.key.id)
         && list.first?.isCurrentSessionCredential == true
       #expect(originalOnly)
-      try await add(candidate, service: service, fixture: fixture, grant: grant, client: client)
+      try await add(candidate, service: service, fixture: fixture, grant: grant, assertions: records.assertions)
     }
   }
 
   @Test func rejectedRegistrationSpendsSecondPhaseWithoutAddingCredential() async throws {
     try await withAuthDatabase { client, records in
       let (fixture, _, _) = try await registration(client: client, records: records)
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let creation = try await authorize(service, fixture: fixture, grant: grant)
       let key = VirtualPasskey()
@@ -198,8 +198,8 @@ struct PasskeyManagementTests {
       try await client.withConnection { connection in
         for _ in 0..<8 { try await insertFixtureKey(VirtualPasskey(), fixture: fixture, on: connection) }
       }
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let creation = try await authorize(service, fixture: fixture, grant: grant)
       try await client.withConnection { try await insertFixtureKey(VirtualPasskey(), fixture: fixture, on: $0) }
@@ -217,8 +217,8 @@ struct PasskeyManagementTests {
       let (fixture, _, _) = try await registration(client: client, records: records)
       let extra = VirtualPasskey()
       try await client.withConnection { try await insertFixtureKey(extra, fixture: fixture, on: $0) }
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let removal = try await service.beginRevocation(credentialID: authEncode(extra.id), token: grant.token, csrfToken: grant.session.csrfToken)
       await rejected { try await service.finishRevocation(challengeID: removal.challengeID,
@@ -235,8 +235,8 @@ struct PasskeyManagementTests {
       let (first, _, _) = try await registration(client: client, records: records)
       let second = RegisteredFixture(key: VirtualPasskey(), user: first.user, handle: first.handle)
       try await client.withConnection { try await insertFixtureKey(second.key, fixture: first, on: $0) }
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let a = try await signedLogin(first, service: login, records: records, counter: 0)
       let b = try await signedLogin(second, service: login, records: records, counter: 0)
       let removeB = try await service.beginRevocation(credentialID: authEncode(second.key.id), token: a.token, csrfToken: a.session.csrfToken)
@@ -268,8 +268,8 @@ struct PasskeyManagementTests {
       let (fixture, _, _) = try await registration(client: client, records: records)
       let extra = VirtualPasskey()
       try await client.withConnection { try await insertFixtureKey(extra, fixture: fixture, on: $0) }
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let options = try await service.beginRevocation(credentialID: authEncode(extra.id), token: grant.token, csrfToken: grant.session.csrfToken)
       try await client.withConnection { blocker in
@@ -281,7 +281,7 @@ struct PasskeyManagementTests {
             credentialJSON: fixture.key.assertion(challenge: nonce(options), counter: 0, handle: fixture.handle), token: grant.token, csrfToken: grant.session.csrfToken)
         }
         do {
-          try await waitForLock(client, blockedBy: blockerPID, queryPrefix: "SELECT id FROM public.passkey_credentials")
+          try await waitForLock(records.assertions.pool, blockedBy: blockerPID, queryPrefix: "SELECT id FROM public.passkey_credentials")
           _ = try await authQuery("UPDATE public.passkey_management_intents SET expires_at=clock_timestamp()+interval '100 milliseconds' WHERE id=\(options.challengeID)", on: blocker).collect()
           try await Task.sleep(for: .milliseconds(160))
           _ = try await authQuery("COMMIT", on: blocker).collect()
@@ -300,8 +300,8 @@ struct PasskeyManagementTests {
   @Test func expiredSessionAfterItsRowLockIsDenied() async throws {
     try await withAuthDatabase { client, records in
       let (fixture, _, _) = try await registration(client: client, records: records)
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0, ttl: 1)
       try await client.withConnection { blocker in
         let blockerPID = try await backendPID(blocker)
@@ -326,8 +326,8 @@ struct PasskeyManagementTests {
       let (fixture, _, _) = try await registration(client: client, records: records)
       let otherKey = RegisteredFixture(key: VirtualPasskey(), user: fixture.user, handle: fixture.handle)
       try await client.withConnection { try await insertFixtureKey(otherKey.key, fixture: fixture, on: $0) }
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let sessions = SessionStore(client: client, relyingParty: .customer)
       let revokedGrant = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let revokedOptions = try await authorize(service, fixture: fixture, grant: revokedGrant)
@@ -348,8 +348,8 @@ struct PasskeyManagementTests {
       let (fixture, _, _) = try await registration(client: client, records: records)
       let extra = VirtualPasskey()
       try await client.withConnection { try await insertFixtureKey(extra, fixture: fixture, on: $0) }
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let options = try await service.beginRevocation(credentialID: authEncode(extra.id), token: grant.token, csrfToken: grant.session.csrfToken)
       try await client.withConnection { blocker in
@@ -360,7 +360,7 @@ struct PasskeyManagementTests {
           try await service.finishRevocation(challengeID: options.challengeID, credentialJSON: fixture.key.assertion(challenge: nonce(options), counter: 0, handle: fixture.handle), token: grant.token, csrfToken: grant.session.csrfToken)
         }
         do {
-          try await waitForLock(client, blockedBy: blockerPID, queryPrefix: "SELECT id FROM public.passkey_credentials")
+          try await waitForLock(records.assertions.pool, blockedBy: blockerPID, queryPrefix: "SELECT id FROM public.passkey_credentials")
           attempt.cancel()
           do { try await attempt.value; Issue.record("Expected owned management cancellation") }
           catch is CancellationError { }
@@ -374,6 +374,7 @@ struct PasskeyManagementTests {
       await rejected { try await service.finishRevocation(challengeID: options.challengeID, credentialJSON: fixture.key.assertion(challenge: nonce(options), counter: 0, handle: fixture.handle), token: grant.token, csrfToken: grant.session.csrfToken) }
       let list = try await service.list(token: grant.token)
       #expect(list.count == 2)
+      _ = try await signedLogin(fixture, service: login, records: records, counter: 0)
     }
   }
 
@@ -381,8 +382,8 @@ struct PasskeyManagementTests {
     try await withAuthDatabase { client, records in
       let (fixture, _, _) = try await registration(client: client, records: records)
       let (foreign, _, _) = try await registration(client: client, records: records)
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let options = try await authorize(service, fixture: fixture, grant: grant)
       let candidate = VirtualPasskey()
@@ -417,8 +418,8 @@ struct PasskeyManagementTests {
       let (fixture, _, _) = try await registration(client: client, records: records)
       let extra = VirtualPasskey()
       try await client.withConnection { try await insertFixtureKey(extra, fixture: fixture, on: $0) }
-      let login = try PasskeyAuthService(client: client, relyingParty: .customer)
-      let service = try manager(client)
+      let login = try PasskeyAuthService(client: client, relyingParty: .customer, assertionClient: records.assertions)
+      let service = try manager(client, records.assertions)
       let grant = try await signedLogin(fixture, service: login, records: records, counter: 0)
       let management = try await service.beginRevocation(credentialID: authEncode(extra.id), token: grant.token, csrfToken: grant.session.csrfToken)
       let (loginOptions, binding, loginNonce) = try await loginOptions(login, records: records)
@@ -431,7 +432,7 @@ struct PasskeyManagementTests {
         }
         var managementAttempt: Task<Void, any Error>?
         do {
-          let loginPID = try await waitForLock(client, blockedBy: blockerPID, queryPrefix: "SELECT%passkey_credentials%")
+          let loginPID = try await waitForLock(records.assertions.pool, blockedBy: blockerPID, queryPrefix: "SELECT%passkey_assertion.lock_credential%")
           let attempt = Task {
             try await service.finishRevocation(challengeID: management.challengeID, credentialJSON: fixture.key.assertion(challenge: nonce(management), counter: 0, handle: fixture.handle), token: grant.token, csrfToken: grant.session.csrfToken)
           }

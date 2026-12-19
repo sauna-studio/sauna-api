@@ -84,6 +84,7 @@ def verify_database(container, response):
            current_setting('listen_addresses'), current_database(),
            NOT has_table_privilege('sauna_app', 'public.webauthn_challenges', 'DELETE')
            AND NOT has_table_privilege('sauna_app', 'public.passkey_credentials', 'DELETE')
+           AND NOT has_column_privilege('sauna_app', 'public.passkey_credentials', 'public_key_cose', 'SELECT')
            AND NOT has_table_privilege('sauna_app', 'public.workspace_employment_revocation_audit', 'DELETE')
            AND NOT has_any_column_privilege('sauna_app', 'public.workspace_employment_revocation_audit', 'SELECT'),
            (SELECT count(*) FROM public.webauthn_challenges WHERE id = '{challenge}'),
