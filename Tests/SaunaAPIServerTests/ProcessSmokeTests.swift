@@ -143,8 +143,14 @@ extension WorkspaceEmploymentSchedulerTests {
         ["SAUNA_LOCAL_EMPLOYMENT_RECHECK": "synthetic-ineligible", "SAUNA_LOCAL_AUTH": "1", "PGDATABASE": "sauna_employment_worker_test", "BIND_HOST": "0.0.0.0"],
         ["SAUNA_LOCAL_EMPLOYMENT_RECHECK": "synthetic-ineligible", "SAUNA_LOCAL_AUTH": "1", "PGDATABASE": "sauna_employment_worker_test", "PGHOST": "192.0.2.1"],
         ["SAUNA_LOCAL_EMPLOYMENT_RECHECK": "unknown-mode", "SAUNA_LOCAL_AUTH": "1", "PGDATABASE": "sauna_employment_worker_test"],
+        ["SAUNA_HISTORY_FACILITY_ID": "02000000-0000-4000-8000-000000000001"],
+        ["SAUNA_HISTORY_FACILITY_ID": "02000000-0000-4000-8000-000000000001", "SAUNA_LOCAL_AUTH": "1",
+         "PGDATABASE": "sauna_cancellation_worker_test", "PGPORT": "55433"],
+        ["SAUNA_HISTORY_FACILITY_ID": "02000000-0000-4000-8000-000000000001", "SAUNA_LOCAL_AUTH": "1",
+         "SAUNA_LOCAL_EXPIRY_FACILITY_ID": "02000000-0000-4000-8000-000000000001",
+         "PGDATABASE": "sauna_cancellation_worker_test", "PGPORT": "55433"],
     ])
-    func unsafeEmploymentWorkerConfigurationExits(environment: [String: String]) async throws {
+    func unsafeLocalWorkerOrHistoryConfigurationExits(environment: [String: String]) async throws {
         let process = Process()
         process.executableURL = try executableURL()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -30,6 +30,10 @@ struct SaunaAPICommand {
                       environment["PGDATABASE"] == "sauna_employment_worker_test"
                 else { throw AuthenticationError.invalidInput }
             }
+            // The disposable history database grants no inventory writes to the scheduler.
+            guard !CustomerHistoryClient.isRequested(environment) || (enabled == "1" && expiryFacilityID == nil) else {
+                throw AuthenticationError.invalidInput
+            }
             if enabled == "1" {
                 guard configuration.bindHost == "127.0.0.1" || configuration.bindHost == "::1" else { throw AuthenticationError.invalidInput }
                 let database = try LocalDatabaseConfiguration(environment: environment)
@@ -38,8 +42,10 @@ struct SaunaAPICommand {
                     for: client, passwordFile: environment["SAUNA_ASSERTION_PASSWORD_FILE"],
                     runID: environment["SAUNA_ASSERTION_RUN_ID"]
                 )
+                let history = try database.makeHistoryClient(for: client, environment: environment)
+                let dedicated = assertions != nil || history != nil
                 var localServices: [any Service] = []
-                if assertions == nil { localServices.append(client) }
+                if !dedicated { localServices.append(client) }
                 if let expiryFacilityID {
                     localServices.append(InventoryExpiryScheduler(
                         store: InventoryExpiryStore(client: client, facilityID: expiryFacilityID)
@@ -59,16 +65,19 @@ struct SaunaAPICommand {
                 let app = try makeApplication(
                     configuration: configuration,
                     api: .init(authenticationClient: client, assertionClient: assertions, cartQuoteLifetimeSeconds: lifetime,
-                               inventoryHoldLifetimeSeconds: holdLifetime),
+                               inventoryHoldLifetimeSeconds: holdLifetime, checkoutGateway: nil,
+                               reservationHistory: history?.connection),
                     services: services + localServices, traceHTTP: tracing != nil
                 )
-                if let assertions {
+                if dedicated {
                     // A server-start callback would race schedulers that also use the database.
                     try await withThrowingDiscardingTaskGroup { group in
                         group.addTask { await client.run() }
-                        group.addTask { await assertions.pool.run() }
+                        if let assertions { group.addTask { await assertions.pool.run() } }
+                        if let history { group.addTask { await history.pool.run() } }
                         defer { group.cancelAll() }
-                        try await assertions.verifyConnections()
+                        try await assertions?.verifyConnections()
+                        try await history?.verifyConnections()
                         try await app.runService()
                     }
                 } else {

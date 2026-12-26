@@ -730,6 +730,28 @@ FROM customer_cancellation.preview(
     sqlc.arg(user_id)::uuid, sqlc.arg(token_hash)::bytea
 ) AS result;
 
+-- name: CheckCustomerHistoryConnection :many
+-- The login reaches bookings through functions only. A separate probe checks its facility.
+SELECT 1::integer AS allowed
+WHERE current_user=session_user AND current_user=sqlc.arg(login)::text
+  AND current_setting('is_superuser')='off'
+  AND current_setting('server_version_num')::integer BETWEEN 180000 AND 189999
+  AND current_setting('transaction_isolation')='read committed'
+  AND current_setting('transaction_read_only')='off'
+  AND current_database()=sqlc.arg(database_name)::text
+  AND current_setting('sauna.disposable_cancellation',true)='on'
+  AND sqlc.arg(run_id)::text<>'' AND current_setting('sauna.cancellation_run',true)=sqlc.arg(run_id)::text
+  AND NOT has_schema_privilege('sauna_app','customer_cancellation','USAGE')
+  AND NOT has_any_column_privilege('sauna_app','public.checkout_confirmation_history','SELECT')
+  AND NOT has_any_column_privilege('sauna_app','public.reservation_cancellations','SELECT')
+  AND CASE WHEN current_user='sauna_app' THEN true ELSE
+      has_schema_privilege('customer_cancellation','USAGE')
+      AND has_function_privilege('customer_cancellation.reservations(uuid,uuid,bytea,uuid,uuid,integer)','EXECUTE')
+      AND NOT has_any_column_privilege('public.auth_sessions','SELECT,INSERT,UPDATE')
+      AND NOT has_any_column_privilege('public.reservations','SELECT,INSERT,UPDATE')
+      AND NOT has_any_column_privilege('public.checkout_attempts','SELECT,INSERT,UPDATE')
+      AND NOT has_any_column_privilege('public.reservation_cancellations','SELECT,INSERT,UPDATE') END;
+
 -- name: CustomerReservationHistory :many
 -- Pages leave the item columns empty. Every row of one booking repeats its summary.
 -- sqlc-swift-nullable: item_position,product_id,product_name,starts_at,ends_at,quantity,unit_price_minor

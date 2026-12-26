@@ -67,11 +67,12 @@ package struct CustomerReservationRecord: Sendable, CustomStringConvertible, Cus
 
     /// Resuming also depends on the terms: the gateway validates them before
     /// it reads or recreates a checkout, so an unacceptable order cannot succeed.
-    package func actions(checkout gateway: (any CheckoutGateway)?) -> [Action] {
+    package func actions(checkout gateway: (any CheckoutGateway)?, cancellation: Bool) -> [Action] {
         candidates.filter { action in
             switch action {
             case .startCheckout, .resumeCheckout: gateway?.canStart(terms) == true
-            case .cancelHold, .previewCancellation: true
+            case .cancelHold: true
+            case .previewCancellation: cancellation
             }
         }
     }

@@ -140,6 +140,67 @@ struct DatabaseTests {
         }
     }
 
+    @Test func historyConnectionIsOptInAndAcceptsOnlyTheDisposableDatabaseWithItsOwnFile() throws {
+        try withFixture { env, appFile in
+            let manager = FileManager.default
+            try Data(repeating: 65, count: 48).write(to: appFile)
+            let run = UUID().uuidString.lowercased(), facility = UUID().uuidString
+            let directory = appFile.deletingLastPathComponent().appendingPathComponent("sauna-integration-db-" + run)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false,
+                                        attributes: [.posixPermissions: 0o700])
+            let file = directory.appendingPathComponent("cancellation-password")
+            func write(_ byte: UInt8, mode: Int = 0o600) throws {
+                try Data(repeating: byte, count: 48).write(to: file)
+                try manager.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+            }
+            try write(66)
+            var base = env
+            base["PGDATABASE"] = "sauna_cancellation_worker_test"
+            base["PGPORT"] = "55433"
+            let valid = base.merging(["SAUNA_HISTORY_PASSWORD_FILE": file.path, "SAUNA_HISTORY_FACILITY_ID": facility,
+                                      "SAUNA_HISTORY_RUN_ID": run]) { $1 }
+            func make(_ values: [String: String]) throws -> CustomerHistoryClient? {
+                let config = try LocalDatabaseConfiguration(environment: values)
+                return try config.makeHistoryClient(for: config.makeClient(), environment: values)
+            }
+            let absent = try make(base) == nil
+            #expect(absent)
+            #expect(!CustomerHistoryClient.isRequested(base))
+            let client = try #require(try make(valid))
+            let redacted = [String(describing: client), String(reflecting: client)]
+                .allSatisfy { $0 == "CustomerHistoryClient(<redacted>)" }
+            #expect(redacted)
+            #expect(client.connection.serves(UUID(uuidString: facility)!))
+            func reject(_ changes: [String: String?]) throws {
+                var values = valid
+                for (key, value) in changes { values[key] = value }
+                #expect(CustomerHistoryClient.isRequested(values))
+                #expect(throws: LocalDatabaseError.invalidConfiguration) { _ = try make(values) }
+            }
+            for key in ["SAUNA_HISTORY_PASSWORD_FILE", "SAUNA_HISTORY_FACILITY_ID", "SAUNA_HISTORY_RUN_ID"] {
+                try reject([key: nil])
+                try reject([key: ""])
+            }
+            // Persistent and unrelated disposable databases have no history functions.
+            for (database, port) in [("sauna_local", "55432"), ("sauna_local", "55433"), ("sauna_atlas_replay", "55433"),
+                                     ("sauna_employment_worker_test", "55433"), ("sauna_cancellation_worker_test", "55432")] {
+                try reject(["PGDATABASE": database, "PGPORT": port])
+            }
+            try reject(["PGHOST": "::1"])
+            try reject(["SAUNA_HISTORY_FACILITY_ID": "not-a-facility"])
+            for invalid in [run.uppercased(), run + " ", "not-a-run"] { try reject(["SAUNA_HISTORY_RUN_ID": invalid]) }
+            try reject(["SAUNA_HISTORY_PASSWORD_FILE": "cancellation-password"])
+            try reject(["SAUNA_HISTORY_PASSWORD_FILE": appFile.path])
+            try reject(["SAUNA_HISTORY_PASSWORD_FILE": directory.path + "/./cancellation-password"])
+            // The dedicated file cannot double as the ordinary login's file.
+            try reject(["PGPASSWORD_FILE": file.path])
+            try write(66, mode: 0o644)
+            try reject([:])
+            try write(65)
+            try reject([:])
+        }
+    }
+
     @Test func adminRoleIsRejected() throws {
         try withFixture { env, _ in
             var invalid = env

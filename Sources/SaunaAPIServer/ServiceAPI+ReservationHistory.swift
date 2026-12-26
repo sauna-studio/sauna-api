@@ -6,7 +6,7 @@ import SaunaAPIContract
 extension ServiceAPI {
     private func historyContext(_ facility: UUID) async throws -> (FacilityService, CustomerCancellationConnection) {
         let (customer, context) = try customerCartService()
-        guard let connection = cancellationConnection, connection.serves(facility) else {
+        guard let connection = historyConnection, connection.serves(facility) else {
             // The ordinary connection cannot see payments or refunds. Answering
             // from it would present an incomplete list as the whole history.
             guard let authenticationClient else { throw AuthenticationError.unavailable }
@@ -65,7 +65,8 @@ extension ServiceAPI {
         case .succeeded: .succeeded
         case .failed: .failed
         }
-        let actions = value.actions(checkout: checkoutGateway).map {
+        let cancellation = cancellationConnection?.serves(facility) == true
+        let actions = value.actions(checkout: checkoutGateway, cancellation: cancellation).map {
             action -> Components.Schemas.ReservationHistoryEntry.ActionsPayloadPayload in
             switch action {
             case .startCheckout: .startCheckout

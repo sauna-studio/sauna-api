@@ -1,4 +1,5 @@
 import Foundation
+import PostgresNIO
 @testable import SaunaAPIDatabase
 @testable import SaunaAPIServer
 import Testing
@@ -20,30 +21,33 @@ struct CustomerReservationRecordTests {
 
     @Test func checkoutIsOfferedOnlyWithAGatewayThatAcceptsTheSavedTerms() throws {
         let start = try record("pending_payment", "not_started", checkout: "start", cancellation: "cancel_hold")
-        #expect(start.actions(checkout: nil) == [.cancelHold])
-        #expect(start.actions(checkout: CheckoutStub()) == [.startCheckout, .cancelHold])
-        #expect(try start.actions(checkout: stripe()) == [.startCheckout, .cancelHold])
-        #expect(try start.actions(checkout: stripe(at: 2_000_000_900)) == [.cancelHold])
+        #expect(start.actions(checkout: nil, cancellation: true) == [.cancelHold])
+        #expect(start.actions(checkout: CheckoutStub(), cancellation: true) == [.startCheckout, .cancelHold])
+        #expect(try start.actions(checkout: stripe(), cancellation: true) == [.startCheckout, .cancelHold])
+        #expect(try start.actions(checkout: stripe(at: 2_000_000_900), cancellation: true) == [.cancelHold])
         let resume = try record("pending_payment", "checkout_started", checkout: "resume")
-        #expect(resume.actions(checkout: nil).isEmpty)
-        #expect(try resume.actions(checkout: stripe()) == [.resumeCheckout])
-        #expect(try resume.actions(checkout: stripe(at: 2_000_000_900)).isEmpty)
+        #expect(resume.actions(checkout: nil, cancellation: true).isEmpty)
+        #expect(try resume.actions(checkout: stripe(), cancellation: true) == [.resumeCheckout])
+        #expect(try resume.actions(checkout: stripe(at: 2_000_000_900), cancellation: true).isEmpty)
         let excessive = try record("pending_payment", "not_started", checkout: "start", cancellation: "cancel_hold",
                                    total: 100_000_000_000_000)
-        #expect(try excessive.actions(checkout: stripe()) == [.cancelHold])
-        #expect(excessive.actions(checkout: CheckoutStub()) == [.startCheckout, .cancelHold])
+        #expect(try excessive.actions(checkout: stripe(), cancellation: true) == [.cancelHold])
+        #expect(excessive.actions(checkout: CheckoutStub(), cancellation: true) == [.startCheckout, .cancelHold])
     }
 
     @Test func cancellationPreviewDoesNotDependOnCheckout() throws {
         let confirmed = try record("confirmed", "paid", cancellation: "preview")
-        #expect(confirmed.actions(checkout: nil) == [.previewCancellation])
+        #expect(confirmed.actions(checkout: nil, cancellation: true) == [.previewCancellation])
+        #expect(confirmed.actions(checkout: CheckoutStub(), cancellation: false).isEmpty)
+        let pending = try record("pending_payment", "not_started", checkout: "start", cancellation: "cancel_hold")
+        #expect(pending.actions(checkout: nil, cancellation: false) == [.cancelHold])
     }
 
     @Test func aVerifiedRefundRemainsVisibleWhenStaffMustReviewTheBooking() throws {
         let cancelled = try record("cancelled", "paid", refund: "succeeded", review: true)
         #expect(cancelled.refund == .succeeded)
         #expect(cancelled.needsReview)
-        #expect(cancelled.actions(checkout: CheckoutStub()).isEmpty)
+        #expect(cancelled.actions(checkout: CheckoutStub(), cancellation: true).isEmpty)
     }
 
     @Test func unknownStatesAndActionsThatContradictThemAreNeverShown() {
@@ -96,8 +100,12 @@ struct CustomerReservationRecordTests {
         ]
         let names = ["start": "start_checkout", "resume": "resume_checkout", "cancel_hold": "cancel_hold",
                      "preview": "preview_cancellation"]
-        let api = ServiceAPI(checkoutGateway: CheckoutStub())
         let facility = UUID()
+        // The connection only identifies the facility here. It is never opened.
+        let unused = PostgresClient(configuration: .init(host: "127.0.0.1", port: 1, username: "unused",
+                                                         password: nil, database: nil, tls: .disable))
+        let cancellation = CustomerCancellationConnection(client: unused, facilityID: facility)
+        let api = ServiceAPI(checkoutGateway: CheckoutStub(), cancellationConnection: cancellation)
         for state in states {
             let value = try record(state.status, state.payment, refund: state.refund, review: state.review,
                                    checkout: state.checkout, cancellation: state.cancellation)

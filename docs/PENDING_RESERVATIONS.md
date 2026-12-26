@@ -40,9 +40,9 @@
 
 [API #237](https://github.com/sauna-studio/sauna-api/issues/237) と [ADR-0054](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0054-customer-reservation-history.md) では、上と同じ2つの GET に `scope=history` を指定する。一覧の `limit` と `before`、本人・Origin・施設の扱いは変わらない。応答には必ず `"scope":"history"` を含め、空の一覧でも `before_checkout` の応答と区別できる。
 
-- 本人の取消と同じ [施設別の専用接続](LOCAL_MIGRATIONS.md#本人の予約一覧と明細) だけから読む。通常接続でセッションを確かめて接続を返した後、専用接続の関数が同じセッションと鍵を再検査する。その施設用の接続がなければ、本人確認の後に503を返す。`before_checkout` の結果では代替しない。通常の実行ファイルは専用接続を設定しないため、常に503になる。
+- 本人の取消と同じ [施設別の専用接続](LOCAL_MIGRATIONS.md#本人の予約一覧と明細) だけから読む。通常接続でセッションを確かめて接続を返した後、専用接続の関数が同じセッションと鍵を再検査する。その施設用の接続がなければ、本人確認の後に503を返す。`before_checkout` の結果では代替しない。実行ファイルは専用接続を設定しない限り、常に503を返す。設定できるのは[使い捨て DB への接続](LOCAL_DEVELOPMENT.md#予約履歴の専用接続)だけ。
 - 予約 `status`、支払い `paymentStatus`、返金 `refundStatus`、要確認 `needsReview` を分けて返す。入金済みで確定待ち、取消済みで返金待ち、返金済みだが要確認を区別できる。利用者や決済事業者の識別子は含めない。
-- `actions` は取得した時点で使える操作の案内。`start_checkout` と `resume_checkout` は、決済のゲートウェイが設定済みで、保存した通貨・合計・期限を[受け付けられる](CHECKOUT_ATTEMPTS.md#試行の開始)場合だけ返す。`cancel_hold` は仮押さえの取消、`preview_cancellation` は確定後の取消の試算を指す。要確認の場合は空。実行時には各 API が本人、CSRF、期限、金額と割当を再検査する。
+- `actions` は取得した時点で使える操作の案内。`start_checkout` と `resume_checkout` は、決済のゲートウェイが設定済みで、保存した通貨・合計・期限を[受け付けられる](CHECKOUT_ATTEMPTS.md#試行の開始)場合だけ返す。`cancel_hold` は仮押さえの取消、`preview_cancellation` は確定後の取消の試算を指し、取消の受付も有効な場合だけ返す。履歴の接続だけを設定した実行ファイルでは返さない。要確認の場合は空。実行時には各 API が本人、CSRF、期限、金額と割当を再検査する。
 - 読み取りで決済先への通信や、予約・決済・在庫の更新は行わない。DB でのロック待ちは1回につき1秒までとし、超えた場合は503を返す。明細の不足や見積もりとの不一致がある場合も部分的な結果を返さず503とする。保存した記録だけで状態を特定できない予約は、要確認として返す。
 
 `python3 scripts/local_integration_db.py --cancellation-worker` で専用接続と実 HTTP を検証する。既存 DB・本番への導入、実 Stripe、画面の切り替えは含まない。
