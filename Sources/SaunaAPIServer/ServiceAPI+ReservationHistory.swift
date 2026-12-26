@@ -66,7 +66,8 @@ extension ServiceAPI {
         case .failed: .failed
         }
         let cancellation = cancellationConnection?.serves(facility) == true
-        let actions = value.actions(checkout: checkoutGateway, cancellation: cancellation).map {
+        let actions = value.actions(checkout: checkoutGateway, holds: offersHoldCancellation,
+                                    cancellation: cancellation).map {
             action -> Components.Schemas.ReservationHistoryEntry.ActionsPayloadPayload in
             switch action {
             case .startCheckout: .startCheckout

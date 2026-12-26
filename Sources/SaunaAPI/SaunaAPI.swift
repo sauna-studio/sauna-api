@@ -66,7 +66,9 @@ struct SaunaAPICommand {
                     configuration: configuration,
                     api: .init(authenticationClient: client, assertionClient: assertions, cartQuoteLifetimeSeconds: lifetime,
                                inventoryHoldLifetimeSeconds: holdLifetime, checkoutGateway: nil,
-                               reservationHistory: history?.connection),
+                               reservationHistory: history?.connection,
+                               // The disposable history database lets the ordinary login change no holds.
+                               offersHoldCancellation: history == nil),
                     services: services + localServices, traceHTTP: tracing != nil
                 )
                 if dedicated {

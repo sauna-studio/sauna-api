@@ -73,8 +73,9 @@ extension CancellationScenarios {
         let page = try await send(list + "?scope=history&limit=20", customer: 3, port: port, using: session)
         guard page.status == 200, page.body["scope"] as? String == "history",
               let entries = page.body["reservations"] as? [[String: Any]], entries.count == 20,
-              // No payment gateway is configured, so only the hold operation remains.
-              entries[0]["actions"] as? [String] == ["cancel_hold"] else { throw LocalDatabaseError.unavailable }
+              entries[0]["status"] as? String == "pending_payment",
+              // This process can neither start a payment nor release the hold.
+              entries[0]["actions"] as? [String] == [] else { throw LocalDatabaseError.unavailable }
         let detail = try await send(list + "/\(id(1, 1))?scope=history", customer: 1, port: port, using: session)
         guard detail.status == 200, let booking = detail.body["reservation"] as? [String: Any],
               booking["status"] as? String == "confirmed", booking["paymentStatus"] as? String == "paid",

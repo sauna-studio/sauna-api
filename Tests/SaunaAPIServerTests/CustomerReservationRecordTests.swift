@@ -21,33 +21,35 @@ struct CustomerReservationRecordTests {
 
     @Test func checkoutIsOfferedOnlyWithAGatewayThatAcceptsTheSavedTerms() throws {
         let start = try record("pending_payment", "not_started", checkout: "start", cancellation: "cancel_hold")
-        #expect(start.actions(checkout: nil, cancellation: true) == [.cancelHold])
-        #expect(start.actions(checkout: CheckoutStub(), cancellation: true) == [.startCheckout, .cancelHold])
-        #expect(try start.actions(checkout: stripe(), cancellation: true) == [.startCheckout, .cancelHold])
-        #expect(try start.actions(checkout: stripe(at: 2_000_000_900), cancellation: true) == [.cancelHold])
+        #expect(start.actions(checkout: nil, holds: true, cancellation: true) == [.cancelHold])
+        #expect(start.actions(checkout: CheckoutStub(), holds: true, cancellation: true) == [.startCheckout, .cancelHold])
+        #expect(try start.actions(checkout: stripe(), holds: true, cancellation: true) == [.startCheckout, .cancelHold])
+        #expect(try start.actions(checkout: stripe(at: 2_000_000_900), holds: true, cancellation: true) == [.cancelHold])
         let resume = try record("pending_payment", "checkout_started", checkout: "resume")
-        #expect(resume.actions(checkout: nil, cancellation: true).isEmpty)
-        #expect(try resume.actions(checkout: stripe(), cancellation: true) == [.resumeCheckout])
-        #expect(try resume.actions(checkout: stripe(at: 2_000_000_900), cancellation: true).isEmpty)
+        #expect(resume.actions(checkout: nil, holds: true, cancellation: true).isEmpty)
+        #expect(try resume.actions(checkout: stripe(), holds: true, cancellation: true) == [.resumeCheckout])
+        #expect(try resume.actions(checkout: stripe(at: 2_000_000_900), holds: true, cancellation: true).isEmpty)
         let excessive = try record("pending_payment", "not_started", checkout: "start", cancellation: "cancel_hold",
                                    total: 100_000_000_000_000)
-        #expect(try excessive.actions(checkout: stripe(), cancellation: true) == [.cancelHold])
-        #expect(excessive.actions(checkout: CheckoutStub(), cancellation: true) == [.startCheckout, .cancelHold])
+        #expect(try excessive.actions(checkout: stripe(), holds: true, cancellation: true) == [.cancelHold])
+        #expect(excessive.actions(checkout: CheckoutStub(), holds: true, cancellation: true) == [.startCheckout, .cancelHold])
     }
 
     @Test func cancellationPreviewDoesNotDependOnCheckout() throws {
         let confirmed = try record("confirmed", "paid", cancellation: "preview")
-        #expect(confirmed.actions(checkout: nil, cancellation: true) == [.previewCancellation])
-        #expect(confirmed.actions(checkout: CheckoutStub(), cancellation: false).isEmpty)
+        #expect(confirmed.actions(checkout: nil, holds: true, cancellation: true) == [.previewCancellation])
+        #expect(confirmed.actions(checkout: CheckoutStub(), holds: true, cancellation: false).isEmpty)
         let pending = try record("pending_payment", "not_started", checkout: "start", cancellation: "cancel_hold")
-        #expect(pending.actions(checkout: nil, cancellation: false) == [.cancelHold])
+        #expect(pending.actions(checkout: nil, holds: true, cancellation: false) == [.cancelHold])
+        #expect(pending.actions(checkout: nil, holds: false, cancellation: true).isEmpty)
+        #expect(pending.actions(checkout: CheckoutStub(), holds: false, cancellation: true) == [.startCheckout])
     }
 
     @Test func aVerifiedRefundRemainsVisibleWhenStaffMustReviewTheBooking() throws {
         let cancelled = try record("cancelled", "paid", refund: "succeeded", review: true)
         #expect(cancelled.refund == .succeeded)
         #expect(cancelled.needsReview)
-        #expect(cancelled.actions(checkout: CheckoutStub(), cancellation: true).isEmpty)
+        #expect(cancelled.actions(checkout: CheckoutStub(), holds: true, cancellation: true).isEmpty)
     }
 
     @Test func unknownStatesAndActionsThatContradictThemAreNeverShown() {
