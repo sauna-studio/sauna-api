@@ -96,13 +96,13 @@ extension CartFixture {
         return try await decodeHold(send(client, HoldRequest(quote, customer ?? base.customer)))
     }
 
-    func raceBehindFacilityLock(
+    func raceBehindFacilityLock<Value: Sendable>(
         beforeUnlock: PostgresQuery? = nil,
-        _ first: @escaping @Sendable () async throws -> TestResponse,
-        _ second: @escaping @Sendable () async throws -> TestResponse
-    ) async throws -> [TestResponse] {
+        _ first: @escaping @Sendable () async throws -> Value,
+        _ second: @escaping @Sendable () async throws -> Value
+    ) async throws -> [Value] {
         let logger = Logger(label: "InventoryHoldFixture") { _ in SwiftLogNoOpLogHandler() }
-        return try await withThrowingTaskGroup(of: TestResponse.self) { group in
+        return try await withThrowingTaskGroup(of: Value.self) { group in
             try await base.pool.withTransaction(logger: logger) { blocker in
                 let locks = try await blocker.query("""
                     SELECT pg_backend_pid() FROM public.facilities WHERE id=\(facility) FOR UPDATE
@@ -134,7 +134,7 @@ extension CartFixture {
                     _ = try await blocker.query(beforeUnlock, logger: logger).collect()
                 }
             }
-            var responses: [TestResponse] = []
+            var responses: [Value] = []
             for try await response in group { responses.append(response) }
             return responses
         }

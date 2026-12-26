@@ -176,7 +176,15 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC, sauna_app;
 GRANT USAGE ON SCHEMA public TO sauna_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO sauna_app;
 REVOKE ALL ON public.atlas_schema_revisions FROM sauna_app;
-REVOKE INSERT,UPDATE,DELETE ON public.product_sales_rules, public.product_openings, public.inventory_blocks FROM sauna_app;
+REVOKE INSERT,UPDATE,DELETE ON public.product_sales_rules, public.product_openings FROM sauna_app;
+REVOKE ALL ON public.inventory_blocks, public.inventory_block_registrations, public.inventory_block_releases FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, id, resource_id, starts_at, ends_at, released_at) ON public.inventory_blocks FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, block_id, request_id, user_id, reason, recorded_at) ON public.inventory_block_registrations FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, block_id, released_at, user_id, recorded_at) ON public.inventory_block_releases FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.inventory_blocks, public.inventory_block_registrations, public.inventory_block_releases TO sauna_app;
+GRANT INSERT (facility_id, id, resource_id, starts_at, ends_at), UPDATE (released_at) ON public.inventory_blocks TO sauna_app;
+GRANT INSERT (facility_id, block_id, request_id, user_id, reason) ON public.inventory_block_registrations TO sauna_app;
+GRANT INSERT (facility_id, block_id, released_at, user_id) ON public.inventory_block_releases TO sauna_app;
 REVOKE UPDATE,DELETE ON public.inventory_holds, public.inventory_hold_claims, public.inventory_hold_expirations FROM sauna_app;
 GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;
 REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_app;
@@ -293,7 +301,9 @@ grep -Fq 'pg_hba.conf rejects connection' "$run_dir/confirmation-denial.log"
 [[ -s "$run_dir/db/tests/019_cancellation_permissions.sql" ]]
 [[ -s "$run_dir/db/tests/020_cancellation_roles.sql" ]]
 [[ -s "$run_dir/db/tests/021_workspace_link_intents.sql" ]]
+[[ -s "$run_dir/db/tests/022_inventory_block_records.sql" ]]
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
+block_columns='INSERT (facility_id, id, resource_id, starts_at, ends_at), UPDATE (released_at) ON public.inventory_blocks'
 count=0
 for file in "$run_dir"/db/tests/*.sql; do
     [[ -f $file && ! -L $file ]]
@@ -320,6 +330,8 @@ SQL
     fi
     if [[ ${file##*/} == 008_availability.sql ]]; then
         psql_cmd sauna_admin sauna_atlas_replay -c "REVOKE INSERT,UPDATE ON $availability_tables FROM sauna_app; REVOKE UPDATE ON public.inventory_hold_expirations FROM sauna_app" > /dev/null
+        # Revoking the table privileges also drops the narrower column grants.
+        psql_cmd sauna_admin sauna_atlas_replay -c "GRANT $block_columns TO sauna_app" > /dev/null
     fi
     if [[ ${file##*/} == 018_reservation_cancellation_terms.sql ]]; then
         psql_cmd sauna_admin sauna_atlas_replay <<'SQL' > /dev/null

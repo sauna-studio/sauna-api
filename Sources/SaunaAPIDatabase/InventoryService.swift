@@ -4,7 +4,7 @@ public import SaunaAPIIdentity
 
 public struct InventoryService: Sendable {
     private let client: PostgresClient
-    private let token: AuthSessionToken
+    let token: AuthSessionToken
     private let party: LocalPasskeyRelyingParty
     public init(client: PostgresClient, token: AuthSessionToken, relyingParty: LocalPasskeyRelyingParty) {
         self.client = client
@@ -37,7 +37,7 @@ public struct InventoryService: Sendable {
         try token.verifyCSRF(csrfToken)
         return try await withStore { try await $0.release(facilityID: facilityID,id: id) }
     }
-    private func withStore<Value: Sendable>(operation: @escaping @concurrent @Sendable (InventoryStore) async throws -> Value) async throws -> Value {
+    func withStore<Value: Sendable>(operation: @escaping @concurrent @Sendable (InventoryStore) async throws -> Value) async throws -> Value {
         guard party == .staff else { throw AuthenticationError.rejected }
         do {
             return try await SessionStore(client: client,relyingParty: party).withSessionTransaction(token: token) { connection, session in

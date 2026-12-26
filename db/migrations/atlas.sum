@@ -1,4 +1,4 @@
-h1:KjPMoHsvwJapKQRVT1MxVS2m/VAKKtmqgcLqNTj+G3c=
+h1:tB5nrUFJb5jK7ueqx8jdASDd/NmKiO6H48mb4wWiMi4=
 20261031164426_initial_schema.sql h1:kvYqCyuGIeSIYr8Wjr+8TSWn0VwZKj0zd2LmDSGm55I=
 20261031165105_webauthn_challenge_lifecycle.sql h1:WtYCDOsmvFEUnDnzmcYD68Dw9PKXwIrgpV4pRZ8sois=
 20261031172216_passkey_accounts_sessions.sql h1:uOMkwI/MT8Yae4wHCzEX1UUwSsvzTsB1dSDhncA3KQk=
@@ -29,3 +29,4 @@ h1:KjPMoHsvwJapKQRVT1MxVS2m/VAKKtmqgcLqNTj+G3c=
 20261219150538_require_refund_bindings.sql h1:ZAXVLrqOHDVed3cWh/CpKZrHtvpF67morTBGkIqNWGA=
 20261219152954_cancellation_refund_dispatch.sql h1:IsDSMgMAc0bwiMbrGwNlanZ7jIU/dXv/djdTs743Z7o=
 20261219180947_workspace_link_intents.sql h1:N5OrtO4n9ihl1xNAgRPmad35gzFyNFkaaUh0GtlsJBo=
+20261226155653_inventory_block_records.sql h1:w34C22RLo6VPfLvUeqM57Ydc0Dtkrv0l9yqgO7rWdqw=
