@@ -142,6 +142,10 @@ GRANT SELECT ON public.inventory_blocks, public.inventory_block_registrations, p
 GRANT INSERT (facility_id, id, resource_id, starts_at, ends_at), UPDATE (released_at) ON public.inventory_blocks TO sauna_app;
 GRANT INSERT (facility_id, block_id, request_id, user_id, reason) ON public.inventory_block_registrations TO sauna_app;
 GRANT INSERT (facility_id, block_id, released_at, user_id) ON public.inventory_block_releases TO sauna_app;
+REVOKE ALL ON public.product_price_changes FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor, recorded_at) ON public.product_price_changes FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.product_price_changes TO sauna_app;
+GRANT INSERT (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor) ON public.product_price_changes TO sauna_app;
 REVOKE UPDATE,DELETE ON public.inventory_holds, public.inventory_hold_claims, public.inventory_hold_expirations FROM sauna_app;
 GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;
 REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_app;
@@ -276,7 +280,7 @@ if [[ "$audit" == fixture ]]; then
                  GRANT UPDATE, DELETE ON public.inventory_hold_expirations TO sauna_app;
                  GRANT INSERT, UPDATE, DELETE ON public.product_sales_rules, public.product_openings,
                      public.inventory_blocks TO sauna_app;
-                 GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases TO sauna_app;' >> "$run_dir/grants.log" 2>&1
+                 GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases, public.product_price_changes TO sauna_app;' >> "$run_dir/grants.log" 2>&1
 fi
 [[ $(psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 --tuples-only --no-align --command="$verify_sql") == 1 ]]
 # Keep TCP closed until object privileges, installer revocation and file removal have completed.

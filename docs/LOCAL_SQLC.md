@@ -2,13 +2,13 @@
 
 ## Coverage
 
-Production SQL is inventoried in Sources. There are 156 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
+Production SQL is inventoried in Sources. There are 160 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
 
 | Namespace | Target | Statements | Source |
 | --- | --- | ---: | --- |
 | AuthQueries | SaunaAPIIdentity | 55 | db/queries/auth.sql |
 | FacilityQueries | SaunaAPIDatabase | 4 | db/queries/facility.sql |
-| CatalogQueries | SaunaAPIDatabase | 12 | db/queries/catalog.sql |
+| CatalogQueries | SaunaAPIDatabase | 16 | db/queries/catalog.sql |
 | InventoryQueries | SaunaAPIDatabase | 85 | db/queries/inventory.sql |
 
 AuthQueries includes BEGIN, COMMIT and ROLLBACK. The existing connection layer still owns their ordering, cancellation and cleanup. Generating these fixed statements does not generate a new transaction manager.

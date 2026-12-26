@@ -185,6 +185,10 @@ GRANT SELECT ON public.inventory_blocks, public.inventory_block_registrations, p
 GRANT INSERT (facility_id, id, resource_id, starts_at, ends_at), UPDATE (released_at) ON public.inventory_blocks TO sauna_app;
 GRANT INSERT (facility_id, block_id, request_id, user_id, reason) ON public.inventory_block_registrations TO sauna_app;
 GRANT INSERT (facility_id, block_id, released_at, user_id) ON public.inventory_block_releases TO sauna_app;
+REVOKE ALL ON public.product_price_changes FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor, recorded_at) ON public.product_price_changes FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.product_price_changes TO sauna_app;
+GRANT INSERT (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor) ON public.product_price_changes TO sauna_app;
 REVOKE UPDATE,DELETE ON public.inventory_holds, public.inventory_hold_claims, public.inventory_hold_expirations FROM sauna_app;
 GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;
 REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_app;
@@ -302,6 +306,7 @@ grep -Fq 'pg_hba.conf rejects connection' "$run_dir/confirmation-denial.log"
 [[ -s "$run_dir/db/tests/020_cancellation_roles.sql" ]]
 [[ -s "$run_dir/db/tests/021_workspace_link_intents.sql" ]]
 [[ -s "$run_dir/db/tests/022_inventory_block_records.sql" ]]
+[[ -s "$run_dir/db/tests/023_product_price_changes.sql" ]]
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 block_columns='INSERT (facility_id, id, resource_id, starts_at, ends_at), UPDATE (released_at) ON public.inventory_blocks'
 count=0

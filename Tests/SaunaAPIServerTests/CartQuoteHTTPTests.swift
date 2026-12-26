@@ -98,6 +98,7 @@ struct CartFixture: Sendable {
         try await execute("DELETE FROM public.inventory_resources WHERE facility_id IN (\(facility),\(base.facilityB))")
         try await execute("DELETE FROM public.product_openings WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.product_sales_rules WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.product_price_changes WHERE facility_id IN (\(facility),\(base.facilityB))")
     }
 
     func checkRows(quotes: Int, items: Int) async throws {

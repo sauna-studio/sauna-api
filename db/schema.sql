@@ -1167,3 +1167,24 @@ CREATE TABLE public.workspace_link_handoffs (
     CONSTRAINT workspace_link_handoff_time CHECK (isfinite(handed_off_at)
         AND authorized_at <= handed_off_at AND handed_off_at < expires_at)
 );
+
+-- Only products and users are referenced. A facility key could wait for a hold
+-- that already locks the facility and wants this product.
+CREATE TABLE public.product_price_changes (
+    facility_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    revision integer NOT NULL,
+    user_id uuid NOT NULL REFERENCES public.users(id),
+    currency text NOT NULL,
+    previous_minor bigint NOT NULL,
+    price_minor bigint NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, product_id, revision),
+    CONSTRAINT product_price_change_product_fk FOREIGN KEY (facility_id, product_id)
+        REFERENCES public.products (facility_id, id),
+    CONSTRAINT product_price_change_revision_valid CHECK (revision > 0),
+    CONSTRAINT product_price_change_currency_valid CHECK (currency ~ '^[A-Z]{3}$'),
+    CONSTRAINT product_price_change_amount_valid CHECK (previous_minor >= 0 AND price_minor >= 0
+        AND price_minor <= 1000000000 AND price_minor <> previous_minor),
+    CONSTRAINT product_price_change_time_valid CHECK (isfinite(recorded_at))
+);

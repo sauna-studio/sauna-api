@@ -190,3 +190,73 @@ WITH locked AS MATERIALIZED (
 SELECT id FROM locked
 WHERE created_at<=clock_timestamp() AND session_expiry>clock_timestamp()
   AND issued_at<=clock_timestamp() AND quote_expiry>clock_timestamp();
+
+-- name: LockProductPrice :many
+-- Holds lock the same product before they price a quote again.
+SELECT p.id FROM public.products AS p
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND current_setting('transaction_isolation')='read committed'
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+FOR NO KEY UPDATE OF p;
+
+-- name: ProductPrice :many
+SELECT p.currency,p.unit_price_minor,COALESCE(c.revision,0)::integer AS revision,
+       COALESCE(c.price_minor=p.unit_price_minor AND c.currency=p.currency,false)::boolean AS recorded
+FROM public.products AS p
+LEFT JOIN public.product_price_changes AS c ON c.facility_id=p.facility_id AND c.product_id=p.id
+  AND NOT EXISTS (SELECT 1 FROM public.product_price_changes AS later
+    WHERE later.facility_id=c.facility_id AND later.product_id=c.product_id AND later.revision>c.revision)
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp());
+
+-- name: ChangeProductPrice :many
+WITH changed AS (
+    UPDATE public.products AS p SET unit_price_minor=sqlc.arg(price_minor)
+    WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+      AND p.unit_price_minor=sqlc.arg(expected_minor)
+      AND sqlc.arg(expected_revision)::integer=(SELECT COALESCE(max(c.revision),0) FROM public.product_price_changes AS c
+        WHERE c.facility_id=p.facility_id AND c.product_id=p.id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+    RETURNING p.facility_id,p.id,p.currency
+)
+INSERT INTO public.product_price_changes(facility_id,product_id,revision,user_id,currency,previous_minor,price_minor)
+SELECT changed.facility_id,changed.id,sqlc.arg(expected_revision)::integer+1,sqlc.arg(subject_id),changed.currency,
+       sqlc.arg(expected_minor),sqlc.arg(price_minor)
+FROM changed
+RETURNING revision;
+
+-- name: ProductPriceChanges :many
+SELECT c.revision,c.currency,c.previous_minor,c.price_minor,c.recorded_at,
+       (c.revision=1 OR COALESCE(older.price_minor=c.previous_minor AND older.currency=c.currency,false))::boolean AS follows
+FROM public.products AS p
+JOIN public.product_price_changes AS c ON c.facility_id=p.facility_id AND c.product_id=p.id
+LEFT JOIN public.product_price_changes AS older ON older.facility_id=c.facility_id AND older.product_id=c.product_id
+  AND older.revision=c.revision-1
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND (sqlc.narg(before)::integer IS NULL OR c.revision<sqlc.narg(before)::integer)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ORDER BY c.revision DESC LIMIT sqlc.arg('limit');

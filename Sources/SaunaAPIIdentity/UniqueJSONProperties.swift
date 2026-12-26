@@ -93,11 +93,12 @@ private struct UniqueJSONProperties {
 
 package enum AuthenticationTransportBody {
     case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote, inventoryHold, reservation, checkout
-    case cancellationPreview, cancellationRequest, cancellationReceipt, inventoryBlock
+    case cancellationPreview, cancellationRequest, cancellationReceipt, inventoryBlock, productPrice
 }
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
-    try rejectDuplicateJSONProperties(data, maximumBytes: 131_072)
+    let integers = shape == .productPrice ? [["expectedRevision"]] : []
+    try rejectDuplicateJSONProperties(data, maximumBytes: 131_072, unsignedIntegersAt: integers)
     guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         throw PasskeyVerificationError.invalidInput
     }
@@ -106,6 +107,7 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     case .cancellationPreview: allowed = ["reservationID"]
     case .cancellationRequest: allowed = ["reservationID", "currency", "feeMinor", "refundMinor"]
     case .cancellationReceipt: allowed = ["reservationID", "requestID"]
+    case .productPrice: allowed = ["unitPriceMinor", "expectedUnitPriceMinor", "expectedRevision"]
     case .inventoryBlock: allowed = ["scope", "resourceID", "startsAt", "endsAt", "reason"]
     case .checkout: allowed = ["reservationID"]
     case .reservation: allowed = ["holdID"]
