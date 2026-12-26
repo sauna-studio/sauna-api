@@ -138,6 +138,7 @@ extension CancellationScenarios {
         try await verifyRunning(customerFile: customerFile, historyFile: historyFile)
         for changes in [["SAUNA_HISTORY_RUN_ID": UUID().uuidString.lowercased()],
                         ["SAUNA_HISTORY_FACILITY_ID": west.uuidString],
+                        ["SAUNA_LOCAL_EXPIRY_FACILITY_ID": east.uuidString],
                         ["SAUNA_HISTORY_FACILITY_ID": UUID().uuidString]] {
             try await verifyRefusedStart(changes, customerFile: customerFile, historyFile: historyFile)
         }

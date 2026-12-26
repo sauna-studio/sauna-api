@@ -5,8 +5,7 @@ public import PostgresNIO
 #if canImport(Darwin)
 import Darwin
 #else
-// Swift attributes stat to whichever C module loads it first, and that varies
-// with the files compiled together. Import both candidates.
+// Some Linux builds attribute stat to CDispatch instead of CoreFoundation (Issue243).
 import CDispatch
 import CoreFoundation
 import Glibc
