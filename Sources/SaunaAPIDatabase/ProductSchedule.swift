@@ -176,31 +176,39 @@ extension InventoryStore {
             facilityID: facilityID, productID: productID, sessionHash: sessionHash, origin: origin)).collect()
         guard let source = header.first else { throw InventoryError.notAvailable }
         let next = try CatalogQueries.AppendScheduleChangeRow(row: source).revision
+        // Each statement checks the person again. Fewer rows than expected mean that access ended.
+        func apply(_ statement: PostgresQuery, rows expected: Int) async throws {
+            guard try await query(statement).collect().count == expected else { throw InventoryError.notAvailable }
+        }
         if let changedRule {
-            _ = try await query(CatalogQueries.appendRuleChange(facilityID: facilityID, productID: productID, revision: next,
-                previouslySet: current.rule != nil, previousSlot: current.rule?.slotMinutes, previousCheckIn: current.rule?.checkInMinute,
+            try await apply(CatalogQueries.appendRuleChange(revision: next, previouslySet: current.rule != nil,
+                previousSlot: current.rule?.slotMinutes, previousCheckIn: current.rule?.checkInMinute,
                 previousCheckOut: current.rule?.checkOutMinute, slot: changedRule.slotMinutes, checkIn: changedRule.checkInMinute,
-                checkOut: changedRule.checkOutMinute)).collect()
-            _ = try await query(CatalogQueries.setSalesRule(slot: changedRule.slotMinutes, checkIn: changedRule.checkInMinute,
-                checkOut: changedRule.checkOutMinute, facilityID: facilityID, productID: productID)).collect()
+                checkOut: changedRule.checkOutMinute, facilityID: facilityID, productID: productID, subjectID: subjectID,
+                sessionHash: sessionHash, origin: origin), rows: 1)
+            try await apply(CatalogQueries.setSalesRule(slot: changedRule.slotMinutes, checkIn: changedRule.checkInMinute,
+                checkOut: changedRule.checkOutMinute, facilityID: facilityID, productID: productID, subjectID: subjectID,
+                sessionHash: sessionHash, origin: origin), rows: 1)
         }
         if !changedDays.isEmpty {
             let records = changedDays.map { day in
                 DayRecord(day: day.text, previousOpens: current.days[day]?.opensMinute, previousCloses: current.days[day]?.closesMinute,
                           opens: days[day]!?.opensMinute, closes: days[day]!?.closesMinute)
             }
-            _ = try await query(CatalogQueries.appendDayChanges(facilityID: facilityID, productID: productID, revision: next,
-                days: String(decoding: JSONEncoder().encode(records), as: UTF8.self))).collect()
+            let closed = records.count { $0.opens == nil }
+            try await apply(CatalogQueries.appendDayChanges(revision: next,
+                days: String(decoding: JSONEncoder().encode(records), as: UTF8.self), facilityID: facilityID, productID: productID,
+                subjectID: subjectID, sessionHash: sessionHash, origin: origin), rows: records.count)
+            // The recorded days are the source of the change, so the two cannot differ.
+            try await apply(CatalogQueries.closeProductDays(facilityID: facilityID, productID: productID, revision: next,
+                subjectID: subjectID, sessionHash: sessionHash, origin: origin), rows: closed)
+            try await apply(CatalogQueries.openProductDays(facilityID: facilityID, productID: productID, revision: next,
+                subjectID: subjectID, sessionHash: sessionHash, origin: origin), rows: records.count - closed)
         }
-        // The recorded days are the source of the change, so the two cannot differ.
-        _ = try await query(CatalogQueries.closeProductDays(facilityID: facilityID, productID: productID, revision: next)).collect()
-        _ = try await query(CatalogQueries.openProductDays(facilityID: facilityID, productID: productID, revision: next)).collect()
-        let remaining = try await query(CatalogQueries.remainingAllocations(facilityID: facilityID, productID: productID,
-            revision: next)).collect()
-        guard let row = remaining.first else { throw InventoryError.unavailable }
+        let remaining = try await query(CatalogQueries.remainingAllocations(revision: next, facilityID: facilityID,
+            productID: productID, subjectID: subjectID, sessionHash: sessionHash, origin: origin)).collect()
+        guard let row = remaining.first else { throw InventoryError.notAvailable }
         let count = Int(try CatalogQueries.RemainingAllocationsRow(row: row).remaining)
-        // Only the first of these statements checked the person. Undo everything if access ended since then.
-        try await lockProduct(facilityID: facilityID, id: productID)
         return .init(revision: next, remainingAllocations: count)
     }
 
