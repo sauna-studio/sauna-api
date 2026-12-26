@@ -18,6 +18,8 @@ public struct InventoryBlock: Sendable, Equatable {
         public let releasedAt: Date
         /// Missing when the block was released without a record.
         public let userID: UUID?
+        /// When the database stored the record. It differs from `releasedAt` if that time was not set by this service.
+        public let recordedAt: Date?
     }
     public let facilityID: UUID
     public let id: UUID
@@ -178,7 +180,7 @@ extension InventoryStore {
             }
             return .init(facilityID: row.facilityID, id: row.id, resourceID: row.resourceID,
                          interval: try .init(startsAt: row.startsAt, endsAt: row.endsAt), registration: registration,
-                         release: row.releasedAt.map { .init(releasedAt: $0, userID: row.releasedBy) })
+                         release: row.releasedAt.map { .init(releasedAt: $0, userID: row.releasedBy, recordedAt: row.releaseRecordedAt) })
         }
     }
 }

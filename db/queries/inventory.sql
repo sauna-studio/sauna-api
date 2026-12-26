@@ -948,6 +948,8 @@ WHERE f.id=sqlc.arg(facility_id)
 -- name: LockManagedFacility :many
 SELECT f.id FROM public.facilities AS f
 WHERE f.id=sqlc.arg(facility_id)
+  -- An older snapshot could miss a hold or block committed during the wait.
+  AND current_setting('transaction_isolation')='read committed'
   AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=f.id
     AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
   AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
@@ -959,7 +961,8 @@ FOR UPDATE OF f;
 
 -- name: InventoryBlocks :many
 SELECT b.facility_id,b.id,b.resource_id,b.starts_at,b.ends_at,b.released_at,
-       r.request_id,r.user_id AS registered_by,r.reason,r.recorded_at AS registered_at,e.user_id AS released_by
+       r.request_id,r.user_id AS registered_by,r.reason,r.recorded_at AS registered_at,e.user_id AS released_by,
+       e.recorded_at AS release_recorded_at
 FROM public.inventory_blocks AS b
 LEFT JOIN public.inventory_block_registrations AS r ON r.facility_id=b.facility_id AND r.block_id=b.id
 LEFT JOIN public.inventory_block_releases AS e ON e.facility_id=b.facility_id AND e.block_id=b.id
@@ -1025,7 +1028,8 @@ WITH affected AS (
            c.product_id,c.product_kind,c.resource_id,c.starts_at,c.ends_at
     FROM public.inventory_blocks AS b
     JOIN public.inventory_claims AS c ON c.facility_id=b.facility_id
-        AND (b.resource_id IS NULL OR c.resource_id=b.resource_id) AND c.starts_at<b.ends_at AND c.ends_at>b.starts_at
+        AND (b.resource_id IS NULL OR c.resource_id=b.resource_id)
+        AND tstzrange(c.starts_at,c.ends_at,'[)') && tstzrange(b.starts_at,b.ends_at,'[)')
     LEFT JOIN public.inventory_hold_claims AS hc ON hc.facility_id=c.facility_id AND hc.claim_id=c.id
     WHERE b.facility_id=sqlc.arg(facility_id) AND b.id=sqlc.arg(block_id)
       AND c.released_at IS NULL AND c.ends_at>statement_timestamp()

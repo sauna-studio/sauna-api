@@ -133,6 +133,8 @@ struct InventoryBlockTests {
 
             let released = try await f.release(block.id)
             #expect(released.release?.userID == f.base.managerID)
+            let ended = try #require(released.release), recorded = try #require(ended.recordedAt)
+            #expect(recorded >= ended.releasedAt && recorded.timeIntervalSince(ended.releasedAt) < 5)
             #expect(try await f.release(as: f.base.staff, block.id) == released)
             #expect(try await f.register(resource: sauna, hours(0, 2), request: request) == released)
             #expect(try await f.records() == [1, 1, 1])
@@ -222,7 +224,7 @@ struct InventoryBlockTests {
             let pending = try #require(try await f.bookings(whole).bookings.first)
             #expect(pending.reservationID == reservation.reservationID && pending.reservationStatus == "pending_payment" && !pending.expired)
 
-            // A staff allocation has no hold. Finished use and other periods are left out.
+            // A staff allocation has no hold.
             let tent = try await f.register(resource: f.resource("First"), hours(200, 201))
             #expect(try await f.bookings(tent).bookings.isEmpty)
             _ = try await f.release(tent.id)
@@ -245,6 +247,63 @@ struct InventoryBlockTests {
             #expect(try await f.bookings(block).bookings.map(\.expired) == [true])
             try await f.execute("UPDATE public.inventory_claims SET released_at=clock_timestamp() WHERE facility_id=\(f.facility)")
             #expect(try await f.bookings(block).bookings.isEmpty)
+        }
+    }
+
+    @Test func aConfirmedBookingHasNoDeadline() async throws {
+        try await withCart(holdLifetime: 300) { f, client in
+            let hold = try await f.hold(client), block = try await f.register(hours(0, 2))
+            _ = try decodeReservation(try await f.reserve(client, hold.holdID))
+            try await f.execute("UPDATE public.reservation_holds SET payment_status='paid' WHERE facility_id=\(f.facility)")
+            try await f.execute("UPDATE public.reservations SET status='confirmed' WHERE facility_id=\(f.facility)")
+            try await f.execute("UPDATE public.inventory_holds SET state='confirmed',created_at='2020-01-01Z',expires_at='2020-01-02Z' WHERE facility_id=\(f.facility)")
+            let booking = try #require(try await f.bookings(block).bookings.first)
+            #expect(booking.holdState == "confirmed" && booking.reservationStatus == "confirmed")
+            #expect(booking.expiresAt == nil && !booking.expired)
+        }
+    }
+
+    @Test func onlyUnfinishedUseInThePeriodOfTheSameFacilityIsAffected() async throws {
+        try await withCart { f, _ in
+            let sauna = try await f.resource("Sauna"), foreign = UUID()
+            try await f.execute("INSERT INTO public.product_offerings SELECT \(f.base.facilityB),\(f.base.onlyB),'private_sauna',4,60,240,0,0")
+            try await f.execute("INSERT INTO public.inventory_resources(facility_id,id,kind,name,capacity,enabled) VALUES (\(f.base.facilityB),\(foreign),'sauna','Foreign',4,true)")
+            try await f.execute("INSERT INTO public.inventory_product_resources VALUES (\(f.base.facilityB),\(f.base.onlyB),'private_sauna',\(foreign),'sauna')")
+            let now = (Date().timeIntervalSince1970 / 60).rounded(.down) * 60
+            func claim(_ start: Double, _ end: Double, expires: Double? = nil) async throws -> UUID {
+                let id = UUID(), from = Date(timeIntervalSince1970: now + start * 3600), to = Date(timeIntervalSince1970: now + end * 3600)
+                try await f.execute("""
+                    INSERT INTO public.inventory_claims(facility_id,id,product_id,product_kind,resource_id,resource_capacity,starts_at,ends_at,seat_slots)
+                    VALUES (\(f.facility),\(id),\(f.shared),'shared_sauna',\(sauna),4,\(from),\(to),'[0,1)')
+                    """)
+                if let expires {
+                    try await f.execute("INSERT INTO public.inventory_hold_expirations VALUES (\(f.facility),\(id),\(Date(timeIntervalSince1970: now + expires * 3600)))")
+                }
+                return id
+            }
+            // The closure runs from three hours ago until three hours from now.
+            _ = try await claim(-5, -3)
+            _ = try await claim(-2, -1)
+            let current = try await claim(-1, 1), stale = try await claim(1, 2, expires: -1), waiting = try await claim(2, 3, expires: 1)
+            _ = try await claim(3, 4)
+            let period = try InventoryInterval(startsAt: Date(timeIntervalSince1970: now - 10800), endsAt: Date(timeIntervalSince1970: now + 10800))
+            try await f.execute("""
+                INSERT INTO public.inventory_claims(facility_id,product_id,product_kind,resource_id,resource_capacity,starts_at,ends_at,seat_slots)
+                VALUES (\(f.base.facilityB),\(f.base.onlyB),'private_sauna',\(foreign),4,\(period.startsAt),\(period.endsAt),'(,)')
+                """)
+            let block = try await f.register(period)
+            let found = try await f.bookings(block).bookings
+            #expect(Set(found.map(\.id)) == [current, stale, waiting])
+            #expect(found.filter(\.expired).map(\.id) == [stale])
+            #expect(found.first { $0.id == current }?.expiresAt == nil)
+
+            let owner = f.base.owner, inventory = f.inventory(owner)
+            let other = try await inventory.registerBlock(facilityID: f.base.facilityB, resourceID: nil, interval: period, reason: .flood,
+                                                          requestID: UUID(), csrfToken: owner.session.csrfToken)
+            let affected = try await inventory.blockedBookings(facilityID: f.base.facilityB, blockID: other.id)
+            #expect(affected.bookings.flatMap(\.allocations).map(\.resourceID) == [foreign])
+            // The manager of A cannot reach it, even through their own facility.
+            await rejects(.notAvailable) { try await f.bookings(other) }
         }
     }
 
