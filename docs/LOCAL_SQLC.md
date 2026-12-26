@@ -2,14 +2,14 @@
 
 ## Coverage
 
-Production SQL is inventoried in Sources. There are 154 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
+Production SQL is inventoried in Sources. There are 156 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
 
 | Namespace | Target | Statements | Source |
 | --- | --- | ---: | --- |
 | AuthQueries | SaunaAPIIdentity | 55 | db/queries/auth.sql |
-| FacilityQueries | SaunaAPIDatabase | 3 | db/queries/facility.sql |
+| FacilityQueries | SaunaAPIDatabase | 4 | db/queries/facility.sql |
 | CatalogQueries | SaunaAPIDatabase | 12 | db/queries/catalog.sql |
-| InventoryQueries | SaunaAPIDatabase | 84 | db/queries/inventory.sql |
+| InventoryQueries | SaunaAPIDatabase | 85 | db/queries/inventory.sql |
 
 AuthQueries includes BEGIN, COMMIT and ROLLBACK. The existing connection layer still owns their ordering, cancellation and cleanup. Generating these fixed statements does not generate a new transaction manager.
 
@@ -55,7 +55,7 @@ The existing authQuery, account locks, lease, rollback and timeout paths execute
 
 ## Nullable inference limits
 
-sqlc1.31.1 incorrectly marks nested LEFT JOIN catalog sentinel columns and unbounded int4range lower/upper results as NOT NULL. These queries contain `sqlc-swift-nullable:` projection annotations. The emitter only relaxes named output columns to Optional. It rejects unknown or duplicate fields and fails if sqlc already reports the field nullable, forcing an obsolete annotation to be removed. Parameter types and SQL execution are not weakened.
+sqlc1.31.1 incorrectly marks nested LEFT JOIN catalog and facility sentinel columns and unbounded int4range lower/upper results as NOT NULL. These queries contain `sqlc-swift-nullable:` projection annotations. The emitter only relaxes named output columns to Optional. It rejects unknown or duplicate fields and fails if sqlc already reports the field nullable, forcing an obsolete annotation to be removed. Parameter types and SQL execution are not weakened.
 
 [Issue101](https://github.com/sauna-studio/sauna-api/issues/101) tracks this workaround, its upstream recheck trigger and removal conditions. Regressions cover actual empty staff catalogs, whole-resource allocation/read/release, shared seats and emitter mutation cases. Do not replace NULL with a default or rewrite authorization semantics to accommodate inference.
 

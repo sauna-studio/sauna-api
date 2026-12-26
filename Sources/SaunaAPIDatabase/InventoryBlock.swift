@@ -136,10 +136,7 @@ extension InventoryStore {
         guard (1...100).contains(limit) else { throw InventoryError.invalidInput }
         if let after { _ = try await block(facilityID: facilityID, id: after) }
         let found = try await readBlocks(facilityID: facilityID, interval: interval, after: after, limit: limit + 1)
-        // No rows could also mean that access ended.
-        let member = try await query(InventoryQueries.readableFacility(facilityID: facilityID, subjectID: subjectID,
-            sessionHash: sessionHash, origin: origin))
-        guard try await !member.collect().isEmpty else { throw InventoryError.notAvailable }
+        try await requireReader(facilityID)
         let blocks = Array(found.prefix(limit))
         return .init(blocks: blocks, next: found.count > limit ? blocks.last?.id : nil)
     }
@@ -162,6 +159,13 @@ extension InventoryStore {
         }
         let listed = Array(bookings.prefix(limit))
         return .init(bookings: listed, next: bookings.count > limit ? listed.last?.id : nil)
+    }
+
+    /// Call after a read. No rows could also mean that access ended.
+    func requireReader(_ facilityID: UUID) async throws {
+        let member = try await query(InventoryQueries.readableFacility(facilityID: facilityID, subjectID: subjectID,
+            sessionHash: sessionHash, origin: origin))
+        guard try await !member.collect().isEmpty else { throw InventoryError.notAvailable }
     }
 
     private func block(facilityID: UUID, id: UUID) async throws -> InventoryBlock {
