@@ -15,6 +15,8 @@ public struct ServiceAPI: APIProtocol {
     let inventoryHoldLifetimeSeconds: Int?
     let checkoutGateway: (any CheckoutGateway)?
     let cancellationConnection: CustomerCancellationConnection?
+    let historyConnection: CustomerCancellationConnection?
+    let offersHoldCancellation: Bool
 
     /// The availability override is dependency injection for tests, not a public route or environment switch.
     public init(isAvailable: Bool = true, authenticationClient: PostgresClient? = nil,
@@ -31,7 +33,9 @@ public struct ServiceAPI: APIProtocol {
                  assertionClient: PasskeyAssertionClient? = nil,
                  cartQuoteLifetimeSeconds: Int? = nil, inventoryHoldLifetimeSeconds: Int? = nil,
                  checkoutGateway: (any CheckoutGateway)?,
-                 cancellationConnection: CustomerCancellationConnection? = nil) {
+                 cancellationConnection: CustomerCancellationConnection? = nil,
+                 reservationHistory: CustomerCancellationConnection? = nil,
+                 offersHoldCancellation: Bool = true) {
         self.isAvailable = isAvailable
         self.authenticationClient = authenticationClient
         self.assertionClient = assertionClient
@@ -39,6 +43,9 @@ public struct ServiceAPI: APIProtocol {
         self.inventoryHoldLifetimeSeconds = inventoryHoldLifetimeSeconds
         self.checkoutGateway = checkoutGateway
         self.cancellationConnection = cancellationConnection
+        // Reading the history alone must not enable cancellation requests.
+        historyConnection = reservationHistory ?? cancellationConnection
+        self.offersHoldCancellation = offersHoldCancellation
     }
 
     public func getHealth(_ input: Operations.GetHealth.Input) async throws -> Operations.GetHealth.Output {

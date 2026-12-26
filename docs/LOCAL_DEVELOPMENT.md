@@ -104,6 +104,24 @@ env -u PGPASSWORD_FILE swift test --force-resolved-versions
 
 DB を使う Swift 試験では、上記の2回の `local_integration_db.py` がそれぞれ専用ポート 55433 で新しい VM を起動します。データの後始末に必要な権限は[通常の試験用 VM](LOCAL_MIGRATIONS.md) に限って追加します。既存の 55432 には試験データを入れません。Containerfile の Linux テスト工程には DB パスワードを渡さず、Linux API の実行時の接続は上記の同一 VM で別途検証します。
 
+## 予約履歴の専用接続
+
+[#241](https://github.com/sauna-studio/sauna-api/issues/241) では、[決済後も含む予約履歴](PENDING_RESERVATIONS.md#決済後も含む予約履歴を読む)を実行ファイルから返すために、施設1件の専用接続を設定できます。3項目をすべて指定し、`SAUNA_LOCAL_AUTH=1` と併用します。
+
+| 環境変数 | 内容 |
+| --- | --- |
+| `SAUNA_HISTORY_PASSWORD_FILE` | 専用ログインのファイルの絶対パス。`sauna-integration-db-` で始まる0700のディレクトリ直下の `cancellation-password`（0600） |
+| `SAUNA_HISTORY_FACILITY_ID` | ログインに登録された施設の UUID |
+| `SAUNA_HISTORY_RUN_ID` | 使い捨て DB の実行 ID（小文字の UUID） |
+
+接続先は `127.0.0.1:55433` の `sauna_cancellation_worker_test` に限ります。この DB と認証情報は `local_integration_db.py --cancellation-worker` が毎回作り、終了時に破棄します。`sauna_local`、ほかの使い捨て DB、リモートは指定できません。これらには関数とロールを設置していないためです。既存 DB への導入は、別途承認を得て行います。
+
+HTTP を始める前に、両方の接続の DB、実行 ID、ロール、権限と、専用ログインが指定の施設を読めることを確認します。一部だけの指定、一致しない値、期限切れ処理や署名検証用の接続との併用では起動しません。
+
+この DB は履歴の確認に必要な権限だけを通常接続に与えています。仮押さえの取消を実行できないため、`cancel_hold` も案内しません。署名検証用の接続がなく Passkey ではログインできないので、準備時に作る合成セッションで確認します。
+
+専用ログインは取消の受付にも使うロールで、DB では受付の関数も実行できます。実行ファイルは履歴だけを有効にし、取消の試算・申請・照会には503を返します。履歴だけを許すロールの分離は、既存 DB への導入時に検討します。
+
 ## 施設境界の次の設計
 
 業務entityはfacility_idを明示し、施設内entity参照は(facility_id,id)の複合unique/FKで越境を防ぐ。user identityは施設membershipと分離する。UUIDは識別子であり認可の代替にしない。複合PK/FKのDB制約とappのDDL権限分離はローカル実装・検証済み。Swift施設アクセス層は[ローカル認証基盤](LOCAL_IDENTITY.md)を参照する。認証済sessionによるHTTP施設認可は後続Issueで実装する。

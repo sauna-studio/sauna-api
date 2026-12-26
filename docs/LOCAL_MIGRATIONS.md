@@ -237,7 +237,7 @@ psql -X -w --single-transaction --set=ON_ERROR_STOP=1 \
 
 受領試験用のログインはこの使い捨て環境に限る。確定済みの予約と決済の照合に必要な列を読み、通知の7列だけを追加できる。既存のロック処理には施設、仮押さえ、予約、決済試行の各1列に UPDATE 権限が必要で、実際にその列を更新できる権限でもある。認証・申請・送信・解放の権限は与えない。本番用のロール設計や外部との疎通検証は含まない。
 
-[#237](https://github.com/sauna-studio/sauna-api/issues/237) の[履歴の試験](../Tests/SaunaAPIServerTests/ReservationHistoryDatabaseTests.swift) は、受理の前と全処理の後に実 HTTP で読む。21件のページ送り、明細、他人・別施設・下書き・存在しない ID の非開示、セッションと鍵の失効、行ロックの待機上限、決済の設定と条件による操作の有無、取消後の返金待ち・返金不要・返金済みを確認する。通常・送信・解放・受領のログインと別施設の要求が関数を実行できないことも調べる。
+[#237](https://github.com/sauna-studio/sauna-api/issues/237) の[履歴の試験](../Tests/SaunaAPIServerTests/ReservationHistoryDatabaseTests.swift) は、受理の前と全処理の後に実 HTTP で読む。21件のページ送り、明細、他人・別施設・下書き・存在しない ID の非開示、セッションと鍵の失効、行ロックの待機上限、決済の設定と条件による操作の有無、取消後の返金待ち・返金不要・返金済みを確認する。通常・送信・解放・受領のログインと別施設の要求が関数を実行できないことも調べる。[#241](https://github.com/sauna-studio/sauna-api/issues/241) の[実行ファイルの試験](../Tests/SaunaAPIServerTests/HistoryExecutableTests.swift)は、同じ DB に接続した実際のプロセスで履歴を読み、取消の3つの経路が503のままで受理を記録しないこと、実行 ID・施設・パスワードの不一致で HTTP を始めずに終了することを確認する。
 
 申請・送信・解放・通知再送と履歴の試験が完了してから、今回の実行 ID を含む完了記録を1件出力する。
 

@@ -62,13 +62,15 @@ struct CancellationWorkerDatabaseTests {
                     group.addTask { await client.run(); return false }
                 }
                 group.addTask {
-                    try await CancellationScenarios(app: app, writer: writer, peer: peer,
+                    let scenarios = CancellationScenarios(app: app, writer: writer, peer: peer,
                         sender: sender, observer: observer, release: release, concurrent: concurrent,
-                        receiver: receiver, run: run, sessions: sessions).verify()
+                        receiver: receiver, run: run, sessions: sessions)
+                    try await scenarios.verifyHistoryExecutable(customerFile: customerPath, historyFile: workerPath)
+                    try await scenarios.verify()
                     return true
                 }
                 group.addTask {
-                    try await Task.sleep(for: .seconds(30))
+                    try await Task.sleep(for: .seconds(60))
                     throw LocalDatabaseError.unavailable
                 }
                 defer { group.cancelAll() }

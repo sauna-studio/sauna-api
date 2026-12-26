@@ -5,6 +5,8 @@ public import PostgresNIO
 #if canImport(Darwin)
 import Darwin
 #else
+// Some Linux builds attribute stat to CDispatch instead of CoreFoundation (Issue243).
+import CDispatch
 import CoreFoundation
 import Glibc
 #endif
@@ -37,9 +39,11 @@ public struct LocalDatabaseConfiguration: Sendable, CustomStringConvertible, Cus
               !portValue.isEmpty, portValue.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
               let port = Int(portValue), (1...65535).contains(port),
               (environment["PGUSER"] ?? "sauna_app") == "sauna_app",
-              ["sauna_local", "sauna_atlas_replay", "sauna_employment_worker_test"].contains(database),
+              ["sauna_local", "sauna_atlas_replay", "sauna_employment_worker_test",
+               CustomerHistoryClient.database].contains(database),
               let path = environment["PGPASSWORD_FILE"], path.hasPrefix("/"), !path.contains("\0"),
-              URL(fileURLWithPath: path).lastPathComponent.lowercased() != "assertion-password" else {
+              !["assertion-password", CustomerHistoryClient.passwordFile].contains(
+                  URL(fileURLWithPath: path).lastPathComponent.lowercased()) else {
             throw LocalDatabaseError.invalidConfiguration
         }
         do {
@@ -97,7 +101,7 @@ public struct LocalDatabaseConfiguration: Sendable, CustomStringConvertible, Cus
         default: throw LocalDatabaseError.invalidConfiguration
         }
         do {
-            let secret = try Self.assertionPassword(in: directory)
+            let secret = try Self.dedicatedPassword("assertion-password", in: directory)
             guard secret != password else { throw LocalDatabaseError.invalidConfiguration }
             let pool = connection(username: "sauna_assertion", password: secret, timeout: .seconds(2))
             return PasskeyAssertionClient(application: application, pool: pool, database: database, runID: runID ?? "")
@@ -106,7 +110,36 @@ public struct LocalDatabaseConfiguration: Sendable, CustomStringConvertible, Cus
         }
     }
 
-    private static func assertionPassword(in directory: URL) throws -> String {
+    /// Only the disposable database has the history functions. Installing them in
+    /// a persistent database needs separate approval, so no other target is allowed.
+    package func makeHistoryClient(for application: PostgresClient,
+                                   environment: [String: String]) throws -> CustomerHistoryClient? {
+        typealias Setting = CustomerHistoryClient.Setting
+        guard CustomerHistoryClient.isRequested(environment) else { return nil }
+        guard host == "127.0.0.1", port == 55433, database == CustomerHistoryClient.database,
+              let path = environment[Setting.passwordFile.rawValue],
+              let facility = environment[Setting.facilityID.rawValue], let runID = environment[Setting.runID.rawValue],
+              path.hasPrefix("/"), path.hasSuffix("/" + CustomerHistoryClient.passwordFile), !path.contains("\0"),
+              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+              let facilityID = UUID(uuidString: facility), facilityID.uuidString == facility.uppercased(),
+              UUID(uuidString: runID)?.uuidString.lowercased() == runID else {
+            throw LocalDatabaseError.invalidConfiguration
+        }
+        let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+        guard directory.lastPathComponent.hasPrefix("sauna-integration-db-") else {
+            throw LocalDatabaseError.invalidConfiguration
+        }
+        do {
+            let secret = try Self.dedicatedPassword(CustomerHistoryClient.passwordFile, in: directory)
+            guard secret != password else { throw LocalDatabaseError.invalidConfiguration }
+            let pool = connection(username: CustomerHistoryClient.login, password: secret, timeout: .seconds(2))
+            return CustomerHistoryClient(application: application, pool: pool, facilityID: facilityID, runID: runID)
+        } catch {
+            throw LocalDatabaseError.invalidConfiguration
+        }
+    }
+
+    private static func dedicatedPassword(_ name: String, in directory: URL) throws -> String {
         let parent = unsafe open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard parent >= 0 else { throw LocalDatabaseError.invalidConfiguration }
         defer { _ = close(parent) }
@@ -114,7 +147,7 @@ public struct LocalDatabaseConfiguration: Sendable, CustomStringConvertible, Cus
         guard unsafe fstat(parent, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o7777 == 0o700 else {
             throw LocalDatabaseError.invalidConfiguration
         }
-        let fd = unsafe openat(parent, "assertion-password", O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        let fd = unsafe openat(parent, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw LocalDatabaseError.invalidConfiguration }
         defer { _ = close(fd) }
         guard unsafe fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_nlink == 1,
