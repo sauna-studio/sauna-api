@@ -376,8 +376,26 @@ class MigrationPolicyTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual([line.strip() for line in script.splitlines() if 'public.inventory_block' in line], expected)
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'inventory_block_' in line],
-                         ['GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases TO sauna_app;\' '
+                         ['GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases, public.product_price_changes TO sauna_app;\' '
                           '>> "$run_dir/grants.log" 2>&1'])
+
+    def test_price_changes_are_append_only_in_all_three_setups(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        self.assertEqual(migrations.PRICE_TABLES, ('product_price_changes',))
+        table, columns = 'public.product_price_changes', 'facility_id, product_id, revision, user_id, currency, previous_minor, price_minor'
+        expected = [
+            f'REVOKE ALL ON {table} FROM PUBLIC, sauna_app;',
+            f'REVOKE ALL ({columns}, recorded_at) ON {table} FROM PUBLIC, sauna_app;',
+            f'GRANT SELECT ON {table} TO sauna_app;',
+            f'GRANT INSERT ({columns}) ON {table} TO sauna_app;',
+        ]
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                self.assertEqual([line.strip() for line in script.splitlines() if table in line], expected)
+        self.assertEqual(sum(table in line for line in fixture.splitlines()), 1)
 
     def test_workspace_link_history_is_append_only_and_verification_is_separate(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:

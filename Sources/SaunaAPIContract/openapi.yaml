@@ -1463,6 +1463,101 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/products/{productID}/price:
+    get:
+      operationId: staffGetProductPrice
+      tags: [ProductCatalog]
+      summary: Read the current unit price
+      description: >-
+        Owners, managers and staff may read. Unknown and foreign products share a fixed 404.
+        Query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      responses:
+        '200':
+          description: The current price and its revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductPrice'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+    put:
+      operationId: staffChangeProductPrice
+      tags: [ProductCatalog]
+      summary: Change the unit price that the person saw
+      description: >-
+        Owners and managers only. Send the price and revision from the last read. If either is no longer
+        current, nothing changes and the reply is 409. The new price applies to quotes that read it afterwards.
+        Older quotes that contain the product can no longer be held. Existing holds, reservations and payments
+        keep their saved prices. The same price returns the current state without a new entry. After a lost
+        reply, read the price again. Do not resend automatically. The currency cannot be changed.
+        Query parameters, an Idempotency-Key and unknown or duplicate JSON keys are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProductPriceRequest'}
+      responses:
+        '200':
+          description: The price after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductPrice'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: The price or revision is no longer the one that was read. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/products/{productID}/price-changes:
+    get:
+      operationId: staffListPriceChanges
+      tags: [ProductCatalog]
+      summary: List recorded price changes, newest first
+      description: >-
+        Owners, managers and staff may read. The reply does not say who made a change. An empty list does not
+        prove that the price never changed. Pass next as before to read older entries. Unknown and duplicate
+        query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+      - {name: before, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 2147483647}}
+      responses:
+        '200':
+          description: One page of changes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductPriceChangePage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /facilities/{facilityID}/cart-quotes:
     post:
       operationId: createCartQuote
@@ -2325,6 +2420,45 @@ components:
       minLength: 20
       maxLength: 20
       pattern: '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:00Z$'
+    ProductPrice:
+      type: object
+      additionalProperties: false
+      required: [currency, unitPriceMinor, revision]
+      properties:
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        unitPriceMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        revision: {type: integer, minimum: 0, maximum: 2147483647, description: Number of the newest recorded change. 0 without changes.}
+        matchesHistory:
+          type: boolean
+          description: Whether the newest recorded change has this price. Missing without changes. False shows an unrecorded change.
+    ProductPriceRequest:
+      type: object
+      additionalProperties: false
+      required: [unitPriceMinor, expectedUnitPriceMinor, expectedRevision]
+      properties:
+        unitPriceMinor: {type: string, minLength: 1, maxLength: 10, pattern: '^(0|[1-9][0-9]{0,8}|1000000000)$'}
+        expectedUnitPriceMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        expectedRevision: {type: integer, minimum: 0, maximum: 2147483646}
+    ProductPriceChange:
+      type: object
+      additionalProperties: false
+      required: [revision, currency, previousMinor, priceMinor, recordedAt, followsPrevious]
+      properties:
+        revision: {type: integer, minimum: 1, maximum: 2147483647}
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        previousMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        priceMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        recordedAt: {$ref: '#/components/schemas/RecordedInstant'}
+        followsPrevious:
+          type: boolean
+          description: False when the price changed without a record since the preceding entry.
+    ProductPriceChangePage:
+      type: object
+      additionalProperties: false
+      required: [changes]
+      properties:
+        changes: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ProductPriceChange'}}
+        next: {type: integer, minimum: 1, maximum: 2147483647}
     StaffFacility:
       type: object
       additionalProperties: false

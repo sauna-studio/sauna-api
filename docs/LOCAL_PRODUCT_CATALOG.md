@@ -6,7 +6,7 @@
 
 既存`products.published`だけを商品の公開状態の正本とする。`product_offerings`は施設/商品に一対一で、kind・定員・最小/最大利用分数・最小/最大泊数を保持する。既存商品の条件を推測してbackfillせず、新tableは空から始める。publishedがtrueでも条件未設定の商品は公開しない。
 
-productsの(facility_id,id,kind)にunique constraintを追加し、offeringの同じ三要素から複合FKで参照する。kindを単にコピーすると宿泊条件と商品区分がずれるため、offeringがある商品のkind変更はDBが拒否する。kindの変更・商品の作成/価格設定は今回のAPIに含めない。
+productsの(facility_id,id,kind)にunique constraintを追加し、offeringの同じ三要素から複合FKで参照する。kindを単にコピーすると宿泊条件と商品区分がずれるため、offeringがある商品のkind変更はDBが拒否する。kindの変更と商品の作成はAPIに含めない。単価は[別の操作](#単価の変更と履歴)で変更する。
 
 定員と利用分数は正のPostgreSQL integer、最大利用分数は最小以上。宿泊テントの泊数は正で最大が最小以上、他三種類は両方0。最大2147483647はDB表現の技術的上限であり、施設の販売上限ではない。定員は在庫台数・同時販売可能数ではない。利用分数と泊数は独立した設定範囲で、泊数×24時間、check-in/out、DSTや営業枠の判定を実装したとは扱わない。
 
@@ -28,6 +28,25 @@ OpenAPIが正本。公開projectionは施設/商品ID、名前、区分、publis
 staff readは現在のowner/manager/staffだけにdraft/published filterを提供する。PUTは現在のowner/managerと有効staff session、厳密なOrigin、CSRFを要求する。bodyにはkind、capacity、minimum/maximumDurationMinutes、minimum/maximumNights、publishedをすべて指定する。kindは現在の商品rowと一致することを要求し、clientから変更できない。未知・重複JSON keyを拒否する。
 
 PUTは認可済みproductをlockし、条件upsertと既存published flagの更新を一つのSQL/transactionで行う。不正条件・区分不一致・権限不足で公開状態だけを変更しない。各statementに施設membership/roleとsession/credentialの現在性を含める。10秒deadlineは所有leaseだけをcloseし、COMMIT前のcancelで条件・公開状態の両方をrollbackする。READ COMMITTEDの進行中statementと同時失効は大域的に直列化せず、COMMIT時のcancel/応答喪失は結果不明となり得る。
+
+## 単価の変更と履歴
+
+[#250](https://github.com/sauna-studio/sauna-api/issues/250) の操作です。設計は [ADR-0056](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0056-product-price-changes.md) にあります。パスの先頭は `/staff/facilities/{facilityID}/products/{productID}` です。
+
+| 操作 | 実行できる人 | 結果 |
+| --- | --- | --- |
+| `GET /price` | owner、manager、staff | 現在の単価、通貨、版番号 |
+| `PUT /price` | owner、manager（CSRF が必要） | 変更後の単価と版番号 |
+| `GET /price-changes` | owner、manager、staff | 変更の履歴。新しい順に1〜100件 |
+
+- 変更では、読み取った単価と版番号を `expectedUnitPriceMinor` と `expectedRevision` に入れます。どちらかが現在の値と違えば409を返し、何も変更しません。
+- 金額は最小通貨単位の十進文字列で、上限は1,000,000,000です。通貨は変更できません。
+- 応答を失ったら、単価を読み直して確かめます。変更が済んでいれば、同じ要求は409になります。
+- 新しい単価は、変更後に価格を読んだ見積もりから使います。その商品を含む古い見積もりは仮押さえに使えません。変更前の仮押さえ、予約、決済の価格は変わりません。
+- `matchesHistory` が `false` なら、最新の履歴の後に記録のない変更があります。履歴の `followsPrevious` が `false` なら、一つ前の履歴との間に記録のない変更があります。履歴がないことや、両方が `true` であることは、記録のない変更がなかった証明にはなりません。
+- 変更者は DB に残りますが、応答には含めません。
+
+0円の商品だけの予約は決済を始められず、確定できません。決済先が受け付けない少額の合計の扱いは [#251](https://github.com/sauna-studio/sauna-api/issues/251) で検討します。
 
 ## ローカル検証
 

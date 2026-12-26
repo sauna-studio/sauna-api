@@ -112,7 +112,7 @@ extension ServiceAPI {
                      expiresAt: try booking.expiresAt.map(recordedInstant), expired: booking.expired, allocations: allocations)
     }
 
-    private func recordedInstant(_ date: Date) throws -> String {
+    func recordedInstant(_ date: Date) throws -> String {
         // The database allows any finite time. One row beyond four-digit years must not hide the others.
         let seconds = min(max(date.timeIntervalSince1970, -62_135_596_800), 253_402_300_799)
         return try CancellationWire.acceptedAt(Int64((seconds * 1_000_000).rounded()))

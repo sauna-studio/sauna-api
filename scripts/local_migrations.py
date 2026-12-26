@@ -30,6 +30,7 @@ SCRATCH = {'sauna_atlas_dev', 'sauna_atlas_replay'}
 AVAILABILITY_TABLES = ('product_sales_rules', 'product_openings')
 BLOCK_TABLES = ('inventory_blocks', 'inventory_block_registrations', 'inventory_block_releases')
 HOLD_TABLES = ('inventory_holds', 'inventory_hold_claims', 'inventory_hold_expirations')
+PRICE_TABLES = ('product_price_changes',)
 QUOTE_TABLES = ('cart_quotes', 'cart_quote_items')
 RESERVATION_LINKS = ('reservation_holds', 'reservation_item_positions')
 CANCELLATION_HISTORY = ('reservation_cancellations', 'cancellation_refund_starts',
@@ -44,7 +45,7 @@ CHECKOUT_TABLES = ('checkout_attempts', 'checkout_completion_observations', 'che
 PASSKEY_TABLES = ('webauthn_challenges', 'passkey_credentials', 'passkey_request_windows')
 WORKSPACE_LINK_TABLES = ('workspace_link_intents', 'workspace_link_consumptions',
                          'workspace_link_authorizations', 'workspace_link_handoffs')
-TABLES = WORKSPACE_LINK_TABLES + PASSKEY_TABLES + AVAILABILITY_TABLES + BLOCK_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
+TABLES = WORKSPACE_LINK_TABLES + PASSKEY_TABLES + AVAILABILITY_TABLES + BLOCK_TABLES + PRICE_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
 
 
 def guard(base='HEAD', directory=MIGRATIONS):
@@ -185,7 +186,7 @@ def guard_refund_upgrade():
 def grant_app(database='sauna_local'):
     db.configure_role()
     audit = 'public.workspace_employment_revocation_audit'
-    names = ', '.join('public.' + name for name in TABLES if name not in WORKSPACE_LINK_TABLES + PASSKEY_TABLES + AVAILABILITY_TABLES + BLOCK_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY and 'public.' + name != audit)
+    names = ', '.join('public.' + name for name in TABLES if name not in WORKSPACE_LINK_TABLES + PASSKEY_TABLES + AVAILABILITY_TABLES + BLOCK_TABLES + PRICE_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY and 'public.' + name != audit)
     availability = ', '.join('public.' + name for name in AVAILABILITY_TABLES)
     quotes = ', '.join('public.' + name for name in QUOTE_TABLES)
     holds = ', '.join('public.' + name for name in HOLD_TABLES)
@@ -204,6 +205,10 @@ GRANT SELECT ON public.inventory_blocks, public.inventory_block_registrations, p
 GRANT INSERT (facility_id, id, resource_id, starts_at, ends_at), UPDATE (released_at) ON public.inventory_blocks TO sauna_app;
 GRANT INSERT (facility_id, block_id, request_id, user_id, reason) ON public.inventory_block_registrations TO sauna_app;
 GRANT INSERT (facility_id, block_id, released_at, user_id) ON public.inventory_block_releases TO sauna_app;
+REVOKE ALL ON public.product_price_changes FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor, recorded_at) ON public.product_price_changes FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.product_price_changes TO sauna_app;
+GRANT INSERT (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor) ON public.product_price_changes TO sauna_app;
 REVOKE ALL ON {quotes} FROM PUBLIC, sauna_app;
 GRANT SELECT, INSERT ON {quotes} TO sauna_app;
 REVOKE ALL ON {holds} FROM PUBLIC, sauna_app;
