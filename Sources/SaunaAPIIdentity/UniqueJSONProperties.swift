@@ -93,11 +93,16 @@ private struct UniqueJSONProperties {
 
 package enum AuthenticationTransportBody {
     case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote, inventoryHold, reservation, checkout
-    case cancellationPreview, cancellationRequest, cancellationReceipt, inventoryBlock, productPrice
+    case cancellationPreview, cancellationRequest, cancellationReceipt, inventoryBlock, productPrice, productSchedule
 }
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
-    let integers = shape == .productPrice ? [["expectedRevision"]] : []
+    let integers: [[String]] = switch shape {
+    case .productPrice: [["expectedRevision"]]
+    case .productSchedule: [["expectedRevision"], ["rule", "slotMinutes"], ["rule", "checkInMinute"], ["rule", "checkOutMinute"],
+                            ["days", "opensMinute"], ["days", "closesMinute"]]
+    default: []
+    }
     try rejectDuplicateJSONProperties(data, maximumBytes: 131_072, unsignedIntegersAt: integers)
     guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         throw PasskeyVerificationError.invalidInput
@@ -108,6 +113,18 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     case .cancellationRequest: allowed = ["reservationID", "currency", "feeMinor", "refundMinor"]
     case .cancellationReceipt: allowed = ["reservationID", "requestID"]
     case .productPrice: allowed = ["unitPriceMinor", "expectedUnitPriceMinor", "expectedRevision"]
+    case .productSchedule:
+        // Codable would read null as omitted, and ignore hours that contradict a closed day.
+        let rule: Set<String> = ["slotMinutes", "checkInMinute", "checkOutMinute"]
+        if let value = object["rule"] {
+            guard let value = value as? [String: Any], Set(value.keys).isSubset(of: rule) else { throw PasskeyVerificationError.invalidInput }
+        }
+        if let value = object["days"] {
+            guard let days = value as? [[String: Any]], (1...366).contains(days.count), days.allSatisfy({
+                Set($0.keys) == ($0["status"] as? String == "closed" ? ["day", "status"] : ["day", "status", "opensMinute", "closesMinute"])
+            }) else { throw PasskeyVerificationError.invalidInput }
+        }
+        allowed = ["expectedRevision", "rule", "days"]
     case .inventoryBlock: allowed = ["scope", "resourceID", "startsAt", "endsAt", "reason"]
     case .checkout: allowed = ["reservationID"]
     case .reservation: allowed = ["holdID"]

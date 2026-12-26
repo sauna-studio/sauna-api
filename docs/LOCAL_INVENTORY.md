@@ -19,7 +19,7 @@ HTTP/UI、公開空き状況、利用者予約、hold期限、複数商品hold�
 
 ## 設備停止と臨時閉鎖
 
-[ADR-0055](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0055-inventory-block-management.md) に沿って、`InventoryService` と[スタッフ用の HTTP](LOCAL_FACILITY_HTTP.md#設備停止と影響する予約)で停止を扱います。管理画面はまだありません。
+[ADR-0055](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0055-inventory-block-management.md) に沿って、`InventoryService` と[スタッフ用の HTTP](LOCAL_FACILITY_HTTP.md#設備停止と影響する予約)で停止を扱います。[管理画面](https://github.com/sauna-studio/sauna-admin-web/blob/main/docs/LOCAL_DEVELOPMENT.md#equipment-stops)からも停止を登録・解除できます。
 
 | 操作 | 実行できる人 | 結果 |
 | --- | --- | --- |

@@ -96,6 +96,11 @@ struct CartFixture: Sendable {
         try await execute("DELETE FROM public.inventory_blocks WHERE facility_id IN (\(facility),\(base.facilityB))")
         try await execute("DELETE FROM public.inventory_product_resources WHERE facility_id IN (\(facility),\(base.facilityB))")
         try await execute("DELETE FROM public.inventory_resources WHERE facility_id IN (\(facility),\(base.facilityB))")
+        for table in ["product_rule_changes", "product_day_changes", "product_schedule_changes"] {
+            try await execute(.init(unsafeSQL: "DELETE FROM public.\(table) WHERE facility_id=$1", binds: {
+                var binds = PostgresBindings(); binds.append(facility); return binds
+            }()))
+        }
         try await execute("DELETE FROM public.product_openings WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.product_sales_rules WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.product_price_changes WHERE facility_id IN (\(facility),\(base.facilityB))")

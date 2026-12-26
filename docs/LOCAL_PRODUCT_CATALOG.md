@@ -48,6 +48,29 @@ PUTは認可済みproductをlockし、条件upsertと既存published flagの更�
 
 0円の商品だけの予約は決済を始められず、確定できません。決済先が受け付けない少額の合計の扱いは [#251](https://github.com/sauna-studio/sauna-api/issues/251) で検討します。
 
+## 営業日と販売規則の変更と履歴
+
+[#254](https://github.com/sauna-studio/sauna-api/issues/254) の操作です。設計は [ADR-0057](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0057-product-schedule-changes.md) にあります。パスの先頭は `/staff/facilities/{facilityID}/products/{productID}` です。
+
+| 操作 | 実行できる人 | 結果 |
+| --- | --- | --- |
+| `GET /schedule?from&through` | owner、manager、staff | 商品の種別、版番号、今日の日付、規則、期間内の営業日。期間は両端を含め366日以内 |
+| `POST /schedule-changes` | owner、manager（CSRF が必要） | 変更後の版番号と、残っている割当の件数 |
+| `GET /schedule-changes` | owner、manager、staff | 変更の履歴。新しい順に1〜10件 |
+
+- 変更では、読み取った版番号を `expectedRevision` に入れます。現在の番号と違えば409を返し、何も変更しません。
+- `rule` と `days` のどちらか、または両方を指定します。両方を指定すると、まとめて反映します。
+- `days` は1〜366日です。各日付に `status` を付けます。`open` には `opensMinute` と `closesMinute` が必要で、`closed` には付けられません。時刻は日本時間の0時からの分で、閉店は翌日0時を表す1440までです。
+- 指定しない日付は変わりません。`GET /schedule` に出ない日付は休業です。過去の日付は変更できません。
+- `rule` は、貸切・共用サウナでは `slotMinutes`、宿泊テントでは `checkInMinute` と `checkOutMinute` です。日帰りテントでは `{}` を指定します。規則がない商品に営業日を設定するときは、同じ要求で規則も指定します。利用条件が未設定の商品には、規則を設定できません。
+- 内容がすべて現在と同じなら、同じ版番号を返し、履歴には残しません。`remainingAllocations` も返しません。
+- 応答を失ったら、設定を読み直して確かめます。変更が済んでいれば、同じ要求は409になります。
+- 変更者は DB に残りますが、応答には含めません。
+
+変更は、既存の仮押さえ、予約、決済を変えません。`remainingAllocations` は、変更した日付に重なり、利用が終わっていない割当の件数です。一つの仮押さえは1件と数えます。規則を変えた場合は、今後のすべての割当を数えます。変更後の設定に合わなくなった予約の数ではありません。スタッフの個別割当が同時に作られた場合は、含まれないことがあります。
+
+利用条件の時間に合わない枠や、営業時間外のチェックインも設定できます。その組み合わせは予約できません。
+
 ## ローカル検証
 
 既存DBのschemaが古いままSwift PG testを実行しない。`scripts/local_integration_db.py`で新しい使い捨てVM/loopback55433へ正本schemaを適用し、既存の承認済みlocal app password fileだけを同じlocal DB用途で再利用する。helperが既存55432や既存DB/volumeを変更しないことを確認する。新しい秘密値は不要。

@@ -61,16 +61,6 @@ private extension CartFixture {
         try await client.execute(uri: blocks + path, method: .get, headers: staffHeaders(grant ?? base.staff))
     }
 
-    func decode<Value: Decodable>(_ response: TestResponse, as type: Value.Type = Value.self) throws -> Value {
-        let status = response.status.code
-        try #require(status == 200, "Inventory block HTTP status \(status)")
-        #expect(response.headers[.cacheControl] == "no-store")
-        let text = String(buffer: response.body)
-        // Staff can read each other's stops but not who made them.
-        #expect(!text.uppercased().contains(base.managerID.uuidString))
-        return try JSONDecoder().decode(type, from: Data(text.utf8))
-    }
-
     func blockCount() async throws -> Int {
         var result = -1
         for try await count in try await base.pool.query("SELECT count(*) FROM public.inventory_blocks WHERE facility_id=\(facility)").decode(Int.self) { result = count }

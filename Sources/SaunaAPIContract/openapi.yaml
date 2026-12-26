@@ -1558,6 +1558,106 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/products/{productID}/schedule:
+    get:
+      operationId: staffGetProductSchedule
+      tags: [ProductCatalog]
+      summary: Read the sales rule and opening days
+      description: >-
+        Owners, managers and staff may read. Both dates are included and span at most 366 days. Days are calendar
+        days in Asia/Tokyo. Days that are not listed are closed. All values belong to the returned revision.
+        Unknown and foreign products share a fixed 404. Unknown and duplicate query parameters and an
+        Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: from, in: query, required: true, schema: {$ref: '#/components/schemas/ScheduleDay'}}
+      - {name: through, in: query, required: true, schema: {$ref: '#/components/schemas/ScheduleDay'}}
+      responses:
+        '200':
+          description: The current rule and the open days in the range.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductSchedule'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/products/{productID}/schedule-changes:
+    get:
+      operationId: staffListScheduleChanges
+      tags: [ProductCatalog]
+      summary: List recorded schedule changes, newest first
+      description: >-
+        Owners, managers and staff may read. The reply does not say who made a change. An empty list does not
+        prove that the schedule never changed. A change is never split between pages. Pass next as before to read
+        older entries. Unknown and duplicate query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 10, default: 10}}
+      - {name: before, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 2147483647}}
+      responses:
+        '200':
+          description: One page of changes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductScheduleChangePage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+    post:
+      operationId: staffChangeProductSchedule
+      tags: [ProductCatalog]
+      summary: Change the sales rule, opening days, or both
+      description: >-
+        Owners and managers only. Send the revision from the last read. If it is no longer current, nothing changes
+        and the reply is 409. Everything in the request applies together or not at all. Days that are not named stay
+        as they are. Past days and days that do not exist are rejected. The first opening day needs a rule in the
+        same or an earlier request, and a rule needs the conditions of the product. Existing holds, reservations
+        and payments do not change. Older quotes that no longer fit cannot be held. Values that are already current
+        return the same revision without a new entry. After a lost reply, read the schedule again. Do not resend
+        automatically. Query parameters, an Idempotency-Key and unknown or duplicate JSON keys are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProductScheduleRequest'}
+      responses:
+        '200':
+          description: The revision after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductScheduleResult'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: The revision is no longer the one that was read. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /facilities/{facilityID}/cart-quotes:
     post:
       operationId: createCartQuote
@@ -2458,6 +2558,109 @@ components:
       required: [changes]
       properties:
         changes: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ProductPriceChange'}}
+        next: {type: integer, minimum: 1, maximum: 2147483647}
+    ScheduleDay:
+      type: string
+      description: A calendar day in Asia/Tokyo from 2000 to 2100.
+      minLength: 10
+      maxLength: 10
+      pattern: '^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'
+    OpeningHours:
+      type: object
+      additionalProperties: false
+      required: [opensMinute, closesMinute]
+      properties:
+        opensMinute: {type: integer, minimum: 0, maximum: 1439, description: Minutes after midnight in Asia/Tokyo.}
+        closesMinute: {type: integer, minimum: 1, maximum: 1440, description: Later than opensMinute. 1440 is the following midnight.}
+    ProductSalesRule:
+      type: object
+      additionalProperties: false
+      description: Saunas use slotMinutes. Overnight tents use both times. Day tents use no field.
+      properties:
+        slotMinutes: {type: integer, minimum: 1, maximum: 1440}
+        checkInMinute: {type: integer, minimum: 0, maximum: 1439}
+        checkOutMinute: {type: integer, minimum: 0, maximum: 1439}
+    ProductOpenDay:
+      type: object
+      additionalProperties: false
+      required: [day, opensMinute, closesMinute]
+      properties:
+        day: {$ref: '#/components/schemas/ScheduleDay'}
+        opensMinute: {type: integer, minimum: 0, maximum: 1439}
+        closesMinute: {type: integer, minimum: 1, maximum: 1440}
+    ProductSchedule:
+      type: object
+      additionalProperties: false
+      required: [kind, revision, today, openDays]
+      properties:
+        kind: {$ref: '#/components/schemas/ProductKind'}
+        revision: {type: integer, minimum: 0, maximum: 2147483647, description: Number of the newest recorded change. 0 without changes.}
+        today: {$ref: '#/components/schemas/ScheduleDay'}
+        rule: {$ref: '#/components/schemas/ProductSalesRule'}
+        openDays: {type: array, maxItems: 366, items: {$ref: '#/components/schemas/ProductOpenDay'}}
+    ProductDayRequest:
+      type: object
+      additionalProperties: false
+      required: [day, status]
+      description: An open day needs both minutes. A closed day must have neither.
+      properties:
+        day: {$ref: '#/components/schemas/ScheduleDay'}
+        status: {type: string, enum: [open, closed]}
+        opensMinute: {type: integer, minimum: 0, maximum: 1439}
+        closesMinute: {type: integer, minimum: 1, maximum: 1440}
+    ProductScheduleRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      description: Needs a rule, days, or both. Each day may appear once.
+      minProperties: 2
+      properties:
+        expectedRevision: {type: integer, minimum: 0, maximum: 2147483646}
+        rule: {$ref: '#/components/schemas/ProductSalesRule'}
+        days: {type: array, minItems: 1, maxItems: 366, items: {$ref: '#/components/schemas/ProductDayRequest'}}
+    ProductScheduleResult:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: {type: integer, minimum: 0, maximum: 2147483647}
+        remainingAllocations:
+          type: integer
+          minimum: 0
+          description: >-
+            Unreleased holds and staff allocations of this product that overlap the changed days and have not ended.
+            After a rule change, all that have not ended. They stay as they are. Missing if nothing changed.
+    ProductDayChange:
+      type: object
+      additionalProperties: false
+      required: [day]
+      description: A missing value means that the day was or is closed.
+      properties:
+        day: {$ref: '#/components/schemas/ScheduleDay'}
+        previous: {$ref: '#/components/schemas/OpeningHours'}
+        current: {$ref: '#/components/schemas/OpeningHours'}
+    ProductRuleChange:
+      type: object
+      additionalProperties: false
+      required: [current]
+      properties:
+        previous: {$ref: '#/components/schemas/ProductSalesRule'}
+        current: {$ref: '#/components/schemas/ProductSalesRule'}
+    ProductScheduleChange:
+      type: object
+      additionalProperties: false
+      required: [revision, recordedAt, days]
+      properties:
+        revision: {type: integer, minimum: 1, maximum: 2147483647}
+        recordedAt: {$ref: '#/components/schemas/RecordedInstant'}
+        rule: {$ref: '#/components/schemas/ProductRuleChange'}
+        days: {type: array, maxItems: 366, items: {$ref: '#/components/schemas/ProductDayChange'}}
+    ProductScheduleChangePage:
+      type: object
+      additionalProperties: false
+      required: [changes]
+      properties:
+        changes: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/ProductScheduleChange'}}
         next: {type: integer, minimum: 1, maximum: 2147483647}
     StaffFacility:
       type: object

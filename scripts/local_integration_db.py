@@ -133,7 +133,6 @@ BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, sauna_app;
 GRANT USAGE ON SCHEMA public TO sauna_app;
 GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO sauna_app;
-REVOKE INSERT,UPDATE,DELETE ON public.product_sales_rules, public.product_openings FROM sauna_app;
 REVOKE ALL ON public.inventory_blocks, public.inventory_block_registrations, public.inventory_block_releases FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, id, resource_id, starts_at, ends_at, released_at) ON public.inventory_blocks FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, block_id, request_id, user_id, reason, recorded_at) ON public.inventory_block_registrations FROM PUBLIC, sauna_app;
@@ -146,6 +145,20 @@ REVOKE ALL ON public.product_price_changes FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor, recorded_at) ON public.product_price_changes FROM PUBLIC, sauna_app;
 GRANT SELECT ON public.product_price_changes TO sauna_app;
 GRANT INSERT (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor) ON public.product_price_changes TO sauna_app;
+REVOKE ALL ON public.product_sales_rules, public.product_openings FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, kind, slot_minutes, check_in_minute, check_out_minute) ON public.product_sales_rules FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, opens_at, closes_at) ON public.product_openings FROM PUBLIC, sauna_app;
+GRANT SELECT, INSERT ON public.product_sales_rules TO sauna_app;
+GRANT UPDATE (slot_minutes, check_in_minute, check_out_minute) ON public.product_sales_rules TO sauna_app;
+GRANT SELECT, INSERT, DELETE ON public.product_openings TO sauna_app;
+GRANT UPDATE (opens_at, closes_at) ON public.product_openings TO sauna_app;
+REVOKE ALL ON public.product_schedule_changes, public.product_rule_changes, public.product_day_changes FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, revision, user_id, recorded_at) ON public.product_schedule_changes FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, revision, previously_set, previous_slot_minutes, previous_check_in_minute, previous_check_out_minute, slot_minutes, check_in_minute, check_out_minute) ON public.product_rule_changes FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, revision, day, previous_opens_minute, previous_closes_minute, opens_minute, closes_minute) ON public.product_day_changes FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.product_schedule_changes, public.product_rule_changes, public.product_day_changes TO sauna_app;
+GRANT INSERT (facility_id, product_id, revision, user_id) ON public.product_schedule_changes TO sauna_app;
+GRANT INSERT ON public.product_rule_changes, public.product_day_changes TO sauna_app;
 REVOKE UPDATE,DELETE ON public.inventory_holds, public.inventory_hold_claims, public.inventory_hold_expirations FROM sauna_app;
 GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;
 REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_app;
@@ -280,7 +293,8 @@ if [[ "$audit" == fixture ]]; then
                  GRANT UPDATE, DELETE ON public.inventory_hold_expirations TO sauna_app;
                  GRANT INSERT, UPDATE, DELETE ON public.product_sales_rules, public.product_openings,
                      public.inventory_blocks TO sauna_app;
-                 GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases, public.product_price_changes TO sauna_app;' >> "$run_dir/grants.log" 2>&1
+                 GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases, public.product_price_changes TO sauna_app;
+                 GRANT DELETE ON public.product_schedule_changes, public.product_rule_changes, public.product_day_changes TO sauna_app;' >> "$run_dir/grants.log" 2>&1
 fi
 [[ $(psql --no-password --no-psqlrc --host="$socket" --username=sauna_admin --dbname="$database" --set=ON_ERROR_STOP=1 --tuples-only --no-align --command="$verify_sql") == 1 ]]
 # Keep TCP closed until object privileges, installer revocation and file removal have completed.

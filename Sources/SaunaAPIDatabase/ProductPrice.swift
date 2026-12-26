@@ -58,12 +58,7 @@ extension InventoryStore {
         guard (0...ProductPrice.maximumMinor).contains(minor), expected >= 0, (0..<Int(Int32.max)).contains(revision) else {
             throw InventoryError.invalidInput
         }
-        // The first statement may wait with an old view of the person's role. The second one checks it again.
-        for _ in 0..<2 {
-            let locked = try await query(CatalogQueries.lockProductPrice(facilityID: facilityID, productID: productID,
-                subjectID: subjectID, sessionHash: sessionHash, origin: origin)).collect()
-            guard !locked.isEmpty else { throw InventoryError.notAvailable }
-        }
+        try await lockProduct(facilityID: facilityID, id: productID)
         let current = try await price(facilityID: facilityID, productID: productID)
         guard current.unitPriceMinor == expected, current.revision == revision else { throw InventoryError.conflict }
         guard minor != expected else { return current }
