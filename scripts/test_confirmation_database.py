@@ -195,6 +195,7 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                     'db/confirmation/002_allocations.sql', 'db/cancellation/001_access.sql',
                     'db/cancellation/001_grants.sql', 'db/cancellation/002_allocations.sql',
                     'db/cancellation/002_accept.sql', 'scripts/fixtures/cancellation_requests.sql',
+                    'scripts/fixtures/reservation_history.sql',
                     'db/cancellation/003_release_grants.sql', 'db/cancellation/003_release.sql',
                     'db/cancellation/004_dispatch_grants.sql',
                     'db/cancellation/004_dispatch.sql', 'db/cancellation/005_receipt.sql',

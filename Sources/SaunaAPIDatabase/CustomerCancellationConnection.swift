@@ -50,7 +50,7 @@ package struct CustomerCancellationConnection: Sendable, CustomStringConvertible
         }
     }
 
-    private let store: CustomerCancellationStore
+    let store: CustomerCancellationStore
 
     package init(client: PostgresClient, facilityID: UUID) {
         store = CustomerCancellationStore(client: client, facilityID: facilityID)

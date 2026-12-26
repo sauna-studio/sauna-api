@@ -157,28 +157,32 @@ extension ServiceAPI {
     public func listCustomerReservations(_ input: Operations.ListCustomerReservations.Input) async throws
         -> Operations.ListCustomerReservations.Output {
         do {
+            if input.query.scope == .history { return try await listReservationHistory(input) }
             let (service, _) = try customerCartService()
             let page = try await service.customerReservations(facilityID: facilityID(input.path.facilityID),
                 before: input.query.before.map(facilityID), limit: input.query.limit ?? 10)
-            return .ok(.init(body: .json(.init(reservations: try page.reservations.map(reservationSummary),
-                nextBefore: page.nextBefore?.uuidString))))
+            return .ok(.init(body: .json(.ReservationPage(.init(
+                reservations: try page.reservations.map(reservationSummary), nextBefore: page.nextBefore?.uuidString)))))
         } catch { throw facilityHTTPError(error) }
     }
 
     public func getCustomerReservation(_ input: Operations.GetCustomerReservation.Input) async throws
         -> Operations.GetCustomerReservation.Output {
         do {
+            if input.query.scope == .history { return try await getReservationHistory(input) }
             let (service, _) = try customerCartService()
             let detail = try await service.customerReservation(facilityID: facilityID(input.path.facilityID),
                 reservationID: facilityID(input.path.reservationID))
-            let format = Date.ISO8601FormatStyle()
-            let items = detail.items.map { line in
-                Components.Schemas.ReservationLine(productID: line.productID.uuidString, productName: line.productName,
-                    startsAt: format.format(line.startsAt), endsAt: format.format(line.endsAt), quantity: line.quantity,
-                    unitPriceMinor: String(line.unitPriceMinor), totalMinor: String(line.totalMinor))
-            }
-            return .ok(.init(body: .json(.init(reservation: try reservationSummary(detail.reservation), items: items))))
+            return .ok(.init(body: .json(.ReservationDetail(.init(
+                reservation: try reservationSummary(detail.reservation), items: detail.items.map(reservationLine))))))
         } catch { throw facilityHTTPError(error) }
+    }
+
+    func reservationLine(_ line: CustomerReservationLine) -> Components.Schemas.ReservationLine {
+        let format = Date.ISO8601FormatStyle()
+        return .init(productID: line.productID.uuidString, productName: line.productName,
+            startsAt: format.format(line.startsAt), endsAt: format.format(line.endsAt), quantity: line.quantity,
+            unitPriceMinor: String(line.unitPriceMinor), totalMinor: String(line.totalMinor))
     }
 
     private func reservationSummary(_ value: CustomerReservation) throws -> Components.Schemas.ReservationSummary {

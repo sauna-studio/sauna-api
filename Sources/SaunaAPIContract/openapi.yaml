@@ -1391,15 +1391,21 @@ paths:
       tags: [Reservations]
       summary: List the customer's reservations in one facility
       description: >-
-        Only reservations with an owned hold, payment not started and no checkout
-        attempt are in scope. A deadline that has passed is displayed as expired
-        even before the release worker runs. Reading does not release inventory.
+        With scope=before_checkout, only reservations with an owned hold, payment
+        not started and no checkout attempt are in scope. A deadline that has passed
+        is displayed as expired even before the release worker runs.
+        With scope=history, reservations after checkout, confirmation, cancellation
+        or refund are also in scope, using a separate response shape. It needs the
+        facility's dedicated connection and returns 503 without one. It never falls
+        back to the narrower scope. Actions are guidance for this moment. Each
+        operation checks the customer, deadline, amounts and allocation again.
+        Reading does not release inventory, contact the payment provider or change a booking.
         Newest first by creation time and ID. Use nextBefore for the following page.
       security: [{CustomerSession: []}]
       parameters:
       - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
       - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
-      - {name: scope, in: query, required: true, schema: {type: string, enum: [before_checkout]}}
+      - {name: scope, in: query, required: true, schema: {type: string, enum: [before_checkout, history]}}
       - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 20, default: 10}}
       - name: before
         in: query
@@ -1410,7 +1416,10 @@ paths:
           description: The requested snapshot for this customer.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/ReservationPage'}
+              schema:
+                oneOf:
+                - {$ref: '#/components/schemas/ReservationPage'}
+                - {$ref: '#/components/schemas/ReservationHistoryPage'}
         '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
         '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
         '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
@@ -1462,22 +1471,31 @@ paths:
       tags: [Reservations]
       summary: Read an owned reservation and its saved line items
       description: >-
-        Only reservations with an owned hold, payment not started and no checkout
-        attempt are in scope. A deadline that has passed is displayed as expired
-        even before the release worker runs. Reading does not release inventory.
+        With scope=before_checkout, only reservations with an owned hold, payment
+        not started and no checkout attempt are in scope. A deadline that has passed
+        is displayed as expired even before the release worker runs.
+        With scope=history, reservations after checkout, confirmation, cancellation
+        or refund are also in scope, using a separate response shape. It needs the
+        facility's dedicated connection and returns 503 without one. It never falls
+        back to the narrower scope. Actions are guidance for this moment. Each
+        operation checks the customer, deadline, amounts and allocation again.
+        Reading does not release inventory, contact the payment provider or change a booking.
         Saved names, periods, quantities and prices in the original order.
       security: [{CustomerSession: []}]
       parameters:
       - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
       - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
-      - {name: scope, in: query, required: true, schema: {type: string, enum: [before_checkout]}}
+      - {name: scope, in: query, required: true, schema: {type: string, enum: [before_checkout, history]}}
       - {name: reservationID, in: path, required: true, schema: {type: string, format: uuid}}
       responses:
         '200':
           description: The requested snapshot for this customer.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/ReservationDetail'}
+              schema:
+                oneOf:
+                - {$ref: '#/components/schemas/ReservationDetail'}
+                - {$ref: '#/components/schemas/ReservationHistoryDetail'}
         '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
         '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
         '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
@@ -1922,6 +1940,70 @@ components:
       required: [reservation, items]
       properties:
         reservation: {$ref: '#/components/schemas/ReservationSummary'}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {$ref: '#/components/schemas/ReservationLine'}
+    ReservationHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [scope, reservations]
+      properties:
+        scope: {$ref: '#/components/schemas/ReservationHistoryScope'}
+        reservations:
+          type: array
+          maxItems: 20
+          items: {$ref: '#/components/schemas/ReservationHistoryEntry'}
+        nextBefore: {type: string, format: uuid}
+    ReservationHistoryScope:
+      type: string
+      description: Distinguishes even an empty history page from a page of reservations before checkout.
+      enum: [history]
+    ReservationHistoryEntry:
+      type: object
+      additionalProperties: false
+      required: [reservationID, facilityID, holdID, status, paymentStatus, refundStatus, needsReview, actions,
+                 createdAt, expiresAt, currency, totalMinor]
+      properties:
+        reservationID: {type: string, format: uuid}
+        facilityID: {type: string, format: uuid}
+        holdID: {type: string, format: uuid}
+        status:
+          type: string
+          description: >-
+            processing means checkout or a refund is still being verified.
+            awaiting_confirmation means payment arrived but the booking is not confirmed.
+            under_review means the saved records do not support a more specific state.
+          enum: [pending_payment, processing, awaiting_confirmation, confirmed, expired, cancelled, under_review]
+        paymentStatus: {type: string, enum: [not_started, checkout_started, processing, paid, expired, unknown]}
+        refundStatus:
+          type: string
+          description: A cancelled booking stays pending until the matching refund is verified.
+          enum: [none, not_required, pending, succeeded, failed]
+        needsReview:
+          type: boolean
+          description: Staff must check the records. A verified refund can still be shown as succeeded.
+        actions:
+          type: array
+          description: >-
+            Operations available at the time of reading. Checkout is offered only with a
+            configured gateway that accepts the saved amount, currency and deadline.
+            Empty when needsReview is true.
+          maxItems: 2
+          uniqueItems: true
+          items: {type: string, enum: [start_checkout, resume_checkout, cancel_hold, preview_cancellation]}
+        createdAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+        expiresAt: {$ref: '#/components/schemas/InventoryHoldTimestamp'}
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        totalMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+    ReservationHistoryDetail:
+      type: object
+      additionalProperties: false
+      required: [scope, reservation, items]
+      properties:
+        scope: {$ref: '#/components/schemas/ReservationHistoryScope'}
+        reservation: {$ref: '#/components/schemas/ReservationHistoryEntry'}
         items:
           type: array
           minItems: 1

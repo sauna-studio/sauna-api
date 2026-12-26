@@ -234,6 +234,52 @@ extension FacilityService {
     }
 }
 
+extension FacilityService {
+    func customerReservationHistory(facilityID: UUID, selection: CustomerReservationHistoryRequest.Selection,
+        using authority: any CustomerReservationHistoryReading
+    ) async throws -> [InventoryQueries.CustomerReservationHistoryRow] {
+        guard relyingParty == .customer else { throw AuthenticationError.rejected }
+        let session = try await SessionStore(client: client, relyingParty: relyingParty).resolve(token: token)
+        // The ordinary lease has ended. The authority checks the same session
+        // and key again, so a revocation in between cannot disclose a booking.
+        try Task.checkCancellation()
+        let rows = try await authority.read(.init(facilityID: facilityID, selection: selection,
+                                                  subject: session.subject, proof: token.digest))
+        try Task.checkCancellation()
+        return rows
+    }
+}
+
+struct CustomerReservationHistoryRequest: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    enum Selection: Sendable {
+        case page(before: UUID?, limit: Int)
+        case detail(UUID)
+    }
+    let facilityID: UUID
+    private let selection: Selection
+    private let subject: VerifiedSubject
+    private let proof: Data
+
+    var description: String { "CustomerReservationHistoryRequest(<redacted>)" }
+    var debugDescription: String { description }
+
+    fileprivate init(facilityID: UUID, selection: Selection, subject: VerifiedSubject, proof: Data) {
+        self.facilityID = facilityID
+        self.selection = selection
+        self.subject = subject
+        self.proof = proof
+    }
+
+    func query() throws -> PostgresQuery {
+        let (booking, anchor, size): (UUID?, UUID?, Int) = switch selection {
+        case .page(let before, let limit): (nil, before, limit)
+        case .detail(let id): (id, nil, 1)
+        }
+        return try InventoryQueries.customerReservationHistory(facilityID: facilityID, userID: subject.userID,
+            tokenHash: proof, reservationID: booking, anchorID: anchor, pageSize: size)
+    }
+}
+
 private struct CancellationOwner: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     let facilityID, reservationID: UUID
     let subject: VerifiedSubject

@@ -11,7 +11,7 @@ INPUTS = ('db/confirmation/002_allocations.sql', 'db/cancellation/001_grants.sql
           'db/cancellation/004_dispatch_grants.sql',
           'db/cancellation/004_dispatch.sql', 'db/cancellation/005_receipt.sql',
           'db/cancellation/006_reservations.sql',
-          'scripts/fixtures/cancellation_requests.sql')
+          'scripts/fixtures/cancellation_requests.sql', 'scripts/fixtures/reservation_history.sql')
 
 BOOTSTRAP = r'''set -eu
 umask 077
@@ -115,6 +115,7 @@ query sauna_admin "$database" -c "BEGIN; SET LOCAL statement_timeout='10s';
     $(cat "$run_dir/db/cancellation/003_release_grants.sql")
     $(cat "$run_dir/db/cancellation/004_dispatch_grants.sql")
     $(cat "$run_dir/scripts/fixtures/cancellation_requests.sql")
+    $(cat "$run_dir/scripts/fixtures/reservation_history.sql")
     INSERT INTO public.cancellation_refund_roles(role_oid,role_name,facility_id,enabled)
         SELECT oid,rolname,'02000000-0000-4000-8000-000000000001',true FROM pg_roles WHERE rolname='sauna_dispatch_east';
     INSERT INTO public.cancellation_release_roles(role_oid,role_name,facility_id,enabled)
