@@ -100,6 +100,10 @@ extension InventoryStore {
         guard [interval.startsAt, interval.endsAt].allSatisfy({ $0.timeIntervalSince1970.remainder(dividingBy: 60) == 0 }) else {
             throw InventoryError.invalidInput
         }
+        // Reject dates that a reply could not repeat. Otherwise the block would be stored but never shown.
+        guard interval.startsAt.timeIntervalSince1970 >= 946_684_800, interval.endsAt.timeIntervalSince1970 < 253_402_300_800 else {
+            throw InventoryError.invalidInput
+        }
         try await lockFacility(facilityID)
         // A retry may arrive after the period has ended, so look for it first.
         if let prior = try await readBlocks(facilityID: facilityID, requestID: requestID).first {

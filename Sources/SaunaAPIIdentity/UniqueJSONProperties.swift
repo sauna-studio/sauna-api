@@ -93,7 +93,7 @@ private struct UniqueJSONProperties {
 
 package enum AuthenticationTransportBody {
     case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote, inventoryHold, reservation, checkout
-    case cancellationPreview, cancellationRequest, cancellationReceipt
+    case cancellationPreview, cancellationRequest, cancellationReceipt, inventoryBlock
 }
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
@@ -106,6 +106,7 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     case .cancellationPreview: allowed = ["reservationID"]
     case .cancellationRequest: allowed = ["reservationID", "currency", "feeMinor", "refundMinor"]
     case .cancellationReceipt: allowed = ["reservationID", "requestID"]
+    case .inventoryBlock: allowed = ["scope", "resourceID", "startsAt", "endsAt", "reason"]
     case .checkout: allowed = ["reservationID"]
     case .reservation: allowed = ["holdID"]
     case .inventoryHold: allowed = ["quoteID"]
@@ -124,6 +125,11 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     switch shape {
     case .cancellationPreview, .cancellationRequest, .cancellationReceipt:
         guard Set(object.keys) == allowed, object.values.allSatisfy({ $0 is String }) else {
+            throw PasskeyVerificationError.invalidInput
+        }
+    case .inventoryBlock:
+        // Codable would read a null resourceID as an omitted one.
+        guard Set(object.keys).isSubset(of: allowed), object.values.allSatisfy({ $0 is String }) else {
             throw PasskeyVerificationError.invalidInput
         }
     default:
