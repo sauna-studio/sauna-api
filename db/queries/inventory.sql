@@ -730,6 +730,25 @@ FROM customer_cancellation.preview(
     sqlc.arg(user_id)::uuid, sqlc.arg(token_hash)::bytea
 ) AS result;
 
+-- name: CustomerReservationHistory :many
+-- Pages leave the item columns empty. Every row of one booking repeats its summary.
+-- sqlc-swift-nullable: item_position,product_id,product_name,starts_at,ends_at,quantity,unit_price_minor
+SELECT result.booking_id::uuid AS booking_id, result.hold_id::uuid AS hold_id,
+       result.booked_at::timestamptz AS booked_at, result.expires_at::timestamptz AS expires_at,
+       result.currency::text AS currency, result.total_minor::bigint AS total_minor,
+       result.reservation_state::text AS reservation_state, result.payment_state::text AS payment_state,
+       result.refund_state::text AS refund_state, result.needs_review::boolean AS needs_review,
+       result.checkout_action::text AS checkout_action, result.cancellation_action::text AS cancellation_action,
+       result.has_more::boolean AS has_more, result.item_position::integer AS item_position,
+       result.product_id::uuid AS product_id, result.product_name::text AS product_name,
+       result.starts_at::timestamptz AS starts_at, result.ends_at::timestamptz AS ends_at,
+       result.quantity::integer AS quantity, result.unit_price_minor::bigint AS unit_price_minor
+FROM customer_cancellation.reservations(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(user_id)::uuid, sqlc.arg(token_hash)::bytea,
+    sqlc.narg(reservation_id)::uuid, sqlc.narg(anchor_id)::uuid, sqlc.arg(page_size)::integer
+) AS result
+ORDER BY result.booked_at DESC, result.booking_id DESC, result.item_position;
+
 -- name: AcceptCancellation :many
 SELECT result.currency::text AS currency, result.fee_minor::bigint AS fee_minor,
        result.refund_minor::bigint AS refund_minor,

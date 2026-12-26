@@ -79,7 +79,7 @@ class ReservationContractTests(unittest.TestCase):
             params = {param['name']: param for param in operation['parameters']}
             self.assertEqual(set(params), {'Origin', 'facilityID', 'scope'} | extra)
             self.assertTrue(params['scope']['required'])
-            self.assertEqual(params['scope']['schema']['enum'], ['before_checkout'])
+            self.assertEqual(params['scope']['schema']['enum'], ['before_checkout', 'history'])
             self.assertEqual(params['Origin']['schema']['enum'], ['http://localhost:5173'])
             self.assertIn('404', operation['responses'])
             if not suffix:
@@ -112,3 +112,35 @@ class ReservationContractTests(unittest.TestCase):
         self.assertFalse(page.is_valid({'reservations': [summary] * 21}))
         for lines in [[], [line] * 17, [dict(line, quantity=0)], [dict(line, unitPriceMinor=1)]]:
             self.assertFalse(detail.is_valid({'reservation': summary, 'items': lines}))
+
+    def test_history_is_distinct_from_the_earlier_scope_and_hides_payment_identifiers(self):
+        def success(route):
+            operation = self.document['paths']['/facilities/{facilityID}/reservations' + route]['get']
+            return self.validator(operation['responses']['200']['content']['application/json']['schema'])
+        page, detail = success(''), success('/{reservationID}')
+        identifier = '00000000-0000-4000-8000-000000000001'
+        entry = dict(reservationID=identifier, facilityID=identifier, holdID=identifier, status='confirmed',
+                     paymentStatus='paid', refundStatus='none', needsReview=False, actions=['preview_cancellation'],
+                     createdAt='2032-01-01T00:00:00Z', expiresAt='2032-01-01T00:15:00Z',
+                     currency='JPY', totalMinor=str(2**63 - 1))
+        line = dict(productID=identifier, productName='Sauna', startsAt='2032-02-01T12:00:00Z',
+                    endsAt='2032-02-01T13:00:00Z', quantity=1, unitPriceMinor=entry['totalMinor'],
+                    totalMinor=entry['totalMinor'])
+        # An empty page must match exactly one of the two response shapes.
+        for empty in ({'reservations': []}, {'scope': 'history', 'reservations': []}):
+            page.validate(empty)
+        page.validate({'scope': 'history', 'reservations': [entry] * 20, 'nextBefore': identifier})
+        detail.validate({'scope': 'history', 'reservation': entry, 'items': [line]})
+        self.assertFalse(page.is_valid({'reservations': [entry]}))
+        self.assertFalse(detail.is_valid({'reservation': entry, 'items': [line]}))
+        self.assertFalse(page.is_valid({'scope': 'history', 'reservations': [entry] * 21}))
+        for key in entry:
+            self.assertFalse(page.is_valid({'scope': 'history', 'reservations': [
+                {k: v for k, v in entry.items() if k != key}]}), key)
+        for patch in [dict(userID=identifier), dict(paymentID='pi_test'), dict(sessionID='cs_test'),
+                      dict(refundID='re_test'), dict(status='draft'), dict(paymentStatus='refunded'),
+                      dict(refundStatus='unknown'), dict(needsReview='false'), dict(actions=['pay']),
+                      dict(actions=['cancel_hold', 'cancel_hold']), dict(totalMinor=1), dict(totalMinor='-1')]:
+            invalid = {**entry, **patch}
+            self.assertFalse(page.is_valid({'scope': 'history', 'reservations': [invalid]}), patch)
+            self.assertFalse(detail.is_valid({'scope': 'history', 'reservation': invalid, 'items': [line]}), patch)

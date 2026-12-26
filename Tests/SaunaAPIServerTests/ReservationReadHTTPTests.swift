@@ -5,6 +5,7 @@ import NIOCore
 import PostgresNIO
 import SaunaAPIDatabase
 import SaunaAPIIdentity
+import SaunaAPIServer
 import Testing
 
 private struct Summary: Decodable, Equatable {
@@ -278,7 +279,8 @@ struct ReservationReadHTTPTests {
             let id = try await f.createBooking(client).reservationID
             for path in [f.reservationsPath, f.reservationsPath + "/\(id)"] {
                 for query in ["", "?scope=all", "?scope=before_checkout&scope=before_checkout",
-                              "?scope=before_checkout&userID=\(UUID())"] {
+                              "?scope=before_checkout&userID=\(UUID())",
+                              "?scope=history&scope=before_checkout", "?scope=history&userID=\(UUID())"] {
                     try await f.reject(client, .badRequest, uri: path + query)
                 }
                 let response = try await client.execute(uri: path + "?scope=before_checkout", method: .get,
@@ -291,6 +293,35 @@ struct ReservationReadHTTPTests {
             }
             try await f.reject(client, .badRequest, uri: f.detailPath(id) + "&limit=1")
             try await f.reject(client, .badRequest, uri: f.reservationsPath + "/bad?scope=before_checkout")
+        }
+    }
+
+    @Test func historyWithoutItsDedicatedConnectionNeverFallsBackToTheEarlierScope() async throws {
+        try await withCart(holdLifetime: 180) { f, client in
+            let id = try await f.createBooking(client).reservationID
+            let paths = [f.reservationsPath + "?scope=history", f.reservationsPath + "/\(id)?scope=history"]
+            @Sendable func check(_ client: any TestClientProtocol) async throws {
+                var anonymous = f.readHeaders
+                anonymous[.cookie] = nil
+                for path in paths {
+                    try await f.reject(client, .serviceUnavailable, uri: path)
+                    try await f.reject(client, .unauthorized, uri: path, headers: anonymous)
+                    try await f.reject(client, .unauthorized, uri: path, headers: customerHeaders(f.base.manager))
+                    try await f.reject(client, .forbidden, uri: path, headers: f.base.headers(f.base.staff))
+                }
+            }
+            try await check(client)
+            // This database has no history functions, and a connection for
+            // another facility cannot answer for this one.
+            for facility in [f.facility, f.base.facilityB] {
+                let api = ServiceAPI(authenticationClient: f.base.pool, checkoutGateway: nil,
+                    cancellationConnection: .init(client: f.base.pool, facilityID: facility))
+                try await makeApplication(configuration: .init(), api: api).test(.live) { other in
+                    try await check(other)
+                }
+            }
+            let page = try await f.page(client)
+            #expect(page.reservations.map(\.reservationID) == [id])
         }
     }
 

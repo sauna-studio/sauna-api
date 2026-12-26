@@ -2,14 +2,14 @@
 
 ## Coverage
 
-Production SQL is inventoried in Sources. There are 146 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
+Production SQL is inventoried in Sources. There are 147 generated statements and three documented parser exceptions. Count the generated statements with `rg '^-- name:' db/queries/*.sql`.
 
 | Namespace | Target | Statements | Source |
 | --- | --- | ---: | --- |
 | AuthQueries | SaunaAPIIdentity | 55 | db/queries/auth.sql |
 | FacilityQueries | SaunaAPIDatabase | 3 | db/queries/facility.sql |
 | CatalogQueries | SaunaAPIDatabase | 12 | db/queries/catalog.sql |
-| InventoryQueries | SaunaAPIDatabase | 76 | db/queries/inventory.sql |
+| InventoryQueries | SaunaAPIDatabase | 77 | db/queries/inventory.sql |
 
 AuthQueries includes BEGIN, COMMIT and ROLLBACK. The existing connection layer still owns their ordering, cancellation and cleanup. Generating these fixed statements does not generate a new transaction manager.
 
@@ -41,7 +41,7 @@ Run the full Swift suite against a fresh owned PostgreSQL 18 VM with `python scr
 
 Use [the dedicated confirmation run](LOCAL_MIGRATIONS.md#入金照合ワーカーの接続試験) for `ConfirmationCandidates`, `ConfirmationApply`, and `ConfirmationOutcome`. It uses a separate disposable login. The role setup installs these functions after schema creation, so the queries declare all output types explicitly. PostgreSQL converts each timestamp to integer Unix microseconds before the generated Swift code decodes it as `Int64`. Both result queries bind the same fourteen values. Each caller passes its own generated row type to the shared decoder.
 
-Use `python3 scripts/local_integration_db.py --cancellation-worker` for the customer receipt, five refund statements and four inventory release statements. The dispatch functions are installed separately from the schema. Their explicit casts need nullable annotations for the charge digest before dispatch, the refund ID or timestamp before reconciliation, and the result when a write has no matching target. The [dispatch tests](../Tests/SaunaAPIServerTests/CancellationRefundDatabaseTests.swift) exercise these cases with a dedicated login. The [release tests](../Tests/SaunaAPIServerTests/CancellationReleaseDatabaseTests.swift) use a different login. Both completion paths and both historical lookups return resolution and release times in integer microseconds.
+Use `python3 scripts/local_integration_db.py --cancellation-worker` for the customer reservation history, the customer receipt, five refund statements and four inventory release statements. The history query annotates its seven item columns as nullable because pages leave them empty. The dispatch functions are installed separately from the schema. Their explicit casts need nullable annotations for the charge digest before dispatch, the refund ID or timestamp before reconciliation, and the result when a write has no matching target. The [dispatch tests](../Tests/SaunaAPIServerTests/CancellationRefundDatabaseTests.swift) exercise these cases with a dedicated login. The [release tests](../Tests/SaunaAPIServerTests/CancellationReleaseDatabaseTests.swift) use a different login. Both completion paths and both historical lookups return resolution and release times in integer microseconds.
 
 Generated files are not edited by hand. Missing or stale outputs fail the check. Their headers bind the output to config, schema and query bytes. Unsupported types, arrays, embedded rows, ambiguous field names and parameter-position gaps stop generation.
 

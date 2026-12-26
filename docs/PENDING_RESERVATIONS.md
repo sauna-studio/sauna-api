@@ -27,11 +27,22 @@
 
 ## 決済開始前の予約を読み直す
 
-[API #115](https://github.com/sauna-studio/sauna-api/issues/115) では、本人の顧客セッションと顧客用の Origin を使い、指定施設にある本人の予約だけを取得する。両方の GET で `scope=before_checkout` の指定が必要。レスポンスは `Cache-Control: no-store` で、利用者や決済事業者の識別情報を含めない。
+[API #115](https://github.com/sauna-studio/sauna-api/issues/115) では、本人の顧客セッションと顧客用の Origin を使い、指定施設にある本人の予約だけを取得する。両方の GET で `scope` の指定が必要で、ここでは `scope=before_checkout` を使う。レスポンスは `Cache-Control: no-store` で、利用者や決済事業者の識別情報を含めない。
 
 - 一覧は `GET /facilities/{facilityID}/reservations?scope=before_checkout&limit=10`。作成日時、予約 ID の降順で返す。件数は既定10、1〜20件。次のページがある場合は `nextBefore` を次の要求の `before` に指定する。同じ作成日時の予約も ID で区別する。所有者や施設の違うカーソル、決済が始まったカーソルなど、表示対象外の ID は404になる。この場合は先頭から読み直す。
 - 詳細は `GET /facilities/{facilityID}/reservations/{reservationID}?scope=before_checkout`。対象外の予約は404。予約と明細を返す。商品名、期間、並び順、課金数量、単価は作成時の値を使い、単価と数量から明細合計を計算する。金額はすべて最小単位の十進文字列。保存時の行数・並び順や合計に矛盾がある場合、部分的な明細を返さない。
 
-表示範囲は決済試行が一度もない、本人の仮押さえに対応する予約に限る。決済状態は `not_started`。予約状態は `pending_payment`、`cancelled`、`expired`。仮押さえ期限に達した支払い待ちは在庫解放処理の前でも `expired` と表示する。読み取りで在庫や予約は更新しない。状態は取得した時点の情報なので、取消や決済開始時には本人と最新状態を再検証する。決済後の予約、返金・変更可能操作の表示は [#28](https://github.com/sauna-studio/sauna-api/issues/28) に残す。
+表示範囲は決済試行が一度もない、本人の仮押さえに対応する予約に限る。決済状態は `not_started`。予約状態は `pending_payment`、`cancelled`、`expired`。仮押さえ期限に達した支払い待ちは在庫解放処理の前でも `expired` と表示する。読み取りで在庫や予約は更新しない。状態は取得した時点の情報なので、取消や決済開始時には本人と最新状態を再検証する。決済後も含める場合は次の履歴を使う。
 
 対象試験は新規の使い捨て PostgreSQL 18 に対し `python3 scripts/local_integration_db.py --filter 'ReservationReadHTTPTests|CheckoutHTTPTests'` で実行する。
+
+## 決済後も含む予約履歴を読む
+
+[API #237](https://github.com/sauna-studio/sauna-api/issues/237) と [ADR-0054](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0054-customer-reservation-history.md) では、上と同じ2つの GET に `scope=history` を指定する。一覧の `limit` と `before`、本人・Origin・施設の扱いは変わらない。応答には必ず `"scope":"history"` を含め、空の一覧でも `before_checkout` の応答と区別できる。
+
+- 本人の取消と同じ [施設別の専用接続](LOCAL_MIGRATIONS.md#本人の予約一覧と明細) だけから読む。通常接続でセッションを確かめて接続を返した後、専用接続の関数が同じセッションと鍵を再検査する。その施設用の接続がなければ、本人確認の後に503を返す。`before_checkout` の結果では代替しない。通常の実行ファイルは専用接続を設定しないため、常に503になる。
+- 予約 `status`、支払い `paymentStatus`、返金 `refundStatus`、要確認 `needsReview` を分けて返す。入金済みで確定待ち、取消済みで返金待ち、返金済みだが要確認を区別できる。利用者や決済事業者の識別子は含めない。
+- `actions` は取得した時点で使える操作の案内。`start_checkout` と `resume_checkout` は、決済のゲートウェイが設定済みで、保存した通貨・合計・期限を[受け付けられる](CHECKOUT_ATTEMPTS.md#試行の開始)場合だけ返す。`cancel_hold` は仮押さえの取消、`preview_cancellation` は確定後の取消の試算を指す。要確認の場合は空。実行時には各 API が本人、CSRF、期限、金額と割当を再検査する。
+- 読み取りで決済先への通信や、予約・決済・在庫の更新は行わない。DB でのロック待ちは1回につき1秒までとし、超えた場合は503を返す。明細の不足や見積もりとの不一致がある場合も部分的な結果を返さず503とする。保存した記録だけで状態を特定できない予約は、要確認として返す。
+
+`python3 scripts/local_integration_db.py --cancellation-worker` で専用接続と実 HTTP を検証する。既存 DB・本番への導入、実 Stripe、画面の切り替えは含まない。

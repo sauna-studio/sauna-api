@@ -341,7 +341,8 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
         guard allowed.contains(item.name), names.insert(item.name).inserted,
               let value = item.value, !value.isEmpty else { throw AuthHTTPFailure(status: .badRequest) }
     }
-    if allowed.contains("scope"), components.queryItems?.first(where: { $0.name == "scope" })?.value != "before_checkout" {
+    if allowed.contains("scope"),
+       !["before_checkout", "history"].contains(components.queryItems?.first(where: { $0.name == "scope" })?.value) {
         throw AuthHTTPFailure(status: .badRequest)
     }
     if operationID == "getProductAvailability", !names.isSuperset(of: ["startsAt", "endsAt"]) {

@@ -436,6 +436,7 @@ struct CancellationScenarios: Sendable {
         try await verifyDispatchAccess()
         try await verifyReleaseAccess()
         try await verifyPreviews()
+        try await verifyReservationHistory()
         try await verifyReceipts()
         try await verifyLoss(12, at: .commit)
         try await verifyLoss(13, at: .apply)
@@ -445,5 +446,6 @@ struct CancellationScenarios: Sendable {
         try await verifyReleases()
         try await verifyRedelivery()
         try await verifyCancellationHTTP()
+        try await verifyCancelledReservationHistory()
     }
 }
