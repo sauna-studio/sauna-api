@@ -92,6 +92,8 @@ actor CheckoutStub: CheckoutGateway {
         refundFault = fault
     }
 
+    nonisolated func canStart(_ terms: CheckoutTerms) -> Bool { true }
+
     func create(_ order: CheckoutOrder) async throws -> CheckoutSnapshot {
         orders.append(order)
         if let action = onCreate {

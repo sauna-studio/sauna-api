@@ -190,10 +190,12 @@ struct StripeCheckoutGatewayTests {
     @Test func invalidOrdersAndPathsNeverReachTransport() async throws {
         let transport = StripeSessionFixture([])
         let gateway = try transport.gateway(now: { Date(timeIntervalSince1970: 2_000_000_900) })
+        let earlier = try transport.gateway(now: { Date(timeIntervalSince1970: 2_000_000_000) })
         for invalid in [fixtureOrder(total: 0), fixtureOrder(total: -1), fixtureOrder(total: 100_000_000_000_000),
                         fixtureOrder(currency: "jpy"), fixtureOrder(currency: "\u{212A}RW"),
                         fixtureOrder(expiry: .infinity), fixtureOrder(expiry: .nan),
                         fixtureOrder(expiry: 2_000_000_900.5), fixtureOrder(expiry: 1e30)] {
+            #expect(!earlier.canStart(invalid.terms))
             await expectUnavailable { _ = try await gateway.create(invalid) }
             await expectUnavailable { _ = try await gateway.retrieve(sessionID: transport.id, for: invalid) }
         }
@@ -203,6 +205,7 @@ struct StripeCheckoutGatewayTests {
             await expectUnavailable { _ = try await gateway.expire(sessionID: invalid, for: fixtureOrder()) }
         }
         for seconds in [2_000_000_899, 2_000_000_900] {
+            #expect(!gateway.canStart(fixtureOrder(expiry: Double(seconds)).terms))
             await #expect(throws: InventoryError.conflict) {
                 _ = try await gateway.create(fixtureOrder(expiry: Double(seconds)))
             }
@@ -233,6 +236,18 @@ struct StripeCheckoutGatewayTests {
             await expectUnavailable { _ = try await gateway.create(fixtureOrder()) }
         }
         #expect(await transport.requests.count == 4)
+    }
+
+    @Test func termsAreAcceptedUpToTheAmountLimitAndBeforeTheDeadlineWithoutARequest() async throws {
+        let transport = StripeSessionFixture([])
+        let gateway = try transport.gateway(now: { Date(timeIntervalSince1970: 2_000_000_899) })
+        for total: Int64 in [1, 3200, 99_999_999_999_999] {
+            #expect(gateway.canStart(fixtureOrder(total: total).terms))
+        }
+        #expect(!gateway.canStart(fixtureOrder(total: 100_000_000_000_000).terms))
+        let hidden = String(reflecting: fixtureOrder().terms) == "CheckoutTerms(<redacted>)"
+        #expect(hidden)
+        #expect(await transport.requests.isEmpty)
     }
 
     @Test func responsesMustMatchEveryPartOfTheOriginalOrderAndSession() async throws {

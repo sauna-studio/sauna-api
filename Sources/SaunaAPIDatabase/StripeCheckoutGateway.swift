@@ -17,6 +17,10 @@ struct StripeCheckoutGateway: CheckoutGateway {
         self.now = now
     }
 
+    func canStart(_ terms: CheckoutTerms) -> Bool {
+        Self.expirySecond(of: terms) != nil && now() < terms.expiresAt
+    }
+
     func create(_ order: CheckoutOrder) async throws -> CheckoutSnapshot {
         let reference = try reference(for: order)
         // The 15-minute hold is shorter than Stripe's minimum of 30 minutes.
@@ -30,7 +34,7 @@ struct StripeCheckoutGateway: CheckoutGateway {
             ("line_items[0][price_data][product_data][name]", "Sauna Studio"),
             ("success_url", reservationPage), ("cancel_url", reservationPage),
         ])
-        guard now() < order.expiresAt else { throw InventoryError.conflict }
+        guard canStart(order.terms) else { throw InventoryError.conflict }
         return try await send(request, order: order, reference: reference, expectedID: nil)
     }
 
@@ -51,12 +55,17 @@ struct StripeCheckoutGateway: CheckoutGateway {
         return Self.sessions + "/" + id
     }
 
+    private static func expirySecond(of terms: CheckoutTerms) -> Int64? {
+        guard (1...99_999_999_999_999).contains(terms.totalMinor),
+              terms.currency.utf8.count == 3, terms.currency.utf8.allSatisfy({ (65...90).contains($0) }),
+              let expiry = Int64(exactly: terms.expiresAt.timeIntervalSince1970), expiry > 0 else { return nil }
+        return expiry
+    }
+
     func reference(for order: CheckoutOrder) throws -> String {
-        guard (1...99_999_999_999_999).contains(order.totalMinor),
-              order.currency.utf8.count == 3, order.currency.utf8.allSatisfy({ (65...90).contains($0) }),
-              let expiry = Int64(exactly: order.expiresAt.timeIntervalSince1970), expiry > 0 else {
-            throw InventoryError.unavailable
-        }
+        // Lookups and refunds must still work after the deadline, so the
+        // clock is not consulted here.
+        guard let expiry = Self.expirySecond(of: order.terms) else { throw InventoryError.unavailable }
         // Correlate a response with the locked order after a restart without
         // putting our individual identifiers into customer-visible fields.
         let values = ["sauna-checkout-v1", order.facilityID.uuidString, order.reservationID.uuidString,

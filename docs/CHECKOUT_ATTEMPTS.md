@@ -8,6 +8,8 @@
 
 `POST /facilities/{facilityID}/checkout-sessions` は顧客セッション・Origin・CSRFを検査し、本文には `{"reservationID":"<UUID>"}` のみを受け付ける。テストでは200で予約ID、支払い画面のURLと仮押さえ期限を返す。価格や通貨はサーバーで保存した [支払い待ち予約](PENDING_RESERVATIONS.md) と仮押さえ時の見積もりを照合する。合計が0の予約では決済を作成しない。
 
+新しい試行を保存する前に、保存済みの通貨、合計、期限をゲートウェイの `canStart` で判定する。通信は行わない。不適合なら409を返して試行を残さないため、本人の取消と仮押さえの期限解放を続けられる。Stripe では送信時と同じ条件を使う。別のゲートウェイにはこの条件を適用しない。既存の試行は送信済みの可能性があるため、この判定の対象にせず保護を続ける。判定後から送信までの間に期限を過ぎた場合は、未送信でも試行が残り、在庫を保持する。
+
 同じ予約への再送では一意の試行と作成キーを再利用する。外部呼び出し前に試行をコミットし、応答が失われても予約を保護する。注文、金額、通貨、テスト環境、支払い画面のIDとURLの一致を検証する。注文に紐付く外部IDを記録した後、URLを返す前に本人と期限を再検証する。URLや生の応答をDBに保存しない。
 
 ## 再照合
@@ -126,7 +128,7 @@ DB の制約は外部応答の真偽や複数の履歴の順序を判定しな�
 
 [#139](https://github.com/sauna-studio/sauna-api/issues/139) では `StripeCheckoutGateway` にテスト用の `StripeTransport` だけを注入する。対象は [API 版](https://docs.stripe.com/api/versioning) `2026-12-16.endive` の [公開スキーマ](https://github.com/stripe/openapi/blob/6354f2762cfe3f9ed2546af8c476de6b35fb8234/openapi/spec3.sdk.json) のうち、サーバーが送るフォームと検証に必要な応答項目である。Webhook のイベントの受理版は別に管理する。
 
-- [作成](https://docs.stripe.com/api/checkout/sessions/create)では保存済みの作成キーを [Idempotency-Key](https://docs.stripe.com/api/idempotent_requests) として渡す。`hosted_page` でカードに絞り、自動通貨変換を無効にし、予約合計を1明細で渡す。合計は正の整数で、フォームの単価上限は99,999,999,999,999。通貨ごとの決済上限、実際にカードが使えるかどうかは別途確認する。作成の再送で時刻に依存する値を足さない。開始を許可するのは仮押さえ期限の直前までで、決済画面の作成時の期限は Stripe の既定値を使う。
+- [作成](https://docs.stripe.com/api/checkout/sessions/create)では保存済みの作成キーを [Idempotency-Key](https://docs.stripe.com/api/idempotent_requests) として渡す。`hosted_page` でカードに絞り、自動通貨変換を無効にし、予約合計を1明細で渡す。合計は正の整数で、フォームの単価上限は99,999,999,999,999。この範囲は試行の保存前にも判定する。通貨ごとの決済の下限と上限、実際にカードが使えるかどうかは別途確認する。作成の再送で時刻に依存する値を足さない。開始を許可するのは仮押さえ期限の直前までで、決済画面の作成時の期限は Stripe の既定値を使う。
 - 注文の参照値は、`sauna-checkout-v1`、施設・予約・作成キーの UUID、通貨、合計、期限の Unix 秒をこの順で縦線で区切り、SHA-256 の結果をパディングなしの Base64URL にした値。同一注文かを[再取得](https://docs.stripe.com/api/checkout/sessions/retrieve)時にも照合する。決済先の認証や署名検証を代替しない。戻り先は試験用の顧客予約一覧に固定し、画面の遷移で予約を確定しない。
 - [明示失効](https://docs.stripe.com/api/checkout/sessions/expire)には作成とは別のキーを使う。失効要求に入金を示す応答が返る異例のケースでは、再照会が失敗しても証拠を失わないように、先に注文を再確認して照合待ちを保存する。失効要求の応答だけで在庫は戻さない。再取得で失効、未払い、URL なし、回復設定なしを確認する。作成時の30分の下限は早期失効後には適用しない。
 - [決済画面](https://docs.stripe.com/api/checkout/sessions/object)の完了後も支払いが処理中の場合や入金の時刻が不明な場合、照合待ちで在庫を保持する。作成日時・通知の時刻から入金時刻を推定しない。

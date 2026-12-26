@@ -1653,7 +1653,7 @@ paths:
         '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
         '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
         '409':
-          description: Reservation or hold no longer eligible for checkout.
+          description: Reservation, hold or saved order terms not eligible for checkout. No new attempt is started.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
