@@ -6,6 +6,20 @@ package struct CheckoutLink: Sendable, CustomStringConvertible {
     package var description: String { "CheckoutLink(<redacted>)" }
 }
 
+package struct CheckoutTerms: Sendable, CustomStringConvertible {
+    package let currency: String
+    package let totalMinor: Int64
+    package let expiresAt: Date
+
+    package init(currency: String, totalMinor: Int64, expiresAt: Date) {
+        self.currency = currency
+        self.totalMinor = totalMinor
+        self.expiresAt = expiresAt
+    }
+
+    package var description: String { "CheckoutTerms(<redacted>)" }
+}
+
 package struct CheckoutOrder: Sendable, Equatable, CustomStringConvertible {
     package let facilityID: UUID
     package let reservationID: UUID
@@ -13,6 +27,7 @@ package struct CheckoutOrder: Sendable, Equatable, CustomStringConvertible {
     package let totalMinor: Int64
     package let expiresAt: Date
     package let createKey: UUID
+    package var terms: CheckoutTerms { .init(currency: currency, totalMinor: totalMinor, expiresAt: expiresAt) }
     package var description: String { "CheckoutOrder(<redacted>)" }
 }
 
@@ -66,6 +81,9 @@ package struct CheckoutRefund: Sendable, CustomStringConvertible {
 // Only tests supply a gateway. Checkout URLs may contain secrets and must
 // never be persisted, even when recovering a previously created session.
 package protocol CheckoutGateway: Sendable {
+    // Local judgement of saved terms, without network access. There is no
+    // default because one provider's limits must not apply to another.
+    func canStart(_ terms: CheckoutTerms) -> Bool
     func create(_ order: CheckoutOrder) async throws -> CheckoutSnapshot
     func retrieve(sessionID: String, for order: CheckoutOrder) async throws -> CheckoutSnapshot
     func recover(_ order: CheckoutOrder, createdAt: Date,

@@ -84,13 +84,20 @@ struct CheckoutTransaction: Sendable {
         return CheckoutAttempt(order: order, row: row, holdID: context.link.holdID, userID: context.link.userID)
     }
 
-    func prepare(cart: CartQuoteStore, response: CheckoutSnapshot? = nil) async throws -> CheckoutAttempt {
+    func prepare(cart: CartQuoteStore, gateway: any CheckoutGateway,
+                 response: CheckoutSnapshot? = nil) async throws -> CheckoutAttempt {
         let context = try await lock(userID: cart.subject.userID)
         guard context.hold.state == "pending_payment" else { throw InventoryError.conflict }
         let holdID = context.link.holdID
         _ = try await ReservationStore(cart: cart, holdID: holdID).validate(context.hold)
         if !context.reservation.checkoutStarted {
             guard response == nil else { throw InventoryError.conflict }
+            // A saved attempt blocks cancellation and expiry because it may
+            // have reached the provider. Do not save one that cannot be sent,
+            // and do not apply this to an attempt that already exists.
+            let terms = CheckoutTerms(currency: context.hold.currency, totalMinor: context.hold.totalMinor,
+                                      expiresAt: context.hold.expiresAt)
+            guard gateway.canStart(terms) else { throw InventoryError.conflict }
             try await apply(InventoryQueries.beginCheckout(createKey: UUID(), refundKey: UUID(),
                 facilityID: facilityID, reservationID: reservationID, userID: cart.subject.userID))
         }

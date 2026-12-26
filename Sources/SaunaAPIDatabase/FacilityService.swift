@@ -113,7 +113,7 @@ extension FacilityService {
                                 gateway: any CheckoutGateway) async throws -> CheckoutLink {
         let attempt = try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
             let store = CheckoutTransaction(connection: cart.connection, facilityID: facilityID, reservationID: reservationID)
-            return try await store.prepare(cart: cart)
+            return try await store.prepare(cart: cart, gateway: gateway)
         }
         // Never call a payment provider while holding a database lease. A lost
         // response must leave the same durable key and protected allocation.
@@ -140,7 +140,7 @@ extension FacilityService {
               parsed.port == nil, parsed.percentEncodedPath == "/c/pay/" + remote.sessionID else { throw InventoryError.unavailable }
         return try await withCustomerInventory(facilityID: facilityID, csrfToken: csrfToken) { cart in
             let store = CheckoutTransaction(connection: cart.connection, facilityID: facilityID, reservationID: reservationID)
-            _ = try await store.prepare(cart: cart, response: remote)
+            _ = try await store.prepare(cart: cart, gateway: gateway, response: remote)
             return CheckoutLink(checkoutURL: url, expiresAt: attempt.order.expiresAt)
         }
     }

@@ -3,6 +3,7 @@ import HTTPTypes
 import HummingbirdTesting
 import PostgresNIO
 @testable import SaunaAPIDatabase
+import Synchronization
 import Testing
 
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["PGDATABASE"] == "sauna_atlas_replay"
@@ -27,6 +28,86 @@ struct StripeCheckoutIntegrationTests {
               AND paid_at IS NULL AND refund_started_at IS NULL
             """).collect()
         #expect(rows.count == 1)
+    }
+
+    // Four tent-nights and six sauna-hours add up to 100,000,000,000,000,
+    // one more than the largest amount that the Stripe gateway sends.
+    private func excessiveBooking(_ fixture: CartFixture,
+                                  _ client: any TestClientProtocol) async throws -> ReservationResponse {
+        try await fixture.execute("""
+            UPDATE public.products SET unit_price_minor=CASE WHEN id=\(fixture.stay) THEN 24999999999997 ELSE 2 END
+            WHERE facility_id=\(fixture.facility) AND id IN (\(fixture.stay),\(fixture.shared))
+            """)
+        let booking = try await fixture.booking(client)
+        try #require(booking.totalMinor == "100000000000000")
+        return booking
+    }
+
+    @Test func anAmountStripeCannotAcceptLeavesTheBookingCancellable() async throws {
+        let stripe = StripeSessionFixture([])
+        try await withCart(holdLifetime: 180, checkoutGateway: stripe.gateway()) { f, client in
+            let booking = try await excessiveBooking(f, client)
+            for _ in 0..<2 {
+                checkFailure(try await f.checkout(client, booking), .conflict)
+                try await f.checkCheckout(booking, state: nil)
+            }
+            let cancelled = try await f.cancel(client, booking.holdID)
+            #expect(cancelled.status == .noContent)
+            try await f.counts(holds: 1, claims: 0, released: 5)
+            try await f.checkSeats(client, remaining: 4)
+            #expect(await stripe.requests.isEmpty)
+        }
+    }
+
+    @Test func anAmountStripeCannotAcceptStillExpiresWithTheHold() async throws {
+        let stripe = StripeSessionFixture([])
+        try await withCart(holdLifetime: 180, checkoutGateway: stripe.gateway()) { f, client in
+            let booking = try await excessiveBooking(f, client)
+            checkFailure(try await f.checkout(client, booking), .conflict)
+            let deadline = try Date.ISO8601FormatStyle().parse(booking.expiresAt)
+            let expiry = InventoryExpiryStore(client: f.base.pool, facilityID: f.facility, asOf: deadline)
+            #expect(try await expiry.expireNext())
+            try await f.checkCheckout(booking, state: nil, released: true)
+            #expect(await stripe.requests.isEmpty)
+        }
+    }
+
+    @Test func aGatewayClockPastTheDeadlineDoesNotSaveAnUnsendableAttempt() async throws {
+        let stripe = StripeSessionFixture([])
+        try await withCart(holdLifetime: 180, checkoutGateway: stripe.gateway(now: { .distantFuture })) { f, client in
+            let booking = try await f.booking(client)
+            checkFailure(try await f.checkout(client, booking), .conflict)
+            try await f.checkCheckout(booking, state: nil)
+            let cancelled = try await f.cancel(client, booking.holdID)
+            #expect(cancelled.status == .noContent)
+            #expect(await stripe.requests.isEmpty)
+        }
+    }
+
+    @Test func anotherGatewayIsNotBoundByTheStripeAmountLimit() async throws {
+        let gateway = CheckoutStub()
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+            let booking = try await excessiveBooking(f, client)
+            let link = try await f.checkout(client, booking)
+            #expect(link.status == .ok)
+            try await f.checkCheckout(booking, state: "open")
+            #expect(await gateway.createCount == 1)
+        }
+    }
+
+    @Test func aSentAttemptStaysProtectedWhenTheGatewayWouldNoLongerStartIt() async throws {
+        let stripe = StripeSessionFixture([.disconnected])
+        let late = Mutex(false)
+        let gateway = try stripe.gateway(now: { late.withLock { $0 } ? .distantFuture : Date() })
+        try await withCart(holdLifetime: 180, checkoutGateway: gateway) { f, client in
+            let booking = try await f.booking(client)
+            checkFailure(try await f.checkout(client, booking), .serviceUnavailable)
+            late.withLock { $0 = true }
+            checkFailure(try await f.checkout(client, booking), .serviceUnavailable)
+            try await f.checkCheckout(booking, state: "creating")
+            try await f.checkProtected(client, booking)
+            #expect(await stripe.requests.count == 1)
+        }
     }
 
     @Test func lostResponseUsesThePersistedKeyAndReleaseRequiresAnotherRead() async throws {
