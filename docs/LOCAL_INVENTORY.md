@@ -19,11 +19,11 @@ HTTP/UI、公開空き状況、利用者予約、hold期限、複数商品hold�
 
 ## 設備停止と臨時閉鎖
 
-[ADR-0055](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0055-inventory-block-management.md) に沿って、`InventoryService` で停止を扱います。HTTP と管理画面はまだありません。
+[ADR-0055](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0055-inventory-block-management.md) に沿って、`InventoryService` と[スタッフ用の HTTP](LOCAL_FACILITY_HTTP.md#設備停止と影響する予約)で停止を扱います。管理画面はまだありません。
 
 | 操作 | 実行できる人 | 結果 |
 | --- | --- | --- |
-| `registerBlock` | owner、manager | 設備1件または施設全体の停止を登録します。期間は分単位で、終了が過去なら拒否します。 |
+| `registerBlock` | owner、manager | 設備1件または施設全体の停止を登録します。期間は分単位です。終了が過去の場合と、開始が2000年より前の場合は拒否します。 |
 | `releaseBlock` | owner、manager | 停止を解除します。解除済みなら最初の解除を返します。 |
 | `blocks` | staff も可 | 指定した期間に重なる停止を、解除済みも含めて開始順に返します。 |
 | `blockedBookings` | staff も可 | 停止期間に重なり、利用が終わっていない未解放の割当を、仮押さえごとに返します。 |
@@ -34,7 +34,7 @@ HTTP/UI、公開空き状況、利用者予約、hold期限、複数商品hold�
 - 一覧は1〜100件ずつ返します。続きがあれば `next` を次の `after` に渡します。
 - 停止を登録しても、予約や仮押さえは変わりません。本人の取消が受理された予約も、在庫の解放が終わるまでは確定のまま表示されます。`blockedBookings` の結果だけで連絡や返金をしないでください。
 
-停止期間に重なる `allocate` は、権限がない場合と同じ `notAvailable` を返します。理由を画面で示す必要があれば、HTTP を設計するときに区別します。
+停止期間に重なる `allocate` は、権限がない場合と同じ `notAvailable` を返します。`allocate` には HTTP がないため、区別していません。
 
 既存 DB で使うには、[移行と列単位の権限](LOCAL_MIGRATIONS.md#設備停止の記録)の適用が必要です。今回は使い捨て DB だけで確認しています。
 
@@ -50,4 +50,4 @@ Atlas CEが拡張lifecycleを管理・修復するとは扱わない。実環境
 
 通常のSwift PG検証は`python scripts/local_integration_db.py --filter Inventory`で新しいApple containerの使い捨てDBへ行う。既存55432/live replayへschema適用・reset・新fixture投入を行わない。migration検証は`python scripts/migration_ci.py --runtime apple --base <trusted-full-SHA>`を使用する。
 
-実行結果は`docs/LOCAL_VALIDATION.md`に記録する。直接SQLの否定検証は`db/tests/006_inventory.sql`と`db/tests/022_inventory_block_records.sql`、Swiftの境界・service・競合検証は`InventoryIntervalTests`、`InventoryStoreTests`、`InventoryBlockTests`に配置する。
+実行結果は`docs/LOCAL_VALIDATION.md`に記録する。直接SQLの否定検証は`db/tests/006_inventory.sql`と`db/tests/022_inventory_block_records.sql`、Swiftの境界・service・競合検証は`InventoryIntervalTests`、`InventoryStoreTests`、`InventoryBlockTests`、`InventoryBlockHTTPTests`に配置する。

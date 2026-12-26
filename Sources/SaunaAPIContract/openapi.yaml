@@ -24,6 +24,8 @@ tags:
   description: Customer quotes for one facility, without an inventory hold.
 - name: InventoryHolds
   description: Temporary inventory allocations for a customer quote.
+- name: InventoryBlocks
+  description: Staff stops for equipment and temporary closures.
 - name: Reservations
   description: Customer reservations for all items in a hold.
 - name: Checkout
@@ -1279,6 +1281,133 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/inventory-blocks:
+    get:
+      operationId: staffListInventoryBlocks
+      tags: [InventoryBlocks]
+      summary: List stops that overlap a period
+      description: >-
+        Includes released stops. Owners, managers and staff may read. Results are ordered by start.
+        Pass next as after to continue. Unknown, foreign and unreadable resources share a fixed 404.
+        Unknown and duplicate query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: startsAt, in: query, required: true, schema: {$ref: '#/components/schemas/AvailabilityMinute'}}
+      - {name: endsAt, in: query, required: true, schema: {$ref: '#/components/schemas/AvailabilityMinute'}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+      - {name: after, in: query, required: false, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: One page of stops.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InventoryBlockPage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+    post:
+      operationId: staffRegisterInventoryBlock
+      tags: [InventoryBlocks]
+      summary: Stop new bookings for one resource or the whole facility
+      description: >-
+        Owners and managers only. Existing holds and reservations are not changed. Review them with
+        the affected bookings. The end must be in the future. An emergency may already have started.
+        The start must not precede the year 2000.
+        Keep one Idempotency-Key per stop. A retry with the same conditions returns the original,
+        even after its release or end. Query parameters and unknown or duplicate JSON keys are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InventoryBlockRequest'}
+      responses:
+        '200':
+          description: The registered stop, or the original for a retry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InventoryBlock'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: The key was already used by another person or with other conditions. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/inventory-blocks/{blockID}/release:
+    post:
+      operationId: staffReleaseInventoryBlock
+      tags: [InventoryBlocks]
+      summary: End a stop
+      description: >-
+        Owners and managers only. Other stops for the same period stay in force. Releasing again
+        returns the first release. A release cannot be undone. Register a new stop instead.
+        Query parameters, request bodies and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: blockID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      responses:
+        '200':
+          description: The released stop.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InventoryBlock'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/inventory-blocks/{blockID}/affected-bookings:
+    get:
+      operationId: staffListAffectedBookings
+      tags: [InventoryBlocks]
+      summary: List unfinished allocations that overlap a stop
+      description: >-
+        Grouped by hold, without names or contact details. A reservation stays confirmed here after the
+        customer cancelled it, until its inventory is released. Do not contact customers or refund them
+        from this list alone. The order carries no meaning. Pass next as after to continue. Unknown and
+        duplicate query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: blockID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+      - {name: after, in: query, required: false, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: One page of affected bookings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AffectedBookingPage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /facilities/{facilityID}/cart-quotes:
     post:
       operationId: createCartQuote
@@ -2141,6 +2270,108 @@ components:
       minLength: 20
       maxLength: 20
       pattern: '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:00Z$'
+    RecordedInstant:
+      type: string
+      description: UTC time with six fractional digits. Stored times outside the years 1 to 9999 appear as the nearest of these limits.
+      minLength: 27
+      maxLength: 27
+      pattern: '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][.][0-9]{6}Z$'
+    InventoryBlockReason:
+      type: string
+      enum: [maintenance, flood, weather, other]
+    InventoryBlockScope:
+      type: string
+      enum: [resource, facility]
+    InventoryBlockRequest:
+      type: object
+      additionalProperties: false
+      description: The scope is explicit so that a missing resourceID cannot close the whole facility.
+      required: [scope, startsAt, endsAt, reason]
+      properties:
+        scope: {$ref: '#/components/schemas/InventoryBlockScope'}
+        resourceID: {type: string, format: uuid, description: Required for the resource scope and rejected for the facility scope.}
+        startsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        endsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        reason: {$ref: '#/components/schemas/InventoryBlockReason'}
+    InventoryBlock:
+      type: object
+      additionalProperties: false
+      required: [id, facilityID, scope, startsAt, endsAt]
+      properties:
+        id: {type: string, format: uuid}
+        facilityID: {type: string, format: uuid}
+        scope: {$ref: '#/components/schemas/InventoryBlockScope'}
+        resourceID: {type: string, format: uuid}
+        startsAt: {$ref: '#/components/schemas/RecordedInstant'}
+        endsAt: {$ref: '#/components/schemas/RecordedInstant'}
+        registration: {$ref: '#/components/schemas/InventoryBlockRegistration'}
+        release: {$ref: '#/components/schemas/InventoryBlockRelease'}
+    InventoryBlockRegistration:
+      type: object
+      additionalProperties: false
+      description: Missing when the stop was written without a record.
+      required: [reason, recordedAt]
+      properties:
+        reason: {$ref: '#/components/schemas/InventoryBlockReason'}
+        recordedAt: {$ref: '#/components/schemas/RecordedInstant'}
+    InventoryBlockRelease:
+      type: object
+      additionalProperties: false
+      description: recordedAt is missing when the stop was released without a record.
+      required: [releasedAt]
+      properties:
+        releasedAt: {$ref: '#/components/schemas/RecordedInstant'}
+        recordedAt: {$ref: '#/components/schemas/RecordedInstant'}
+    InventoryBlockPage:
+      type: object
+      additionalProperties: false
+      required: [blocks]
+      properties:
+        blocks: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/InventoryBlock'}}
+        next: {type: string, format: uuid}
+    AffectedBooking:
+      type: object
+      additionalProperties: false
+      required: [id, expired, allocations]
+      properties:
+        id: {type: string, format: uuid, description: The hold, or the allocation if it has no hold.}
+        hold: {$ref: '#/components/schemas/AffectedHold'}
+        reservation: {$ref: '#/components/schemas/AffectedReservation'}
+        expiresAt: {$ref: '#/components/schemas/RecordedInstant'}
+        expired: {type: boolean, description: The deadline has passed and the allocation only awaits cleanup.}
+        allocations: {type: array, minItems: 1, items: {$ref: '#/components/schemas/AffectedAllocation'}}
+    AffectedHold:
+      type: object
+      additionalProperties: false
+      required: [id, state]
+      properties:
+        id: {type: string, format: uuid}
+        state: {type: string, enum: [held, pending_payment, confirmed, expired, cancelled]}
+    AffectedReservation:
+      type: object
+      additionalProperties: false
+      required: [id, status]
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [draft, pending_payment, confirmed, cancelled, expired]}
+    AffectedAllocation:
+      type: object
+      additionalProperties: false
+      required: [productID, productKind, resourceID, startsAt, endsAt, count]
+      properties:
+        productID: {type: string, format: uuid}
+        productKind: {$ref: '#/components/schemas/ProductKind'}
+        resourceID: {type: string, format: uuid}
+        startsAt: {$ref: '#/components/schemas/RecordedInstant'}
+        endsAt: {$ref: '#/components/schemas/RecordedInstant'}
+        count: {type: integer, minimum: 1, description: 'People for a shared sauna, otherwise 1.'}
+    AffectedBookingPage:
+      type: object
+      additionalProperties: false
+      required: [bookings]
+      properties:
+        bookings: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/AffectedBooking'}}
+        next: {type: string, format: uuid}
     AvailabilityUnit:
       type: string
       enum: [seats, resources]

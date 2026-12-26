@@ -294,3 +294,18 @@ Independent Review/Security Review found no remaining issues. Tool Review indepe
 Issue 18 uses the four billing units in sauna-docs ADR0027. Frozen Swift 6.4.4 build and test passed. All nine pricing tests also passed under TZ=America/Los_Angeles, including Tokyo midnight and New Year, missing business days, fractional time, slot alignment, quantity and amount overflow, and exclusive expiry.
 
 The four suites against a fresh PostgreSQL 18 VM reported 49, 42, 45 and 5 tests. The one worker test skipped under the full fixture privileges passed separately under --restrict-employment-audit. Two facilities with the same product UUID returned distinct currencies and prices, including an exact amount above 2^53. Changing price, capacity, publication, zone and offering affected subsequent quotes. OpenAPI validation, four examples and sqlc regeneration matched. No live rates, operating hours, capacity commitments, checkout or public quote endpoint are part of this check.
+
+## 影響する予約の検索時間
+
+2026-12-26、[#246](https://github.com/sauna-studio/sauna-api/issues/246)。手元の使い捨て PostgreSQL 18.6 で `BlockedAllocations` を `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)` にかけた。スキーマは `db/schema.sql`、設定は `fsync=off` 以外が既定値。`VACUUM ANALYZE` の後、上限101件で1回ずつ実行した。
+
+合成データは1施設、20設備、貸切の未解放割当204,020件（1時間単位で過去10,000時間から先の200時間まで）と、解除済みの停止5,000件。現在から48時間の停止を対象にした。
+
+| 対象 | 該当した割当 | 実行時間 | 参照したバッファ（割当の検索） |
+| --- | ---: | ---: | ---: |
+| 施設全体 | 960 | 1.83 ms | 48 |
+| 設備1件 | 48 | 0.57 ms | 48 |
+
+どちらも排他制約 `inventory_claim_no_overlap` の索引を、施設と期間を条件とする Bitmap Index Scan で使った。過去の割当は読んでいない。索引は追加しない。30日間の停止の一覧は0.42 msだった。
+
+同時実行、長期の停止、仮押さえに結び付く割当、実データは計測していない。計測は手元だけで行い、CI では繰り返さない。

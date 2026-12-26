@@ -27,3 +27,24 @@ READ COMMITTED statement snapshotが境界。失効が次のstatement開始前�
 直接構築したsession-bound storeへの後続失効で、list/detail/updateすべての同statement guardを検証する。10秒blocked updateのtimeout、遅延commitなし、pool再利用も検証する。fixtureは生成した正確なUUIDだけを依存順にsuccess/error cleanupし、DB/schema/volumeのresetを行わない。
 
 実行結果はLOCAL_VALIDATION.mdへ記録する。新しい秘密鍵・外部API keyは不要。実Workspace所属確認、実Safari/iOS、BFFやnative clientの施設UI、production設定は未検証。
+
+## 設備停止と影響する予約
+
+[#246](https://github.com/sauna-studio/sauna-api/issues/246) の操作です。パスの先頭は `/staff/facilities/{facilityID}/inventory-blocks` で、スタッフ用の Origin とセッションが必要です。業務上の規則は[在庫の説明](LOCAL_INVENTORY.md#設備停止と臨時閉鎖)、項目の定義は[契約](../Sources/SaunaAPIContract/openapi.yaml)にあります。
+
+| 操作 | 実行できる人 | 追加で必要なもの |
+| --- | --- | --- |
+| 一覧 `GET` | owner、manager、staff | `startsAt` と `endsAt` |
+| 登録 `POST` | owner、manager | CSRF と `Idempotency-Key` |
+| 解除 `POST /{blockID}/release` | owner、manager | CSRF。本文は受け付けません |
+| 影響する予約 `GET /{blockID}/affected-bookings` | owner、manager、staff | なし |
+
+- 登録では `scope` に `resource` か `facility` を指定します。`resource` なら `resourceID` が必須で、`facility` では指定できません。設備の指定漏れで施設全体が止まるのを防ぎます。
+- 応答を失ったら、同じ `Idempotency-Key` と同じ内容で送り直します。条件が違えば409を返し、何も変更しません。
+- 権限がない場合、別施設の場合、存在しない場合は、同じ404を返します。
+- 応答の時刻は UTC で、マイクロ秒6桁です。DB に直接書かれた1〜9999年の範囲外の時刻は、範囲の端の時刻で示します。登録者と解除者は返しません。
+- 影響する予約には、本人の取消を受理した予約が確定のまま含まれることがあります。この一覧だけで連絡や返金をしないでください。
+
+- 一覧と解除では `Idempotency-Key` を受け付けず、400を返します。解除は同じ停止に送り直しても最初の解除を返すため、キーは不要です。
+
+検索の計測結果は[検証記録](LOCAL_VALIDATION.md#影響する予約の検索時間)にあります。
