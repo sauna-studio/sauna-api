@@ -66,7 +66,7 @@ private extension CartFixture {
     }
 }
 
-@Suite(.serialized)
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated PostgreSQL fixture database"))
 struct InventoryBlockTests {
     @Test func onlyManagersOfTheFacilityMayStopSalesAndStaffMayReadTheRecord() async throws {
         try await withCart(holdLifetime: 300) { f, client in
