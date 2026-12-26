@@ -354,6 +354,31 @@ class MigrationPolicyTests(unittest.TestCase):
                 'GRANT DELETE ON public.webauthn_challenges, public.passkey_credentials TO sauna_app;']
             self.assertEqual([line.strip() for line in fixture.splitlines() if table in line], cleanup)
 
+    def test_block_records_are_append_only_in_all_three_setups(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text().split("availability_tables=")[0]
+        self.assertEqual(migrations.BLOCK_TABLES,
+                         ('inventory_blocks', 'inventory_block_registrations', 'inventory_block_releases'))
+        names = ', '.join('public.' + name for name in migrations.BLOCK_TABLES)
+        expected = [
+            f'REVOKE ALL ON {names} FROM PUBLIC, sauna_app;',
+            'REVOKE ALL (facility_id, id, resource_id, starts_at, ends_at, released_at) ON public.inventory_blocks FROM PUBLIC, sauna_app;',
+            'REVOKE ALL (facility_id, block_id, request_id, user_id, reason, recorded_at) ON public.inventory_block_registrations FROM PUBLIC, sauna_app;',
+            'REVOKE ALL (facility_id, block_id, released_at, user_id, recorded_at) ON public.inventory_block_releases FROM PUBLIC, sauna_app;',
+            f'GRANT SELECT ON {names} TO sauna_app;',
+            'GRANT INSERT (facility_id, id, resource_id, starts_at, ends_at), UPDATE (released_at) ON public.inventory_blocks TO sauna_app;',
+            'GRANT INSERT (facility_id, block_id, request_id, user_id, reason) ON public.inventory_block_registrations TO sauna_app;',
+            'GRANT INSERT (facility_id, block_id, released_at, user_id) ON public.inventory_block_releases TO sauna_app;',
+        ]
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                self.assertEqual([line.strip() for line in script.splitlines() if 'public.inventory_block' in line], expected)
+        self.assertEqual([line.strip() for line in fixture.splitlines() if 'inventory_block_' in line],
+                         ['GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases TO sauna_app;\' '
+                          '>> "$run_dir/grants.log" 2>&1'])
+
     def test_workspace_link_history_is_append_only_and_verification_is_separate(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
             migrations.grant_app()

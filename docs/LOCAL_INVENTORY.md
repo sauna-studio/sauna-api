@@ -17,6 +17,25 @@ Swiftの時間入力はPostgreSQL 18 timestamp範囲と、利用中のPostgresNI
 
 HTTP/UI、公開空き状況、利用者予約、hold期限、複数商品holdの原子性、予約確定、料金、運営上の枠設定は今回の範囲外。Workspace所属確認の完了も意味しない。
 
+## 設備停止と臨時閉鎖
+
+[ADR-0055](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0055-inventory-block-management.md) に沿って、`InventoryService` で停止を扱います。HTTP と管理画面はまだありません。
+
+| 操作 | 実行できる人 | 結果 |
+| --- | --- | --- |
+| `registerBlock` | owner、manager | 設備1件または施設全体の停止を登録します。期間は分単位で、終了が過去なら拒否します。 |
+| `releaseBlock` | owner、manager | 停止を解除します。解除済みなら最初の解除を返します。 |
+| `blocks` | staff も可 | 指定した期間に重なる停止を、解除済みも含めて開始順に返します。 |
+| `blockedBookings` | staff も可 | 停止期間に重なり、利用が終わっていない未解放の割当を、仮押さえごとに返します。 |
+
+- 登録と解除は仮押さえの作成と同じ施設の行をロックします。`allocate` も同じ順でロックし、停止と重なる割当を拒否します。
+- `requestID` は登録ごとに1つ使い、再送でも変えません。同じ条件なら元の登録を返し、条件や登録者が違えば `conflict` を返します。
+- 登録と解除の記録は、通常の接続からは追加と参照しかできません。記録済みの解除時刻は、外部キーがあるため変更できません。記録を伴わない停止は `registration`、記録を伴わない解除は `release.userID` が `nil` になります。
+- 一覧は1〜100件ずつ返します。続きがあれば `next` を次の `after` に渡します。
+- 停止を登録しても、予約や仮押さえは変わりません。本人の取消が受理された予約も、在庫の解放が終わるまでは確定のまま表示されます。`blockedBookings` の結果だけで連絡や返金をしないでください。
+
+既存 DB で使うには、移行の適用と列単位の権限の設定が必要です。今回は使い捨て DB だけで確認しています。
+
 ## PostgreSQL拡張の前提
 
 `db/postgresql-prerequisites.json`は`btree_gist` version `1.8`、schema `extensions`、owner `postgres`だけを認める閉じたmanifestである。Atlas Communityのpublic schema管理と拡張の管理を分ける。固定bootstrap SQLと独立metadata/権限検査を両方の使い捨てDB harnessで実行し、qualified operator class `extensions.gist_uuid_ops`を使用する。

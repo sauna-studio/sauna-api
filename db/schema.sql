@@ -196,10 +196,39 @@ CREATE TABLE public.inventory_blocks (
     PRIMARY KEY (facility_id, id),
     CONSTRAINT inventory_block_resource_fk FOREIGN KEY (facility_id,resource_id) REFERENCES public.inventory_resources(facility_id,id),
     CONSTRAINT inventory_block_period_valid CHECK (isfinite(starts_at) AND isfinite(ends_at) AND starts_at < ends_at),
-    CONSTRAINT inventory_block_release_valid CHECK (released_at IS NULL OR isfinite(released_at))
+    CONSTRAINT inventory_block_release_valid CHECK (released_at IS NULL OR isfinite(released_at)),
+    CONSTRAINT inventory_block_release_identity UNIQUE (facility_id, id, released_at)
 );
 CREATE INDEX inventory_active_blocks_idx ON public.inventory_blocks(facility_id,resource_id,starts_at)
     WHERE released_at IS NULL;
+
+CREATE TABLE public.inventory_block_registrations (
+    facility_id uuid NOT NULL,
+    block_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    user_id uuid NOT NULL REFERENCES public.users(id),
+    reason text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, block_id),
+    CONSTRAINT inventory_block_request_unique UNIQUE (facility_id, request_id),
+    CONSTRAINT inventory_block_registration_fk FOREIGN KEY (facility_id, block_id)
+        REFERENCES public.inventory_blocks (facility_id, id),
+    CONSTRAINT inventory_block_reason_valid CHECK (reason IN ('maintenance', 'flood', 'weather', 'other')),
+    CONSTRAINT inventory_block_registration_time CHECK (isfinite(recorded_at))
+);
+
+-- Referencing the release time keeps a recorded release from being moved or undone.
+CREATE TABLE public.inventory_block_releases (
+    facility_id uuid NOT NULL,
+    block_id uuid NOT NULL,
+    released_at timestamptz NOT NULL,
+    user_id uuid NOT NULL REFERENCES public.users(id),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, block_id),
+    CONSTRAINT inventory_block_release_fk FOREIGN KEY (facility_id, block_id, released_at)
+        REFERENCES public.inventory_blocks (facility_id, id, released_at),
+    CONSTRAINT inventory_block_release_time CHECK (isfinite(recorded_at))
+);
 
 CREATE TABLE public.cart_quotes (
     facility_id uuid NOT NULL,

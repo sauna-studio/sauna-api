@@ -71,6 +71,9 @@ SELECT r.facility_id,p.product_id,p.product_kind,r.id,r.capacity,sqlc.arg(starts
 FROM public.inventory_resources AS r JOIN public.inventory_product_resources AS p
   ON p.facility_id=r.facility_id AND p.resource_id=r.id AND p.resource_kind=r.kind
 WHERE r.facility_id=sqlc.arg(facility_id) AND r.id=sqlc.arg(resource_id) AND p.product_id=sqlc.arg(product_id) AND r.enabled
+  AND NOT EXISTS (SELECT 1 FROM public.inventory_blocks AS b
+    WHERE b.facility_id=r.facility_id AND (b.resource_id IS NULL OR b.resource_id=r.id)
+      AND b.released_at IS NULL AND b.starts_at<sqlc.arg(ends_at) AND b.ends_at>sqlc.arg(starts_at))
   AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=r.facility_id
     AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
   AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS c
@@ -930,3 +933,126 @@ WHERE r.facility_id=sqlc.arg(facility_id) AND r.user_id=sqlc.arg(user_id) AND r.
   AND NOT EXISTS (SELECT FROM public.checkout_refund_evidence AS x
                   WHERE x.facility_id=a.facility_id AND x.reservation_id=a.reservation_id)
 ORDER BY p.position;
+
+-- name: ReadableFacility :many
+SELECT f.id FROM public.facilities AS f
+WHERE f.id=sqlc.arg(facility_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=f.id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp());
+
+-- name: LockManagedFacility :many
+SELECT f.id FROM public.facilities AS f
+WHERE f.id=sqlc.arg(facility_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=f.id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+FOR UPDATE OF f;
+
+-- name: InventoryBlocks :many
+SELECT b.facility_id,b.id,b.resource_id,b.starts_at,b.ends_at,b.released_at,
+       r.request_id,r.user_id AS registered_by,r.reason,r.recorded_at AS registered_at,e.user_id AS released_by
+FROM public.inventory_blocks AS b
+LEFT JOIN public.inventory_block_registrations AS r ON r.facility_id=b.facility_id AND r.block_id=b.id
+LEFT JOIN public.inventory_block_releases AS e ON e.facility_id=b.facility_id AND e.block_id=b.id
+WHERE b.facility_id=sqlc.arg(facility_id)
+  AND (sqlc.narg(block_id)::uuid IS NULL OR b.id=sqlc.narg(block_id)::uuid)
+  AND (sqlc.narg(request_id)::uuid IS NULL OR r.request_id=sqlc.narg(request_id)::uuid)
+  AND (sqlc.narg(starts_at)::timestamptz IS NULL OR b.ends_at>sqlc.narg(starts_at)::timestamptz)
+  AND (sqlc.narg(ends_at)::timestamptz IS NULL OR b.starts_at<sqlc.narg(ends_at)::timestamptz)
+  AND (sqlc.narg(after)::uuid IS NULL OR (b.starts_at,b.id)>(
+    SELECT prior.starts_at,prior.id FROM public.inventory_blocks AS prior
+    WHERE prior.facility_id=b.facility_id AND prior.id=sqlc.narg(after)::uuid))
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=b.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ORDER BY b.starts_at,b.id LIMIT sqlc.arg('limit');
+
+-- name: RegisterInventoryBlock :many
+WITH block AS (
+    INSERT INTO public.inventory_blocks(facility_id,id,resource_id,starts_at,ends_at)
+    SELECT f.id,sqlc.arg(block_id),sqlc.narg(resource_id)::uuid,sqlc.arg(starts_at),sqlc.arg(ends_at)
+    FROM public.facilities AS f
+    WHERE f.id=sqlc.arg(facility_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=f.id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+    RETURNING facility_id,id
+)
+INSERT INTO public.inventory_block_registrations(facility_id,block_id,request_id,user_id,reason)
+SELECT block.facility_id,block.id,sqlc.arg(request_id),sqlc.arg(subject_id),sqlc.arg(reason) FROM block
+RETURNING block_id;
+
+-- name: ReleaseInventoryBlock :many
+WITH block AS (
+    UPDATE public.inventory_blocks AS b SET released_at=clock_timestamp()
+    WHERE b.facility_id=sqlc.arg(facility_id) AND b.id=sqlc.arg(block_id) AND b.released_at IS NULL
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=b.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+    RETURNING b.facility_id,b.id,b.released_at
+)
+INSERT INTO public.inventory_block_releases(facility_id,block_id,released_at,user_id)
+SELECT block.facility_id,block.id,block.released_at,sqlc.arg(subject_id) FROM block
+RETURNING block_id;
+
+-- name: BlockedAllocations :many
+-- sqlc-swift-nullable: expires_at
+-- The explicit cast hides that a confirmed booking has no deadline (sauna-api#101).
+-- A shared sauna has one claim per person, so claims are counted per hold and period.
+WITH affected AS (
+    SELECT c.facility_id,c.id AS claim_id,hc.hold_id,COALESCE(hc.hold_id,c.id)::uuid AS booking_id,
+           c.product_id,c.product_kind,c.resource_id,c.starts_at,c.ends_at
+    FROM public.inventory_blocks AS b
+    JOIN public.inventory_claims AS c ON c.facility_id=b.facility_id
+        AND (b.resource_id IS NULL OR c.resource_id=b.resource_id) AND c.starts_at<b.ends_at AND c.ends_at>b.starts_at
+    LEFT JOIN public.inventory_hold_claims AS hc ON hc.facility_id=c.facility_id AND hc.claim_id=c.id
+    WHERE b.facility_id=sqlc.arg(facility_id) AND b.id=sqlc.arg(block_id)
+      AND c.released_at IS NULL AND c.ends_at>statement_timestamp()
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=b.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+), listed AS (
+    SELECT DISTINCT affected.booking_id FROM affected
+    WHERE sqlc.narg(after)::uuid IS NULL OR affected.booking_id>sqlc.narg(after)::uuid
+    ORDER BY affected.booking_id LIMIT sqlc.arg('limit')
+)
+SELECT a.booking_id,a.hold_id,h.state AS hold_state,l.reservation_id,l.reservation_status,
+       (CASE WHEN a.hold_id IS NULL THEN min(x.expires_at)
+             WHEN h.state IN ('held','pending_payment') THEN h.expires_at END)::timestamptz AS expires_at,
+       (l.reservation_id IS NULL AND COALESCE(
+           CASE WHEN a.hold_id IS NULL THEN min(x.expires_at)
+                WHEN h.state='held' THEN h.expires_at END<=statement_timestamp(),false))::boolean AS expired,
+       a.product_id,a.product_kind,a.resource_id,a.starts_at,a.ends_at,count(*)::integer AS claims
+FROM affected AS a
+JOIN listed ON listed.booking_id=a.booking_id
+LEFT JOIN public.inventory_holds AS h ON h.facility_id=a.facility_id AND h.id=a.hold_id
+LEFT JOIN public.reservation_holds AS l ON l.facility_id=a.facility_id AND l.hold_id=a.hold_id
+LEFT JOIN public.inventory_hold_expirations AS x ON x.facility_id=a.facility_id AND x.claim_id=a.claim_id
+GROUP BY a.booking_id,a.hold_id,h.state,h.expires_at,l.reservation_id,l.reservation_status,
+         a.product_id,a.product_kind,a.resource_id,a.starts_at,a.ends_at
+ORDER BY a.booking_id,a.starts_at,a.resource_id,a.product_id;

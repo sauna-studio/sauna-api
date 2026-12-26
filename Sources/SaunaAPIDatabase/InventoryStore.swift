@@ -5,9 +5,9 @@ import SaunaAPIIdentity
 
 struct InventoryStore: Sendable {
     private let connection: PostgresConnection
-    private let subjectID: UUID
-    private let sessionHash: Data
-    private let origin: String
+    let subjectID: UUID
+    let sessionHash: Data
+    let origin: String
 
     init(connection: PostgresConnection, subject: VerifiedSubject, token: AuthSessionToken, party: LocalPasskeyRelyingParty) {
         self.connection = connection
@@ -30,7 +30,7 @@ struct InventoryStore: Sendable {
         return try await resourceRow(rows, as: InventoryQueries.ResourceRow.self)
     }
 
-    private func lockResource(facilityID: UUID, id: UUID, requireEnabled: Bool) async throws -> InventoryResource {
+    func lockResource(facilityID: UUID, id: UUID, requireEnabled: Bool) async throws -> InventoryResource {
         let rows = try await query(InventoryQueries.lockResource(facilityID: facilityID, id: id, requireEnabled: requireEnabled, subjectID: subjectID, sessionHash: sessionHash, origin: origin))
         return try await resourceRow(rows, as: InventoryQueries.LockResourceRow.self)
     }
@@ -51,6 +51,8 @@ struct InventoryStore: Sendable {
     }
 
     func allocate(facilityID: UUID, resourceID: UUID, productID: UUID, interval: InventoryInterval, seats: InventorySeats) async throws -> InventoryClaim {
+        // Registering a block takes the same facility lock, so neither can miss the other.
+        try await lockFacility(facilityID)
         let resource = try await lockResource(facilityID: facilityID, id: resourceID, requireEnabled: true)
         let slot: Int?
         switch seats {
@@ -104,7 +106,7 @@ struct InventoryStore: Sendable {
         }
         throw InventoryError.notAvailable
     }
-    private func query(_ query: PostgresQuery) async throws -> PostgresRowSequence {
+    func query(_ query: PostgresQuery) async throws -> PostgresRowSequence {
         try Task.checkCancellation()
         let logger = Logger(label: "SaunaInventory") { _ in SwiftLogNoOpLogHandler() }
         return try await connection.query(query, logger: logger)

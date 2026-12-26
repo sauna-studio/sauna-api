@@ -91,6 +91,8 @@ struct CartFixture: Sendable {
         try await execute("DELETE FROM public.inventory_holds WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.cart_quote_items WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.cart_quotes WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.inventory_block_releases WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.inventory_block_registrations WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.inventory_blocks WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.inventory_product_resources WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.inventory_resources WHERE facility_id=\(facility)")
