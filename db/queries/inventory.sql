@@ -1060,3 +1060,16 @@ LEFT JOIN public.inventory_hold_expirations AS x ON x.facility_id=a.facility_id 
 GROUP BY a.booking_id,a.hold_id,h.state,h.expires_at,l.reservation_id,l.reservation_status,
          a.product_id,a.product_kind,a.resource_id,a.starts_at,a.ends_at
 ORDER BY a.booking_id,a.starts_at,a.resource_id,a.product_id;
+
+-- name: FacilityResources :many
+SELECT r.id,r.kind,r.name,r.capacity,r.enabled FROM public.inventory_resources AS r
+WHERE r.facility_id=sqlc.arg(facility_id)
+  AND (sqlc.narg(after)::uuid IS NULL OR r.id>sqlc.narg(after)::uuid)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=r.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ORDER BY r.id LIMIT sqlc.arg('limit');

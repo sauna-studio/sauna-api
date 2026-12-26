@@ -4,14 +4,14 @@ import SaunaAPIIdentity
 public import SaunaAPIContract
 
 extension ServiceAPI {
-    private func blockService() throws -> (InventoryService, AuthRequestContext) {
+    func staffInventory() throws -> (InventoryService, AuthRequestContext) {
         let (_, context) = try facilityService()
         guard let client = authenticationClient else { throw AuthenticationError.unavailable }
         return (.init(client: client, token: try context.token(), relyingParty: context.relyingParty), context)
     }
 
     private func blockChange() throws -> (InventoryService, String) {
-        let (service, context) = try blockService()
+        let (service, context) = try staffInventory()
         guard let csrf = context.csrfToken else { throw AuthenticationError.rejected }
         return (service, csrf)
     }
@@ -23,7 +23,7 @@ extension ServiceAPI {
     public func staffListInventoryBlocks(_ input: Operations.StaffListInventoryBlocks.Input) async throws
         -> Operations.StaffListInventoryBlocks.Output {
         do {
-            let (service, _) = try blockService()
+            let (service, _) = try staffInventory()
             let page = try await service.blocks(facilityID: CancellationWire.identifier(input.path.facilityID),
                 overlapping: blockPeriod(input.query.startsAt, input.query.endsAt),
                 after: input.query.after.map { try CancellationWire.identifier($0) }, limit: input.query.limit ?? 100)
@@ -61,7 +61,7 @@ extension ServiceAPI {
     public func staffListAffectedBookings(_ input: Operations.StaffListAffectedBookings.Input) async throws
         -> Operations.StaffListAffectedBookings.Output {
         do {
-            let (service, _) = try blockService()
+            let (service, _) = try staffInventory()
             let page = try await service.blockedBookings(facilityID: CancellationWire.identifier(input.path.facilityID),
                 blockID: CancellationWire.identifier(input.path.blockID),
                 after: input.query.after.map { try CancellationWire.identifier($0) }, limit: input.query.limit ?? 100)

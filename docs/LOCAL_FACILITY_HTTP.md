@@ -28,6 +28,15 @@ READ COMMITTED statement snapshotが境界。失効が次のstatement開始前�
 
 実行結果はLOCAL_VALIDATION.mdへ記録する。新しい秘密鍵・外部API keyは不要。実Workspace所属確認、実Safari/iOS、BFFやnative clientの施設UI、production設定は未検証。
 
+## 所属する施設と設備
+
+[#248](https://github.com/sauna-studio/sauna-api/issues/248) の一覧は、管理画面で施設と設備を選ぶために使います。どちらもスタッフ用の Origin とセッションが必要です。1〜100件ずつ返し、続きがあれば `next` を次の `after` に渡します。
+
+- `GET /staff/facilities`: 本人の有効な所属を、施設名と役割付きで返します。所属がなければ空の一覧を返します。セッションが失効していれば401です。
+- `GET /staff/facilities/{facilityID}/inventory-resources`: 施設の設備を、無効なものも含めて返します。所属していない施設は404です。
+
+役割は画面で操作を案内するための情報です。更新できるかどうかは、各操作がその時点の所属で判定します。所属は DB の設定だけを見ており、Workspace の在籍は確認していません。
+
 ## 設備停止と影響する予約
 
 [#246](https://github.com/sauna-studio/sauna-api/issues/246) の操作です。パスの先頭は `/staff/facilities/{facilityID}/inventory-blocks` で、スタッフ用の Origin とセッションが必要です。業務上の規則は[在庫の説明](LOCAL_INVENTORY.md#設備停止と臨時閉鎖)、項目の定義は[契約](../Sources/SaunaAPIContract/openapi.yaml)にあります。
