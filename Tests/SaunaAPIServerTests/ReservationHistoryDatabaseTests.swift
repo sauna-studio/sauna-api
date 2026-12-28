@@ -19,11 +19,15 @@ private struct HistoryHTTP {
     struct Entry: Decodable, Equatable {
         let reservationID, facilityID, holdID: UUID
         let status, paymentStatus, refundStatus: String
+        let cancelledBy: String?
         let needsReview: Bool
         let actions: [String]
         let createdAt, expiresAt, currency, totalMinor: String
 
-        var state: [String] { [status, paymentStatus, refundStatus, needsReview ? "review" : "clear"] + actions }
+        var state: [String] {
+            [status, paymentStatus, refundStatus, needsReview ? "review" : "clear"] + actions
+                + (cancelledBy.map { ["by \($0)"] } ?? [])
+        }
     }
     struct Page: Decodable {
         let scope: String
@@ -44,6 +48,12 @@ private struct HistoryHTTP {
 
     static let fields: Set<String> = ["reservationID", "facilityID", "holdID", "status", "paymentStatus", "refundStatus",
                                      "needsReview", "actions", "createdAt", "expiresAt", "currency", "totalMinor"]
+
+    /// The extra field appears only for a decision by the facility, never as null.
+    private static func complete(_ entry: [String: Any]) -> Bool {
+        let keys = Set(entry.keys)
+        return keys == fields || (keys == fields.union(["cancelledBy"]) && entry["cancelledBy"] as? String == "facility")
+    }
     let fixture: CancellationScenarios
     let client: any TestClientProtocol
     let check: DisclosureCheck
@@ -88,7 +98,7 @@ private struct HistoryHTTP {
         let keys: Set<String> = page.nextBefore == nil ? ["scope", "reservations"] : ["scope", "reservations", "nextBefore"]
         guard page.scope == "history", Set(object.keys) == keys,
               let entries = object["reservations"] as? [[String: Any]],
-              entries.allSatisfy({ Set($0.keys) == Self.fields }) else { throw LocalDatabaseError.unavailable }
+              entries.allSatisfy(Self.complete) else { throw LocalDatabaseError.unavailable }
         return page
     }
 
@@ -96,7 +106,7 @@ private struct HistoryHTTP {
         let (data, object) = try await object(path(booking), customer)
         let detail = try JSONDecoder().decode(Detail.self, from: data)
         guard detail.scope == "history", Set(object.keys) == ["scope", "reservation", "items"],
-              let entry = object["reservation"] as? [String: Any], Set(entry.keys) == Self.fields,
+              let entry = object["reservation"] as? [String: Any], Self.complete(entry),
               detail.reservation.reservationID == booking, detail.reservation.facilityID == fixture.east else {
             throw LocalDatabaseError.unavailable
         }
@@ -302,11 +312,25 @@ extension CancellationScenarios {
         try await verifyHistoryRevocation()
     }
 
+    private func cancelByFacility(_ number: Int) async throws {
+        let accepted = try await writer.withConnection { connection in
+            // The manager's own synthetic staff session. The staff HTTP does not exist yet.
+            try await CheckoutTransaction.query("""
+                SELECT 1 FROM customer_cancellation.facility_accept(\(east),\(id(1, number)),\(id(3, number)),
+                    \(id(2, 21)),sha256(convert_to('staff-21','UTF8')),'flood','JPY',1000)
+                """, on: connection).count
+        }
+        guard accepted == 1 else { throw LocalDatabaseError.unavailable }
+    }
+
     func verifyCancelledReservationHistory() async throws {
+        // This customer's own request was lost before it reached the database.
+        try await cancelByFacility(13)
         try await withHistory { http in
             try await http.expect(26, ["cancelled", "paid", "pending", "clear"])
             try await http.expect(6, ["cancelled", "paid", "not_required", "clear"])
             try await http.expect(17, ["cancelled", "paid", "succeeded", "clear"])
+            try await http.expect(13, ["cancelled", "paid", "pending", "clear", "by facility"])
         }
     }
 }

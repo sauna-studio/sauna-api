@@ -19,6 +19,21 @@ history_state() {
     assert_result "$reader" "SELECT $history_columns FROM $listings" "$2"
     assert_result "$reader" "SELECT DISTINCT $history_columns FROM $detail" "$2"
 }
+history_origin() {
+    history_case "$1"
+    for source in "$listings" "$detail"; do
+        assert_result "$reader" "SELECT DISTINCT by_facility FROM $source" "$2"
+    done
+}
+# A decision by the facility and one by the customer lead to the same refund states.
+history_state 49 'cancelled|paid|succeeded|f|none|none'
+history_state 57 'cancelled|paid|pending|f|none|none'
+history_state 60 'cancelled|paid|succeeded|f|none|none'
+history_state 45 'cancelled|paid|failed|t|none|none'
+history_state 47 'cancelled|paid|pending|t|none|none'
+history_state 50 'cancelled|paid|not_required|f|none|none'
+for index in 45 47 49 54 57 60; do history_origin "$index" t; done
+for index in 3 6 22 38 50 56; do history_origin "$index" f; done
 history_state 3  'confirmed|paid|none|f|none|none'
 history_state 4  'confirmed|paid|none|f|none|none'
 history_state 7  'confirmed|paid|none|f|none|none'

@@ -67,7 +67,7 @@ CREATE OR REPLACE FUNCTION customer_cancellation.history_rows(
 RETURNS TABLE (
     booking_id uuid, hold_id uuid, booked_at timestamptz, expires_at timestamptz, currency text, total_minor bigint,
     reservation_state text, payment_state text, refund_state text, needs_review boolean,
-    checkout_action text, cancellation_action text, has_more boolean,
+    checkout_action text, cancellation_action text, by_facility boolean, has_more boolean,
     item_position integer, product_id uuid, product_name text, starts_at timestamptz,
     ends_at timestamptz, quantity integer, unit_price_minor bigint
 )
@@ -124,7 +124,7 @@ BEGIN
                EXISTS (SELECT FROM public.checkout_confirmation_history AS other
                        WHERE other.facility_id=requested AND other.reservation_id=p.id
                          AND other.kind<>'confirmed') AS flagged,
-               c.request_id,c.accepted_at,c.fee_minor,c.refund_minor,d.authorized_at,z.result,z.resolved_at,
+               c.request_id,c.decided_by,c.accepted_at,c.fee_minor,c.refund_minor,d.authorized_at,z.result,z.resolved_at,
                EXISTS (SELECT FROM public.cancellation_refund_stops AS x
                        WHERE x.facility_id=requested AND x.reservation_id=p.id) AS stopped,
                EXISTS (SELECT FROM public.cancellation_refund_stops AS x
@@ -163,6 +163,7 @@ BEGIN
         needs_review := true;
         checkout_action := 'none';
         cancellation_action := 'none';
+        by_facility := false;
 
         active := r.status='pending_payment' AND instant<r.expires_at;
         needs_inventory := active OR (r.status='pending_payment' AND r.attempt IS NOT NULL)
@@ -249,6 +250,7 @@ BEGIN
                     END IF;
                 ELSE
                     reservation_state := 'cancelled';
+                    by_facility := r.decided_by IS NOT NULL;
                     needs_review := needs_review OR r.accepted_at>instant;
                     IF r.refund_minor=0 THEN
                         refund_state := 'not_required';
@@ -323,7 +325,7 @@ CREATE OR REPLACE FUNCTION customer_cancellation.reservations(
 RETURNS TABLE (
     booking_id uuid, hold_id uuid, booked_at timestamptz, expires_at timestamptz, currency text, total_minor bigint,
     reservation_state text, payment_state text, refund_state text, needs_review boolean,
-    checkout_action text, cancellation_action text, has_more boolean,
+    checkout_action text, cancellation_action text, by_facility boolean, has_more boolean,
     item_position integer, product_id uuid, product_name text, starts_at timestamptz,
     ends_at timestamptz, quantity integer, unit_price_minor bigint
 )
