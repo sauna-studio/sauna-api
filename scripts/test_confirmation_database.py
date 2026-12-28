@@ -209,13 +209,13 @@ class ConfirmationIntegrationTests(unittest.TestCase):
                     self.assertEqual(path.stat().st_nlink, 1)
                 self.assertEqual(len({(private / name).read_bytes() for name in names[:5]}), 5)
                 sessions = (directory / 'customer-sessions').read_bytes()
-                self.assertEqual(len(sessions), 28 * 32)
+                self.assertEqual(len(sessions), 2 * 28 * 32)
                 tokens = [sessions[i:i + 32] for i in range(0, len(sessions), 32)]
-                self.assertEqual(len(set(tokens)), 28)
+                self.assertEqual(len(set(tokens)), 2 * 28)
                 records = (private / 'session-digests').read_bytes()
                 matches = records == b''.join(
-                    f'02000002-0000-4000-8000-{i:012d}\t{hashlib.sha256(token).hexdigest()}\n'.encode('ascii')
-                    for i, token in enumerate(tokens, 1))
+                    f'02000002-0000-4000-8000-{i % 28 + 1:012d}\thttp://localhost:{5173 + i // 28}\t'
+                    f'{hashlib.sha256(token).hexdigest()}\n'.encode('ascii') for i, token in enumerate(tokens))
                 self.assertTrue(matches)
                 self.assertFalse(any(token in records for token in tokens))
                 events.append('boot')

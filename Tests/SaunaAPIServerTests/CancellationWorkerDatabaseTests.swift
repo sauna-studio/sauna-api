@@ -64,7 +64,8 @@ struct CancellationWorkerDatabaseTests {
                 group.addTask {
                     let scenarios = CancellationScenarios(app: app, writer: writer, peer: peer,
                         sender: sender, observer: observer, release: release, concurrent: concurrent,
-                        receiver: receiver, run: run, sessions: sessions)
+                        receiver: receiver, run: run, sessions: Array(sessions.prefix(28)),
+                        staffSessions: Array(sessions.dropFirst(28)))
                     try await scenarios.verifyHistoryExecutable(customerFile: customerPath, historyFile: workerPath)
                     try await scenarios.verify()
                     return true
@@ -106,7 +107,7 @@ struct CancellationScenarios: Sendable {
     let release, concurrent: PostgresClient
     let receiver: PostgresClient
     let run: String
-    let sessions: [AuthSessionToken]
+    let sessions, staffSessions: [AuthSessionToken]
     let east = UUID(uuidString: "02000000-0000-4000-8000-000000000001")!
     let west = UUID(uuidString: "02000000-0000-4000-8000-000000000002")!
     let full = CancellationSnapshot.Estimate.calculated(currency: "JPY", feeMinor: 0, refundMinor: 1000)
@@ -148,7 +149,8 @@ struct CancellationScenarios: Sendable {
                   AND relkind IN ('r','p','v','m','f') AND (
                     has_table_privilege(oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
                     OR (has_any_column_privilege(oid,'SELECT,INSERT,UPDATE,REFERENCES') AND NOT (
-                        (current_user='sauna_app' AND relname IN ('reservations','auth_sessions','passkey_credentials'))
+                        (current_user='sauna_app' AND relname IN ('reservations','auth_sessions','passkey_credentials',
+                            'facilities','facility_memberships'))
                         OR (current_user='sauna_delivery_test' AND relname IN ('facilities','reservation_holds',
                             'inventory_holds','cart_quotes','reservations','checkout_attempts','checkout_event_receipts',
                             'checkout_completion_observations','checkout_refund_evidence'))))))
@@ -448,6 +450,7 @@ struct CancellationScenarios: Sendable {
         try await verifyReleases()
         try await verifyRedelivery()
         try await verifyCancellationHTTP()
+        try await verifyFacilityCancellationHTTP()
         try await verifyCancelledReservationHistory()
     }
 }

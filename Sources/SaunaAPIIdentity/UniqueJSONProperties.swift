@@ -93,7 +93,7 @@ private struct UniqueJSONProperties {
 
 package enum AuthenticationTransportBody {
     case empty, finish, revocationOptions, cartQuote, inventoryHold, reservation, checkout
-    case cancellationPreview, cancellationRequest, cancellationReceipt, inventoryBlock, productPrice, productSchedule, productSettings
+    case cancellationPreview, cancellationRequest, cancellationReceipt, facilityCancellation, inventoryBlock, productPrice, productSchedule, productSettings
 }
 
 private let conditionFields = ["capacity", "minimumDurationMinutes", "maximumDurationMinutes", "minimumNights", "maximumNights"]
@@ -116,6 +116,7 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     case .cancellationPreview: allowed = ["reservationID"]
     case .cancellationRequest: allowed = ["reservationID", "currency", "feeMinor", "refundMinor"]
     case .cancellationReceipt: allowed = ["reservationID", "requestID"]
+    case .facilityCancellation: allowed = ["reservationID", "reason", "currency", "refundMinor"]
     case .productPrice: allowed = ["unitPriceMinor", "expectedUnitPriceMinor", "expectedRevision"]
     case .productSchedule:
         // Codable would read null as omitted, and ignore hours that contradict a closed day.
@@ -152,7 +153,7 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     case .revocationOptions: allowed = ["credentialID"]
     }
     switch shape {
-    case .cancellationPreview, .cancellationRequest, .cancellationReceipt:
+    case .cancellationPreview, .cancellationRequest, .cancellationReceipt, .facilityCancellation:
         guard Set(object.keys) == allowed, object.values.allSatisfy({ $0 is String }) else {
             throw PasskeyVerificationError.invalidInput
         }

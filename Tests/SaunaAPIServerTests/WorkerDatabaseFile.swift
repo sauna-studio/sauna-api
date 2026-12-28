@@ -4,6 +4,7 @@ import Foundation
 #if canImport(Darwin)
 import Darwin
 #else
+import CDispatch
 import CoreFoundation
 import Glibc
 #endif
@@ -49,8 +50,9 @@ enum WorkerDatabaseFile: String {
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    /// The customer sessions, followed by the staff sessions of the same people.
     static func customerSessions(_ path: String) throws -> [AuthSessionToken] {
-        let bytes = try Self.sessions.read(path, length: 28 * 32)
+        let bytes = try Self.sessions.read(path, length: 2 * 28 * 32)
         return try stride(from: 0, to: bytes.count, by: 32).map { start in
             try AuthSessionToken(encoded: authEncode(bytes.subdata(in: start..<(start + 32))))
         }
