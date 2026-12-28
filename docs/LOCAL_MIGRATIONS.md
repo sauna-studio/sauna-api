@@ -59,6 +59,18 @@ trusted base の guard を Git から取り出し、既存 migration SQL のバ�
 
 既存データの移行検査では使い捨ての PostgreSQL 18 に旧スキーマと合成した受領188件・履歴3件を用意し、既存の全項目と DB の受領時刻を適用後と比較した。未払いを回復済みとする追加は CHECK で拒否され、再適用後もジャーナルに変更はなかった。実際の制限権限での復旧は `python scripts/local_integration_db.py --restrict-employment-audit --filter ReceiptRecoveryDatabaseTests` で検証する。
 
+[#258](https://github.com/sauna-studio/sauna-api/issues/258) の事前審査は `20261228055204_facility_cancellations.sql` に限定する。[ADR-0059](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0059-facility-cancellation.md) に沿って、取消の受理 `reservation_cancellations` に次の変更を一つの ALTER 文で加える。
+
+- 施設都合を判断した人 `decided_by`（`users` への外部キー）と理由の区分 `closure_reason` の列を追加する。既定値はなく、既存の行は両方が空のまま利用者都合を表す。
+- 金額の制約 `cancellation_price_valid` を同名で置き換える。判断した人がいる行には、期限に関わらず全額返金を求める。利用者都合の条件は変えない。
+- 新しい制約 `cancellation_decision_valid` で、片方だけの記録、予約した本人による判断、決めていない理由を拒否する。
+
+ファイル名と全バイトを固定し、ほかの版での列の追加や制約の置換は許可しない。この変更だけでは、施設都合の受理を書き込む関数も権限も増えない。
+
+生成した SQL を使い捨ての PostgreSQL 18 で適用し、合成した13通りの行で、両方の制約が許可と拒否を分けることを確認した。既存の受理がある DB への適用は、移行を追加する PR で試す。判断した人が owner か manager だったかは表では検査せず、受理の関数が検査する。
+
+表の書き換えは起きないが、既存の行を制約の検査で読む。適用中は `reservation_cancellations` を占有し、`users` への書き込みも待たせる。`users` に書き込んだ取引が開いたままだと、適用とその後ろの取消の処理が待ち続ける。既存 DB へ適用するときは、書き込みを止めてから行う。
+
 後続 PR では検査方針のマージ後の main を基準に、隔離した PostgreSQL 18 と Atlas Community 1.3.0 で差分を再生成する。生成時刻に由来する名前を除いて出力をバイト単位で照合し、一致した場合だけ予約済みのファイル名で配置する。最新の履歴全体から Atlas で atlas.sum を生成し、過去の SQL とチェックサム行が不変なことを確認する。新しい版が先に入った場合や生成結果に差がある場合は審査をやり直す。再実行、既存行の検証、状態の組み合わせ、権限の拒否を試す。実 DB でのロック時間、確定権限や入金の真偽の保証はこの検査の範囲に含まれない。
 
 公式PostgreSQL18 imageをdigest固定し、OS postgresとして新しい一時clusterだけをinitdbする。local peer/kernel identityを使い、明示pg_identでpostgresから一時sauna_admin/app roleへ対応させる。両DB roleはNOSUPERUSER/NOCREATEDB/NOCREATEROLE/NOREPLICATION/NOBYPASSRLS。これはSQL権限分離の検証であり、同一OS userを別のOS境界に分ける方式ではない。Unix socketは0700、TCP listenは空、host HBAはreject、password/trust認証や新しい秘密値は使わない。
