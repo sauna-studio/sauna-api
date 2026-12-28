@@ -8,7 +8,7 @@ Issue [#59](https://github.com/sauna-studio/sauna-api/issues/59) は親 [#9](htt
 
 - `GET /staff/facilities/{facilityID}/products?limit=100`：現在のowner/manager/staffに最大100件のID/name投影。認可済み空施設は200と空配列。
 - `GET /staff/facilities/{facilityID}/products/{productID}`：同じ閲覧roleで施設と商品の複合IDを照合。
-- `PATCH /staff/facilities/{facilityID}/products/{productID}`：owner/managerだけが`{"name":"..."}`で名称を更新。session由来HMAC CSRFを必須にし、duplicate/escaped duplicate/未知JSON keyを拒否する。
+- 名称の変更は[商品の設定の変更](LOCAL_PRODUCT_CATALOG.md#商品名利用条件公開状態の変更と履歴)で行う。照合も記録もしない`PATCH`は廃止した。
 
 施設IDは対象選択であり権限の証拠ではない。各SQLはactive membership/role/facilityを同時検査し、session hash/user/exact origin/DB時刻の有効期限/失効/credential ownerと失効も同statementで再照合する。セッションからだけVerifiedSubjectを生成し、外部入力userIDから生成しない。期限やroleをstore構築時の値へ固定しない。
 

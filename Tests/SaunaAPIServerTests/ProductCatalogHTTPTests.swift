@@ -20,30 +20,29 @@ private func conditions(_ kind: ProductKind, capacity: Int = 6) throws -> Produc
               maximumDurationMinutes: kind == .overnightTent ? 10080 : 300,
               minimumNights: kind == .overnightTent ? 1 : 0, maximumNights: kind == .overnightTent ? 7 : 0)
 }
-private func catalogBody(kind: ProductKind = .privateSauna, published: Bool = true, capacity: Int = 6) throws -> String {
-    let value = try conditions(kind, capacity: capacity)
-    return String(decoding: try JSONSerialization.data(withJSONObject: [
-        "kind":kind.rawValue,"capacity":value.capacity,"minimumDurationMinutes":value.minimumDurationMinutes,
-        "maximumDurationMinutes":value.maximumDurationMinutes,"minimumNights":value.minimumNights,
-        "maximumNights":value.maximumNights,"published":published]), as: UTF8.self)
+/// Direct rows, because these tests are about reading.
+private func configure(_ fixture: FacilityHTTPFixture, _ facility: UUID, _ product: UUID, _ value: ProductConditions, published: Bool) async throws {
+    _ = try await fixture.pool.query("""
+        INSERT INTO public.product_offerings(facility_id,product_id,kind,capacity,minimum_duration_minutes,maximum_duration_minutes,minimum_nights,maximum_nights)
+        VALUES (\(facility),\(product),\(value.kind.rawValue),\(value.capacity),\(value.minimumDurationMinutes),\(value.maximumDurationMinutes),\(value.minimumNights),\(value.maximumNights))
+        """).collect()
+    _ = try await fixture.pool.query("UPDATE public.products SET published=\(published) WHERE facility_id=\(facility) AND id=\(product)").collect()
 }
 private func configureCatalog(_ fixture: FacilityHTTPFixture) async throws -> CatalogFixture {
     let products = [fixture.product,UUID(),UUID(),UUID()]
-    let service = FacilityService(client: fixture.pool, token: fixture.manager.token, relyingParty: .staff)
     for (index, kind) in ProductKind.allCases.enumerated() {
         if index > 0 {
             _ = try await fixture.pool.query("INSERT INTO public.products(facility_id,id,kind,name,currency,unit_price_minor) VALUES (\(fixture.facilityA),\(products[index]),\(kind.rawValue),'Synthetic catalog kind','JPY',0)").collect()
         }
-        _ = try await service.setOffering(facilityID: fixture.facilityA, id: products[index], conditions: conditions(kind), published: true, csrfToken: fixture.manager.session.csrfToken)
+        try await configure(fixture, fixture.facilityA, products[index], conditions(kind), published: true)
     }
     let draft = UUID(), unconfigured = UUID()
     for (id, published) in [(draft,false),(unconfigured,true)] {
         _ = try await fixture.pool.query("INSERT INTO public.products(facility_id,id,kind,name,published,currency,unit_price_minor) VALUES (\(fixture.facilityA),\(id),'day_tent','Synthetic unlisted product',\(published),'JPY',0)").collect()
     }
-    _ = try await service.setOffering(facilityID: fixture.facilityA, id: draft, conditions: conditions(.dayTent), published: false, csrfToken: fixture.manager.session.csrfToken)
-    let owner = FacilityService(client: fixture.pool, token: fixture.owner.token, relyingParty: .staff)
-    _ = try await owner.setOffering(facilityID: fixture.facilityB, id: fixture.product, conditions: conditions(.privateSauna), published: true, csrfToken: fixture.owner.session.csrfToken)
-    _ = try await owner.setOffering(facilityID: fixture.facilityB, id: fixture.onlyB, conditions: conditions(.privateSauna), published: false, csrfToken: fixture.owner.session.csrfToken)
+    try await configure(fixture, fixture.facilityA, draft, conditions(.dayTent), published: false)
+    try await configure(fixture, fixture.facilityB, fixture.product, conditions(.privateSauna), published: true)
+    try await configure(fixture, fixture.facilityB, fixture.onlyB, conditions(.privateSauna), published: false)
     return .init(products: products, draft: draft, unconfigured: unconfigured)
 }
 private func object(_ data: Data) throws -> [String: Any] {
@@ -61,8 +60,8 @@ struct ProductCatalogHTTPTests {
                 #expect(response.headers[.setCookie] == nil)
             }
             try await client.execute(uri: "/staff/facilities/\(facility)/offerings", method: .get) { response in #expect(response.status == .forbidden) }
-            try await client.execute(uri: "/staff/facilities/\(facility)/products/\(product)/offering", method: .put,
-                                     body: .init(string: try catalogBody())) { response in #expect(response.status == .forbidden) }
+            try await client.execute(uri: "/staff/facilities/\(facility)/products/\(product)/settings-changes", method: .post,
+                                     body: .init(string: #"{"expectedRevision":0,"published":false}"#)) { response in #expect(response.status == .forbidden) }
         }
     }
 
@@ -145,12 +144,11 @@ struct ProductCatalogHTTPTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated local PostgreSQL password file"))
-    func staffFiltersAndAtomicConditionsPublicationRespectRoleAndCSRF() async throws {
+    func staffFiltersRespectRoleAndFacility() async throws {
         try await withFacilityHTTPFixture { fixture in
             let configured = try await configureCatalog(fixture)
             let app = try makeApplication(configuration: .init(), api: .init(authenticationClient: fixture.pool))
             let list = "/staff/facilities/\(fixture.facilityA)/offerings"
-            let path = fixture.pathA + "/\(fixture.product)/offering"
             let headers = fixture.headers(fixture.manager)
             try await app.test(.live) { client in
                 for (query, expected) in [("",5),("?publication=draft",1),("?publication=published",4),("?kind=overnight_tent",1)] {
@@ -171,48 +169,12 @@ struct ProductCatalogHTTPTests {
                 for target in ["/staff/facilities/\(fixture.facilityB)/offerings",fixture.pathB + "/\(fixture.product)/offering"] {
                     try await client.execute(uri: target, method: .get, headers: headers) { response in #expect(response.status == .notFound) }
                 }
-                for target in [fixture.pathB + "/\(fixture.product)/offering", fixture.pathA + "/\(fixture.onlyB)/offering"] {
-                    try await client.execute(uri: target, method: .put, headers: headers, body: .init(string: try catalogBody(published: false))) { response in #expect(response.status == .notFound) }
-                }
-                for grant in [fixture.staff,fixture.customer] {
-                    try await client.execute(uri: path, method: .put, headers: fixture.headers(grant), body: .init(string: try catalogBody(published: false))) { response in
-                        #expect(response.status == (grant.session.subject.userID == fixture.staff.session.subject.userID ? .notFound : .unauthorized))
-                    }
-                }
-                var noCSRF = headers; noCSRF[HTTPField.Name("X-Sauna-CSRF")!] = nil
-                try await client.execute(uri: path, method: .put, headers: noCSRF, body: .init(string: try catalogBody())) { response in #expect(response.status == .badRequest) }
-                var wrongCSRF = headers; wrongCSRF[HTTPField.Name("X-Sauna-CSRF")!] = String(repeating: "B", count: 43)
-                try await client.execute(uri: path, method: .put, headers: wrongCSRF, body: .init(string: try catalogBody())) { response in #expect(response.status == .unauthorized) }
-                let original = try catalogBody()
-                for body in [original.replacing("\"capacity\":6", with: "\"capacity\":0"),original.replacing("\"minimumNights\":0", with: "\"minimumNights\":1"),original.dropLast() + ",\"capacity\":7}",original.dropLast() + ",\"capaci\\u0074y\":7}",original.dropLast() + ",\"userID\":\"foreign\"}"] {
-                    try await client.execute(uri: path, method: .put, headers: headers, body: .init(string: String(body))) { response in #expect(response.status == .badRequest) }
-                }
-                try await client.execute(uri: path, method: .put, headers: headers, body: .init(string: try catalogBody(kind: .sharedSauna, published: false))) { response in #expect(response.status == .notFound) }
-                try await client.execute(uri: path, method: .get, headers: headers) { response in
-                    #expect(response.status == .ok)
-                    let value = try object(Data(response.body.readableBytesView))
-                    #expect(value["published"] as? Bool == true)
-                    #expect(value["capacity"] as? Int == 6)
-                }
-                try await client.execute(uri: path, method: .put, headers: headers, body: .init(string: try catalogBody(published: false, capacity: 9))) { response in
-                    #expect(response.status == .ok)
-                    let value = try object(Data(response.body.readableBytesView))
-                    #expect(value["published"] as? Bool == false)
-                    #expect(value["capacity"] as? Int == 9)
-                }
-                try await client.execute(uri: "/facilities/\(fixture.facilityA)/products/\(fixture.product)", method: .get) { response in #expect(response.status == .notFound) }
-                try await client.execute(uri: path, method: .put, headers: headers, body: .init(string: try catalogBody(published: true, capacity: 10))) { response in #expect(response.status == .ok) }
-                try await client.execute(uri: "/facilities/\(fixture.facilityA)/products/\(fixture.product)", method: .get) { response in
-                    #expect(response.status == .ok)
-                    let value = try object(Data(response.body.readableBytesView))
-                    #expect(value["capacity"] as? Int == 10)
-                }
             }
         }
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated local PostgreSQL password file"))
-    func boundOfferingStatementsRejectStaleSessionAndCannotPartiallyPublish() async throws {
+    func boundOfferingReadsRejectAStaleSession() async throws {
         try await withFacilityHTTPFixture { fixture in
             _ = try await configureCatalog(fixture)
             try await fixture.pool.withConnection { connection in
@@ -232,46 +194,14 @@ struct ProductCatalogHTTPTests {
                     catch { #expect(error as? FacilityStoreError == .notAvailable) }
                     do { _ = try await store.staffProduct(facilityID: fixture.facilityA, id: fixture.product); Issue.record("Stale session cannot read draft conditions") }
                     catch { #expect(error as? FacilityStoreError == .notAvailable) }
-                    do { _ = try await store.setOffering(facilityID: fixture.facilityA, id: fixture.product, conditions: conditions(.privateSauna, capacity: 9), published: false); Issue.record("Stale session cannot change conditions/publication") }
-                    catch { #expect(error as? FacilityStoreError == .notAvailable) }
                 }
                 _ = try await connection.query("UPDATE public.facility_memberships SET status='active',role='staff' WHERE facility_id=\(fixture.facilityA) AND user_id=\(fixture.managerID)", logger: logger).collect()
                 let readable = try await store.staffProduct(facilityID: fixture.facilityA, id: fixture.product)
                 #expect(readable.conditions.capacity == 6)
-                do { _ = try await store.setOffering(facilityID: fixture.facilityA, id: fixture.product, conditions: conditions(.privateSauna, capacity: 9), published: false); Issue.record("Role downgrade must reject configuration updates") }
-                catch { #expect(error as? FacilityStoreError == .notAvailable) }
                 let value = try await store.publishedProduct(facilityID: fixture.facilityA, id: fixture.product)
                 #expect(value.published)
                 #expect(value.conditions.capacity == 6)
             }
         }
     }
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires isolated local PostgreSQL password file"))
-    func blockedOfferingUpdateCannotCommitTermsOrPublicationAfterDeadline() async throws {
-        try await withFacilityHTTPFixture { fixture in
-            _ = try await configureCatalog(fixture)
-            let service = FacilityService(client: fixture.pool, token: fixture.manager.token, relyingParty: .staff)
-            try await fixture.pool.withConnection { blocker in
-                let logger = Logger(label: "CatalogFixture") { _ in SwiftLogNoOpLogHandler() }
-                _ = try await blocker.query("BEGIN", logger: logger).collect()
-                do {
-                    _ = try await blocker.query("SELECT id FROM public.products WHERE facility_id=\(fixture.facilityA) AND id=\(fixture.product) FOR UPDATE", logger: logger).collect()
-                    do {
-                        _ = try await service.setOffering(facilityID: fixture.facilityA, id: fixture.product,
-                            conditions: conditions(.privateSauna, capacity: 9), published: false,
-                            csrfToken: fixture.manager.session.csrfToken)
-                        Issue.record("A blocked catalog update must reach its deadline")
-                    } catch { #expect(error as? AuthenticationError == .unavailable) }
-                    _ = try await blocker.query("ROLLBACK", logger: logger).collect()
-                } catch {
-                    _ = try await blocker.query("ROLLBACK", logger: logger).collect()
-                    throw error
-                }
-            }
-            let value = try await ProductCatalogService(client: fixture.pool).product(facilityID: fixture.facilityA, id: fixture.product)
-            #expect(value.published)
-            #expect(value.conditions.capacity == 6)
-        }
-    }
-
 }

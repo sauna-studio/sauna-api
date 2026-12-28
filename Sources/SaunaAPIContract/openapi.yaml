@@ -1150,35 +1150,6 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
-    patch:
-      operationId: staffRenameProduct
-      tags: [LocalFacility]
-      summary: Rename a facility-scoped local staff product
-      description: Local-only fixture membership authorization, not Workspace employment verification. Denied and missing resources share a fixed 404. Concurrent revocation follows READ COMMITTED statement snapshot semantics.
-      security: [{StaffSession: []}]
-      parameters:
-      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
-      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
-      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
-      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/LocalFacilityRename'}
-      responses:
-        '200':
-          description: Facility product projection.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/LocalFacilityProduct'}
-        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
-        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
-        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
-        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
-        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
-        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
-        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /facilities/{facilityID}/products:
     get:
       operationId: getPublishedProducts
@@ -1294,35 +1265,6 @@ paths:
       - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
       - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
       - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
-      responses:
-        '200':
-          description: Bounded catalog projection; missing and draft public details share a fixed404.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ProductOffering'}
-        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
-        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
-        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
-        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
-        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
-        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
-        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
-    put:
-      operationId: staffSetOffering
-      tags: [ProductCatalog]
-      summary: staffSetOffering
-      description: Configured product conditions only. No inventory availability, binding price, operating calendar, or facility closure policy is implied. Anonymous reads return only published products with configured valid conditions; staff reads require current facility membership and session. Technical integer bounds are not facility business defaults.
-      security: [{StaffSession: []}]
-      parameters:
-      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
-      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
-      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
-      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/ProductOfferingRequest'}
       responses:
         '200':
           description: Bounded catalog projection; missing and draft public details share a fixed404.
@@ -1652,6 +1594,105 @@ paths:
         '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
         '409':
           description: The revision is no longer the one that was read. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/products/{productID}/settings:
+    get:
+      operationId: staffGetProductSettings
+      tags: [ProductCatalog]
+      summary: Read the name, conditions and publication
+      description: >-
+        Owners, managers and staff may read, also before the product is published or has conditions. All values
+        belong to the returned revisions. An older name is returned even if it could not be set today. Unknown and
+        foreign products share a fixed 404. Query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      responses:
+        '200':
+          description: The current settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductSettings'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/products/{productID}/settings-changes:
+    get:
+      operationId: staffListSettingsChanges
+      tags: [ProductCatalog]
+      summary: List recorded settings changes, newest first
+      description: >-
+        Owners, managers and staff may read. The reply does not say who made a change. An empty list does not
+        prove that the settings never changed. Pass next as before to read older entries. Unknown and duplicate
+        query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+      - {name: before, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 2147483647}}
+      responses:
+        '200':
+          description: One page of changes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductSettingsChangePage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+    post:
+      operationId: staffChangeProductSettings
+      tags: [ProductCatalog]
+      summary: Change the name, conditions, publication, or several of them
+      description: >-
+        Owners and managers only. Send the revision from the last read. If it is no longer current, nothing changes
+        and the reply is 409. Everything in the request applies together or not at all. Values that are missing stay
+        as they are. Publishing also names the price and the price and schedule revisions that the person saw, and
+        is refused with 409 if one of them changed. It needs conditions in the same or an earlier request. If a
+        product was marked as published without conditions, setting them must also say whether to publish it.
+        Existing holds, reservations and payments do not change. Older quotes that no longer fit cannot be held. The
+        kind cannot be changed. Values that are already current return the same revision without a new entry. After
+        a lost reply, read the settings again. Do not resend automatically. Query parameters, an Idempotency-Key and
+        unknown or duplicate JSON keys are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: productID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProductSettingsRequest'}
+      responses:
+        '200':
+          description: The settings after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductSettings'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: A value or revision is no longer the one that was read. Nothing changed.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
@@ -2662,6 +2703,85 @@ components:
       properties:
         changes: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/ProductScheduleChange'}}
         next: {type: integer, minimum: 1, maximum: 2147483647}
+    ProductLimits:
+      type: object
+      additionalProperties: false
+      required: [capacity, minimumDurationMinutes, maximumDurationMinutes, minimumNights, maximumNights]
+      description: Nights are 0 except for overnight tents, which need at least 1. The capacity is not compared with the seats of the equipment.
+      properties:
+        capacity: {type: integer, minimum: 1, maximum: 2147483647}
+        minimumDurationMinutes: {type: integer, minimum: 1, maximum: 2147483647}
+        maximumDurationMinutes: {type: integer, minimum: 1, maximum: 2147483647}
+        minimumNights: {type: integer, minimum: 0, maximum: 2147483647}
+        maximumNights: {type: integer, minimum: 0, maximum: 2147483647}
+    ProductSale:
+      type: object
+      additionalProperties: false
+      required: [unitPriceMinor, priceRevision, scheduleRevision]
+      properties:
+        unitPriceMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        priceRevision: {type: integer, minimum: 0, maximum: 2147483647}
+        scheduleRevision: {type: integer, minimum: 0, maximum: 2147483647}
+    ProductSettings:
+      type: object
+      additionalProperties: false
+      required: [kind, revision, name, published, currency, sale]
+      properties:
+        kind: {$ref: '#/components/schemas/ProductKind'}
+        revision: {type: integer, minimum: 0, maximum: 2147483647, description: Number of the newest recorded change. 0 without changes.}
+        matchesHistory:
+          type: boolean
+          description: Whether the newest recorded change has these values. Missing without changes. False shows an unrecorded change.
+        name: {type: string, minLength: 1}
+        published: {type: boolean, description: Customers see the product only if it also has conditions.}
+        conditions: {$ref: '#/components/schemas/ProductLimits'}
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        sale: {$ref: '#/components/schemas/ProductSale'}
+    ProductSettingsRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      description: Needs a name, conditions or publication. expectedSale is required to publish and refused otherwise.
+      minProperties: 2
+      properties:
+        expectedRevision: {type: integer, minimum: 0, maximum: 2147483646}
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: >-
+            Counted in Unicode scalars. Trimmed and normalized to NFC. Line breaks, control and bidirectional control
+            characters and names without a visible character are rejected.
+        conditions: {$ref: '#/components/schemas/ProductLimits'}
+        published: {type: boolean}
+        expectedSale: {$ref: '#/components/schemas/ProductSale'}
+    ProductSettingsValues:
+      type: object
+      additionalProperties: false
+      required: [name, published]
+      properties:
+        name: {type: string, minLength: 1}
+        published: {type: boolean}
+        conditions: {$ref: '#/components/schemas/ProductLimits'}
+    ProductSettingsChange:
+      type: object
+      additionalProperties: false
+      required: [revision, recordedAt, previous, current, followsPrevious]
+      properties:
+        revision: {type: integer, minimum: 1, maximum: 2147483647}
+        recordedAt: {$ref: '#/components/schemas/RecordedInstant'}
+        previous: {$ref: '#/components/schemas/ProductSettingsValues'}
+        current: {$ref: '#/components/schemas/ProductSettingsValues'}
+        followsPrevious:
+          type: boolean
+          description: False when the settings changed without a record since the preceding entry.
+    ProductSettingsChangePage:
+      type: object
+      additionalProperties: false
+      required: [changes]
+      properties:
+        changes: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ProductSettingsChange'}}
+        next: {type: integer, minimum: 1, maximum: 2147483647}
     StaffFacility:
       type: object
       additionalProperties: false
@@ -2839,18 +2959,6 @@ components:
           type: array
           maxItems: 100
           items: {$ref: '#/components/schemas/ProductOffering'}
-    ProductOfferingRequest:
-      type: object
-      additionalProperties: false
-      required: [kind, capacity, minimumDurationMinutes, maximumDurationMinutes, minimumNights, maximumNights, published]
-      properties:
-        kind: {$ref: '#/components/schemas/ProductKind'}
-        capacity: {type: integer, minimum: 1, maximum: 2147483647}
-        minimumDurationMinutes: {type: integer, minimum: 1, maximum: 2147483647}
-        maximumDurationMinutes: {type: integer, minimum: 1, maximum: 2147483647}
-        minimumNights: {type: integer, minimum: 0, maximum: 2147483647}
-        maximumNights: {type: integer, minimum: 0, maximum: 2147483647}
-        published: {type: boolean}
     LocalFacilityProduct:
       type: object
       additionalProperties: false
@@ -2867,12 +2975,6 @@ components:
           type: array
           maxItems: 100
           items: {$ref: '#/components/schemas/LocalFacilityProduct'}
-    LocalFacilityRename:
-      type: object
-      additionalProperties: false
-      required: [name]
-      properties:
-        name: {type: string, minLength: 1, maxLength: 200}
     LocalFacilityProblem:
       type: object
       additionalProperties: false

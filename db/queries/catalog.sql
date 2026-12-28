@@ -62,38 +62,6 @@ WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(id)
       AND s.revoked_at IS NULL AND c.revoked_at IS NULL
       AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp());
 
--- name: SetOffering :many
-WITH authorized AS MATERIALIZED (
-    SELECT p.facility_id,p.id,p.kind FROM public.products AS p
-    WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(id) AND p.kind=sqlc.arg(kind)
-      AND EXISTS (SELECT 1 FROM public.facility_memberships AS m
-        WHERE m.facility_id=p.facility_id AND m.user_id=sqlc.narg(subject_id)
-          AND m.status='active' AND m.role IN ('owner','manager'))
-      AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS c
-        ON c.id=s.credential_id AND c.user_id=s.user_id
-        WHERE s.token_hash=sqlc.narg(session_hash) AND s.user_id=sqlc.narg(subject_id) AND s.origin=sqlc.narg(origin)
-          AND s.revoked_at IS NULL AND c.revoked_at IS NULL
-          AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
-    FOR UPDATE OF p
-), offering AS (
-    INSERT INTO public.product_offerings(facility_id,product_id,kind,capacity,minimum_duration_minutes,
-        maximum_duration_minutes,minimum_nights,maximum_nights)
-    SELECT facility_id,id,kind,sqlc.arg(capacity),sqlc.arg(minimum_duration_minutes),
-        sqlc.arg(maximum_duration_minutes),sqlc.arg(minimum_nights),sqlc.arg(maximum_nights) FROM authorized
-    ON CONFLICT (facility_id,product_id) DO UPDATE SET kind=EXCLUDED.kind,capacity=EXCLUDED.capacity,
-        minimum_duration_minutes=EXCLUDED.minimum_duration_minutes,maximum_duration_minutes=EXCLUDED.maximum_duration_minutes,
-        minimum_nights=EXCLUDED.minimum_nights,maximum_nights=EXCLUDED.maximum_nights
-    RETURNING *
-), publication AS (
-    UPDATE public.products AS p SET published=sqlc.arg(published)
-    WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(id)
-      AND EXISTS (SELECT 1 FROM offering AS o WHERE o.facility_id=p.facility_id AND o.product_id=p.id)
-    RETURNING p.facility_id,p.id,p.name,p.published
-)
-SELECT p.facility_id,p.id,p.name,p.published,o.kind,o.capacity,o.minimum_duration_minutes,
-       o.maximum_duration_minutes,o.minimum_nights,o.maximum_nights
-FROM publication AS p JOIN offering AS o ON o.facility_id=p.facility_id AND o.product_id=p.id;
-
 -- name: ProductAvailability :many
 WITH eligible AS (
     SELECT p.facility_id,p.id,p.kind,p.currency,p.unit_price_minor,o.capacity,o.minimum_duration_minutes,
@@ -444,3 +412,98 @@ FROM listed AS c
 LEFT JOIN public.product_rule_changes AS r ON r.facility_id=c.facility_id AND r.product_id=c.product_id AND r.revision=c.revision
 LEFT JOIN public.product_day_changes AS d ON d.facility_id=c.facility_id AND d.product_id=c.product_id AND d.revision=c.revision
 ORDER BY c.revision DESC,d.day;
+
+-- name: ProductSettings :many
+-- One statement, so that the revisions belong to the values beside them.
+SELECT p.kind,p.name,p.published,o.capacity,o.minimum_duration_minutes,o.maximum_duration_minutes,o.minimum_nights,o.maximum_nights,
+       COALESCE(c.revision,0)::integer AS revision,
+       (c.revision IS NOT NULL AND (c.name,c.published,c.capacity,c.minimum_duration_minutes,c.maximum_duration_minutes,c.minimum_nights,c.maximum_nights)
+         IS NOT DISTINCT FROM (p.name,p.published,o.capacity,o.minimum_duration_minutes,o.maximum_duration_minutes,o.minimum_nights,o.maximum_nights))::boolean AS recorded,
+       p.currency,p.unit_price_minor,
+       (SELECT COALESCE(max(x.revision),0) FROM public.product_price_changes AS x
+         WHERE x.facility_id=p.facility_id AND x.product_id=p.id)::integer AS price_revision,
+       (SELECT COALESCE(max(x.revision),0) FROM public.product_schedule_changes AS x
+         WHERE x.facility_id=p.facility_id AND x.product_id=p.id)::integer AS schedule_revision
+FROM public.products AS p
+LEFT JOIN public.product_offerings AS o ON o.facility_id=p.facility_id AND o.product_id=p.id
+LEFT JOIN public.product_settings_changes AS c ON c.facility_id=p.facility_id AND c.product_id=p.id
+  AND NOT EXISTS (SELECT 1 FROM public.product_settings_changes AS later
+    WHERE later.facility_id=c.facility_id AND later.product_id=c.product_id AND later.revision>c.revision)
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp());
+
+-- name: AppendSettingsChange :many
+-- Runs before the settings change, so the previous values come from the tables themselves.
+INSERT INTO public.product_settings_changes(facility_id,product_id,revision,user_id,kind,previous_name,name,
+    previous_published,published,previous_capacity,previous_minimum_duration_minutes,previous_maximum_duration_minutes,previous_minimum_nights,previous_maximum_nights,
+    capacity,minimum_duration_minutes,maximum_duration_minutes,minimum_nights,maximum_nights)
+SELECT p.facility_id,p.id,sqlc.arg(expected_revision)::integer+1,sqlc.arg(subject_id),p.kind,p.name,sqlc.arg(name)::text,
+    p.published,sqlc.arg(published)::boolean,o.capacity,o.minimum_duration_minutes,o.maximum_duration_minutes,o.minimum_nights,o.maximum_nights,
+    sqlc.narg(capacity)::integer,sqlc.narg(minimum_duration_minutes)::integer,sqlc.narg(maximum_duration_minutes)::integer,sqlc.narg(minimum_nights)::integer,sqlc.narg(maximum_nights)::integer
+FROM public.products AS p
+LEFT JOIN public.product_offerings AS o ON o.facility_id=p.facility_id AND o.product_id=p.id
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND sqlc.arg(expected_revision)::integer=(SELECT COALESCE(max(c.revision),0) FROM public.product_settings_changes AS c
+    WHERE c.facility_id=p.facility_id AND c.product_id=p.id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+RETURNING revision;
+
+-- name: SetProductConditions :many
+-- Leaves the kind alone. It belongs to a unique key, and writing it would block foreign key checks.
+INSERT INTO public.product_offerings(facility_id,product_id,kind,capacity,minimum_duration_minutes,maximum_duration_minutes,minimum_nights,maximum_nights)
+SELECT p.facility_id,p.id,p.kind,sqlc.arg(capacity)::integer,sqlc.arg(minimum_duration_minutes)::integer,sqlc.arg(maximum_duration_minutes)::integer,sqlc.arg(minimum_nights)::integer,sqlc.arg(maximum_nights)::integer
+FROM public.products AS p WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ON CONFLICT (facility_id,product_id) DO UPDATE SET capacity=EXCLUDED.capacity,minimum_duration_minutes=EXCLUDED.minimum_duration_minutes,maximum_duration_minutes=EXCLUDED.maximum_duration_minutes,minimum_nights=EXCLUDED.minimum_nights,maximum_nights=EXCLUDED.maximum_nights
+RETURNING product_id;
+
+-- name: SetProductNameAndPublication :many
+UPDATE public.products AS p SET name=sqlc.arg(name),published=sqlc.arg(published)
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+RETURNING p.id;
+
+-- name: ProductSettingsChanges :many
+SELECT c.revision,c.recorded_at,c.previous_name,c.name,c.previous_published,c.published,
+       c.previous_capacity,c.previous_minimum_duration_minutes,c.previous_maximum_duration_minutes,c.previous_minimum_nights,c.previous_maximum_nights,
+       c.capacity,c.minimum_duration_minutes,c.maximum_duration_minutes,c.minimum_nights,c.maximum_nights,
+       (c.revision=1 OR (older.revision IS NOT NULL AND (older.name,older.published,older.capacity,older.minimum_duration_minutes,older.maximum_duration_minutes,older.minimum_nights,older.maximum_nights)
+         IS NOT DISTINCT FROM (c.previous_name,c.previous_published,c.previous_capacity,c.previous_minimum_duration_minutes,c.previous_maximum_duration_minutes,c.previous_minimum_nights,c.previous_maximum_nights)))::boolean AS follows
+FROM public.products AS p
+JOIN public.product_settings_changes AS c ON c.facility_id=p.facility_id AND c.product_id=p.id
+LEFT JOIN public.product_settings_changes AS older ON older.facility_id=c.facility_id AND older.product_id=c.product_id
+  AND older.revision=c.revision-1
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND (sqlc.narg(before)::integer IS NULL OR c.revision<sqlc.narg(before)::integer)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ORDER BY c.revision DESC LIMIT sqlc.arg('limit');

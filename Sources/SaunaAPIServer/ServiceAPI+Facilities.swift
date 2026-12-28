@@ -33,16 +33,6 @@ extension ServiceAPI {
             return .ok(.init(body: .json(facilityProduct(product))))
         } catch { throw facilityHTTPError(error) }
     }
-    public func staffRenameProduct(_ input: Operations.StaffRenameProduct.Input) async throws -> Operations.StaffRenameProduct.Output {
-        do {
-            let (service, context) = try facilityService()
-            guard let csrf = context.csrfToken else { throw AuthenticationError.rejected }
-            let name: String
-            switch input.body { case .json(let value): name = value.name }
-            let product = try await service.renameProduct(facilityID: facilityID(input.path.facilityID), id: facilityID(input.path.productID), name: name, csrfToken: csrf)
-            return .ok(.init(body: .json(facilityProduct(product))))
-        } catch { throw facilityHTTPError(error) }
-    }
 }
 
 func facilityHTTPError(_ error: any Error) -> any Error {

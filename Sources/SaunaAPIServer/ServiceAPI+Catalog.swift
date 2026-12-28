@@ -75,19 +75,4 @@ extension ServiceAPI {
             return .ok(.init(body: .json(try catalogProduct(value))))
         } catch { throw facilityHTTPError(error) }
     }
-    public func staffSetOffering(_ input: Operations.StaffSetOffering.Input) async throws -> Operations.StaffSetOffering.Output {
-        do {
-            let (service, context) = try facilityService()
-            guard let csrf = context.csrfToken else { throw AuthenticationError.rejected }
-            let body: Components.Schemas.ProductOfferingRequest
-            switch input.body { case .json(let value): body = value }
-            guard let kind = try productKind(body.kind) else { throw FacilityStoreError.invalidInput }
-            let conditions = try ProductConditions(kind: kind, capacity: body.capacity,
-                minimumDurationMinutes: body.minimumDurationMinutes, maximumDurationMinutes: body.maximumDurationMinutes,
-                minimumNights: body.minimumNights, maximumNights: body.maximumNights)
-            let value = try await service.setOffering(facilityID: facilityID(input.path.facilityID), id: facilityID(input.path.productID),
-                                                      conditions: conditions, published: body.published, csrfToken: csrf)
-            return .ok(.init(body: .json(try catalogProduct(value))))
-        } catch { throw facilityHTTPError(error) }
-    }
 }

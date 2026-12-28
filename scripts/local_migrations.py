@@ -31,6 +31,7 @@ AVAILABILITY_TABLES = ('product_sales_rules', 'product_openings')
 BLOCK_TABLES = ('inventory_blocks', 'inventory_block_registrations', 'inventory_block_releases')
 HOLD_TABLES = ('inventory_holds', 'inventory_hold_claims', 'inventory_hold_expirations')
 PRICE_TABLES = ('product_price_changes',)
+SETTINGS_TABLES = ('product_settings_changes',)
 SCHEDULE_TABLES = ('product_schedule_changes', 'product_rule_changes', 'product_day_changes')
 QUOTE_TABLES = ('cart_quotes', 'cart_quote_items')
 RESERVATION_LINKS = ('reservation_holds', 'reservation_item_positions')
@@ -46,7 +47,7 @@ CHECKOUT_TABLES = ('checkout_attempts', 'checkout_completion_observations', 'che
 PASSKEY_TABLES = ('webauthn_challenges', 'passkey_credentials', 'passkey_request_windows')
 WORKSPACE_LINK_TABLES = ('workspace_link_intents', 'workspace_link_consumptions',
                          'workspace_link_authorizations', 'workspace_link_handoffs')
-TABLES = WORKSPACE_LINK_TABLES + PASSKEY_TABLES + AVAILABILITY_TABLES + BLOCK_TABLES + PRICE_TABLES + SCHEDULE_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
+TABLES = WORKSPACE_LINK_TABLES + PASSKEY_TABLES + AVAILABILITY_TABLES + BLOCK_TABLES + PRICE_TABLES + SCHEDULE_TABLES + SETTINGS_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY + ('facilities', 'users', 'facility_memberships', 'products', 'reservations', 'reservation_items', 'passkey_accounts', 'passkey_registration_intents', 'auth_sessions', 'passkey_management_intents', 'product_offerings', 'inventory_resources', 'inventory_product_resources', 'inventory_claims', 'workspace_employment_rechecks', 'workspace_employment_revocation_audit')
 
 
 def guard(base='HEAD', directory=MIGRATIONS):
@@ -187,7 +188,7 @@ def guard_refund_upgrade():
 def grant_app(database='sauna_local'):
     db.configure_role()
     audit = 'public.workspace_employment_revocation_audit'
-    names = ', '.join('public.' + name for name in TABLES if name not in WORKSPACE_LINK_TABLES + PASSKEY_TABLES + AVAILABILITY_TABLES + BLOCK_TABLES + PRICE_TABLES + SCHEDULE_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY and 'public.' + name != audit)
+    names = ', '.join('public.' + name for name in TABLES if name not in WORKSPACE_LINK_TABLES + PASSKEY_TABLES + AVAILABILITY_TABLES + BLOCK_TABLES + PRICE_TABLES + SCHEDULE_TABLES + SETTINGS_TABLES + QUOTE_TABLES + HOLD_TABLES + RESERVATION_LINKS + CANCELLATION_TABLES + CHECKOUT_TABLES + CANCELLATION_HISTORY and 'public.' + name != audit)
     quotes = ', '.join('public.' + name for name in QUOTE_TABLES)
     holds = ', '.join('public.' + name for name in HOLD_TABLES)
     links = ', '.join('public.' + name for name in RESERVATION_LINKS)
@@ -221,6 +222,10 @@ REVOKE ALL (facility_id, product_id, revision, day, previous_opens_minute, previ
 GRANT SELECT ON public.product_schedule_changes, public.product_rule_changes, public.product_day_changes TO sauna_app;
 GRANT INSERT (facility_id, product_id, revision, user_id) ON public.product_schedule_changes TO sauna_app;
 GRANT INSERT ON public.product_rule_changes, public.product_day_changes TO sauna_app;
+REVOKE ALL ON public.product_settings_changes FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, revision, user_id, kind, previous_name, name, previous_published, published, previous_capacity, previous_minimum_duration_minutes, previous_maximum_duration_minutes, previous_minimum_nights, previous_maximum_nights, capacity, minimum_duration_minutes, maximum_duration_minutes, minimum_nights, maximum_nights, recorded_at) ON public.product_settings_changes FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.product_settings_changes TO sauna_app;
+GRANT INSERT (facility_id, product_id, revision, user_id, kind, previous_name, name, previous_published, published, previous_capacity, previous_minimum_duration_minutes, previous_maximum_duration_minutes, previous_minimum_nights, previous_maximum_nights, capacity, minimum_duration_minutes, maximum_duration_minutes, minimum_nights, maximum_nights) ON public.product_settings_changes TO sauna_app;
 REVOKE ALL ON {quotes} FROM PUBLIC, sauna_app;
 GRANT SELECT, INSERT ON {quotes} TO sauna_app;
 REVOKE ALL ON {holds} FROM PUBLIC, sauna_app;

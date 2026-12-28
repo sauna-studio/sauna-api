@@ -1250,3 +1250,55 @@ CREATE TABLE public.product_day_changes (
     CONSTRAINT product_day_change_differs CHECK (isfinite(day) AND (previous_opens_minute IS DISTINCT FROM opens_minute
         OR previous_closes_minute IS DISTINCT FROM closes_minute))
 );
+
+-- One row holds the whole settings before and after a change of the name, the
+-- conditions or the publication. The kind never changes and decides which nights are valid.
+CREATE TABLE public.product_settings_changes (
+    facility_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    revision integer NOT NULL,
+    user_id uuid NOT NULL REFERENCES public.users(id),
+    kind text NOT NULL,
+    previous_name text NOT NULL,
+    name text NOT NULL,
+    previous_published boolean NOT NULL,
+    published boolean NOT NULL,
+    previous_capacity integer,
+    previous_minimum_duration_minutes integer,
+    previous_maximum_duration_minutes integer,
+    previous_minimum_nights integer,
+    previous_maximum_nights integer,
+    capacity integer,
+    minimum_duration_minutes integer,
+    maximum_duration_minutes integer,
+    minimum_nights integer,
+    maximum_nights integer,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, product_id, revision),
+    CONSTRAINT product_settings_change_product_fk FOREIGN KEY (facility_id, product_id, kind)
+        REFERENCES public.products (facility_id, id, kind),
+    CONSTRAINT product_settings_change_revision_valid CHECK (revision > 0 AND isfinite(recorded_at)),
+    CONSTRAINT product_settings_change_name_valid CHECK (
+        length(btrim(previous_name)) >= 1 AND length(btrim(previous_name)) <= 200
+        AND length(btrim(name)) >= 1 AND length(btrim(name)) <= 200),
+    CONSTRAINT product_settings_change_previous_complete CHECK (
+        num_nonnulls(previous_capacity, previous_minimum_duration_minutes, previous_maximum_duration_minutes, previous_minimum_nights, previous_maximum_nights) IN (0, 5)),
+    CONSTRAINT product_settings_change_conditions_complete CHECK (
+        num_nonnulls(capacity, minimum_duration_minutes, maximum_duration_minutes, minimum_nights, maximum_nights) IN (0, 5)
+        AND (previous_capacity IS NULL OR capacity IS NOT NULL)),
+    CONSTRAINT product_settings_change_conditions_valid CHECK (capacity IS NULL OR (
+        capacity > 0 AND minimum_duration_minutes > 0 AND maximum_duration_minutes >= minimum_duration_minutes
+        AND ((kind <> 'overnight_tent' AND minimum_nights = 0 AND maximum_nights = 0)
+             OR (kind = 'overnight_tent' AND minimum_nights > 0 AND maximum_nights >= minimum_nights)))),
+    -- Older data may be marked as published without conditions. No change may create that state.
+    CONSTRAINT product_settings_change_published_valid CHECK (
+        NOT published OR capacity IS NOT NULL OR previous_published),
+    CONSTRAINT product_settings_change_differs CHECK (
+        previous_name IS DISTINCT FROM name
+        OR previous_published IS DISTINCT FROM published
+        OR previous_capacity IS DISTINCT FROM capacity
+        OR previous_minimum_duration_minutes IS DISTINCT FROM minimum_duration_minutes
+        OR previous_maximum_duration_minutes IS DISTINCT FROM maximum_duration_minutes
+        OR previous_minimum_nights IS DISTINCT FROM minimum_nights
+        OR previous_maximum_nights IS DISTINCT FROM maximum_nights)
+);

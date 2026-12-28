@@ -77,12 +77,6 @@ struct ProductCatalogStore: Sendable {
         return value
     }
 
-    func setOffering(facilityID: UUID, id: UUID, conditions: ProductConditions, published: Bool) async throws -> CatalogProduct {
-        let values = try await products(CatalogQueries.setOffering(facilityID: facilityID, id: id, kind: conditions.kind.rawValue, subjectID: subjectID, sessionHash: sessionHash, origin: origin, capacity: conditions.capacity, minimumDurationMinutes: conditions.minimumDurationMinutes, maximumDurationMinutes: conditions.maximumDurationMinutes, minimumNights: conditions.minimumNights, maximumNights: conditions.maximumNights, published: published), as: CatalogQueries.SetOfferingRow.self)
-        guard let value = values.first else { throw FacilityStoreError.notAvailable }
-        return value
-    }
-
     private func validateLimit(_ value: Int) throws {
         guard (1...100).contains(value) else { throw FacilityStoreError.invalidInput }
     }

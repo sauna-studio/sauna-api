@@ -202,6 +202,10 @@ REVOKE ALL (facility_id, product_id, revision, day, previous_opens_minute, previ
 GRANT SELECT ON public.product_schedule_changes, public.product_rule_changes, public.product_day_changes TO sauna_app;
 GRANT INSERT (facility_id, product_id, revision, user_id) ON public.product_schedule_changes TO sauna_app;
 GRANT INSERT ON public.product_rule_changes, public.product_day_changes TO sauna_app;
+REVOKE ALL ON public.product_settings_changes FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, product_id, revision, user_id, kind, previous_name, name, previous_published, published, previous_capacity, previous_minimum_duration_minutes, previous_maximum_duration_minutes, previous_minimum_nights, previous_maximum_nights, capacity, minimum_duration_minutes, maximum_duration_minutes, minimum_nights, maximum_nights, recorded_at) ON public.product_settings_changes FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.product_settings_changes TO sauna_app;
+GRANT INSERT (facility_id, product_id, revision, user_id, kind, previous_name, name, previous_published, published, previous_capacity, previous_minimum_duration_minutes, previous_maximum_duration_minutes, previous_minimum_nights, previous_maximum_nights, capacity, minimum_duration_minutes, maximum_duration_minutes, minimum_nights, maximum_nights) ON public.product_settings_changes TO sauna_app;
 REVOKE UPDATE,DELETE ON public.inventory_holds, public.inventory_hold_claims, public.inventory_hold_expirations FROM sauna_app;
 GRANT UPDATE (state) ON public.inventory_holds TO sauna_app;
 REVOKE UPDATE,DELETE ON public.cart_quotes, public.cart_quote_items FROM sauna_app;
@@ -321,6 +325,7 @@ grep -Fq 'pg_hba.conf rejects connection' "$run_dir/confirmation-denial.log"
 [[ -s "$run_dir/db/tests/022_inventory_block_records.sql" ]]
 [[ -s "$run_dir/db/tests/023_product_price_changes.sql" ]]
 [[ -s "$run_dir/db/tests/024_product_schedule.sql" ]]
+[[ -s "$run_dir/db/tests/025_product_settings_changes.sql" ]]
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 restore_availability='
 GRANT INSERT, SELECT ON public.product_sales_rules, public.product_openings TO sauna_app;

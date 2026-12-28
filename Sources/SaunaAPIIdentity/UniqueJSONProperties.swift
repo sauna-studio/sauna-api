@@ -92,15 +92,19 @@ private struct UniqueJSONProperties {
 }
 
 package enum AuthenticationTransportBody {
-    case empty, finish, revocationOptions, facilityRename, productOffering, cartQuote, inventoryHold, reservation, checkout
-    case cancellationPreview, cancellationRequest, cancellationReceipt, inventoryBlock, productPrice, productSchedule
+    case empty, finish, revocationOptions, cartQuote, inventoryHold, reservation, checkout
+    case cancellationPreview, cancellationRequest, cancellationReceipt, inventoryBlock, productPrice, productSchedule, productSettings
 }
+
+private let conditionFields = ["capacity", "minimumDurationMinutes", "maximumDurationMinutes", "minimumNights", "maximumNights"]
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
     let integers: [[String]] = switch shape {
     case .productPrice: [["expectedRevision"]]
     case .productSchedule: [["expectedRevision"], ["rule", "slotMinutes"], ["rule", "checkInMinute"], ["rule", "checkOutMinute"],
                             ["days", "opensMinute"], ["days", "closesMinute"]]
+    case .productSettings: [["expectedRevision"], ["expectedSale", "priceRevision"], ["expectedSale", "scheduleRevision"]]
+        + conditionFields.map { ["conditions", $0] }
     default: []
     }
     try rejectDuplicateJSONProperties(data, maximumBytes: 131_072, unsignedIntegersAt: integers)
@@ -125,6 +129,14 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
             }) else { throw PasskeyVerificationError.invalidInput }
         }
         allowed = ["expectedRevision", "rule", "days"]
+    case .productSettings:
+        // Codable would read null as omitted.
+        guard !object.values.contains(where: { $0 is NSNull }) else { throw PasskeyVerificationError.invalidInput }
+        for (name, fields) in [("conditions", Set(conditionFields)), ("expectedSale", ["unitPriceMinor", "priceRevision", "scheduleRevision"])] {
+            guard let value = object[name] else { continue }
+            guard let value = value as? [String: Any], Set(value.keys) == fields else { throw PasskeyVerificationError.invalidInput }
+        }
+        allowed = ["expectedRevision", "name", "conditions", "published", "expectedSale"]
     case .inventoryBlock: allowed = ["scope", "resourceID", "startsAt", "endsAt", "reason"]
     case .checkout: allowed = ["reservationID"]
     case .reservation: allowed = ["holdID"]
@@ -135,8 +147,6 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
         guard let items = object["items"] as? [[String: Any]], (1...16).contains(items.count),
               items.allSatisfy({ Set($0.keys) == fields }) else { throw PasskeyVerificationError.invalidInput }
         allowed = ["people", "items"]
-    case .productOffering: allowed = ["kind", "capacity", "minimumDurationMinutes", "maximumDurationMinutes", "minimumNights", "maximumNights", "published"]
-    case .facilityRename: allowed = ["name"]
     case .empty: allowed = []
     case .finish: allowed = ["challengeID", "credentialJSON"]
     case .revocationOptions: allowed = ["credentialID"]
