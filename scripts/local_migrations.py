@@ -18,12 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 ATLAS = ROOT.parent / '.tools/atlas/atlas'
 MIGRATIONS = ROOT / 'db/migrations'
 # A general DROP or ADD COLUMN rule would also admit unrelated changes.
-# Pin the reviewed checkout CHECK replacement (#153) and receipt origin (#177).
+# Pin the reviewed checkout CHECK replacement (#153), receipt origin (#177)
+# and the facility's decision on a cancellation (#258).
 REVIEWED_ALTERS = {
     '20261219100012': ('20261219100012_verified_checkout_confirmation.sql',
                        '0a78ba8bc475626fb656a289af7556f2bb8d4e4629e5a75f4d23f83f3fee44ca'),
     '20261219123305': ('20261219123305_recovered_checkout_event.sql',
                        '261d4ffcba51f8452358c5137f11f003e4b7b0727d3437b08f8a3e44a14f33b9'),
+    '20261228055204': ('20261228055204_facility_cancellations.sql',
+                       '59772560e529a7d7d1517719b0c3cbdcbdc55120f260f850c87415a9015f02d6'),
 }
 MARKER = 'sauna-local-atlas-v1'
 SCRATCH = {'sauna_atlas_dev', 'sauna_atlas_replay'}

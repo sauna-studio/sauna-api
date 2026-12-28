@@ -15,6 +15,14 @@ RECOVERY_FILE = '20261219123305_recovered_checkout_event.sql'
 RECOVERY_SQL = """-- Modify "checkout_event_receipts" table
 ALTER TABLE "checkout_event_receipts" ADD CONSTRAINT "checkout_recovery_paid" CHECK ((NOT recovered) OR paid), ADD COLUMN "recovered" boolean NOT NULL DEFAULT false;
 """
+DECISION_FILE = '20261228055204_facility_cancellations.sql'
+DECISION_SQL = """-- Modify "reservation_cancellations" table
+ALTER TABLE "reservation_cancellations" DROP CONSTRAINT "cancellation_price_valid", ADD CONSTRAINT "cancellation_price_valid" CHECK ((total_minor > 0) AND
+CASE
+    WHEN ((decided_by IS NOT NULL) OR (customer_rule = 'before_start'::text) OR ((first_use_at - accepted_at) >= '24:00:00'::interval)) THEN ((fee_minor = 0) AND (refund_minor = total_minor))
+    ELSE ((fee_minor = total_minor) AND (refund_minor = 0))
+END), ADD CONSTRAINT "cancellation_decision_valid" CHECK (((decided_by IS NULL) = (closure_reason IS NULL)) AND ((decided_by IS NULL) OR (decided_by <> user_id)) AND ((closure_reason IS NULL) OR (closure_reason = ANY (ARRAY['maintenance'::text, 'flood'::text, 'weather'::text, 'other'::text])))), ADD COLUMN "decided_by" uuid NULL, ADD COLUMN "closure_reason" text NULL, ADD CONSTRAINT "reservation_cancellations_decided_by_fkey" FOREIGN KEY ("decided_by") REFERENCES "users" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION;
+"""
 CHECKOUT_FILE = '20261219100012_verified_checkout_confirmation.sql'
 CHECKOUT_SQL = """-- Modify "checkout_attempts" table
 ALTER TABLE "checkout_attempts" DROP CONSTRAINT "checkout_release_valid", ADD CONSTRAINT "checkout_release_valid" CHECK ((reservation_status = 'pending_payment'::text) OR ((reservation_status = 'confirmed'::text) AND (state = 'paid_on_time'::text)) OR ((reservation_status = 'expired'::text) AND (state = ANY (ARRAY['expired'::text, 'refunded'::text]))));
@@ -92,6 +100,42 @@ class MigrationPolicyTests(unittest.TestCase):
         ]:
             with self.subTest(sql=modified), self.assertRaises(RuntimeError):
                 self.run_guard(modified, filename=RECOVERY_FILE)
+
+    def test_facility_decision_accepts_only_the_reviewed_name_version_and_bytes(self):
+        self.assertEqual(self.run_guard(DECISION_SQL, filename=DECISION_FILE), 1)
+        self.assertEqual(self.run_guard(DECISION_SQL, old=DECISION_SQL, filename=DECISION_FILE), 1)
+        with self.assertRaisesRegex(RuntimeError, 'modified or removed'):
+            self.run_guard(DECISION_SQL, old='CREATE TABLE original (id int);', filename=DECISION_FILE)
+        for filename, sql in [
+            ('20261228055204_other.sql', DECISION_SQL),
+            ('20261228055205_facility_cancellations.sql', DECISION_SQL),
+            (RECOVERY_FILE, DECISION_SQL),
+            (CHECKOUT_FILE, DECISION_SQL),
+            (DECISION_FILE, RECOVERY_SQL),
+            (DECISION_FILE, 'CREATE TABLE other (id int);'),
+        ]:
+            with self.subTest(filename=filename), self.assertRaises(RuntimeError):
+                self.run_guard(sql, filename=filename)
+
+    def test_facility_decision_rejects_weaker_rules(self):
+        for old, new in [
+            ('(decided_by IS NOT NULL) OR ', ''),
+            ("'24:00:00'", "'01:00:00'"),
+            ('(refund_minor = total_minor)', '(refund_minor <= total_minor)'),
+            ('((decided_by IS NULL) = (closure_reason IS NULL)) AND ', ''),
+            ('(decided_by <> user_id)', 'true'),
+            ("'other'::text", "'other'::text, 'any'::text"),
+            ('"decided_by" uuid NULL', '"decided_by" uuid NULL DEFAULT gen_random_uuid()'),
+            ('ON DELETE NO ACTION', 'ON DELETE CASCADE'),
+            ('ON DELETE NO ACTION;', 'ON DELETE NO ACTION NOT VALID;'),
+            ('"reservation_cancellations" DROP', '"reservations" DROP'),
+        ]:
+            self.assertEqual(DECISION_SQL.count(old), 1, old)
+            with self.subTest(old=old), self.assertRaisesRegex(RuntimeError, 'differs from the reviewed'):
+                self.run_guard(DECISION_SQL.replace(old, new), filename=DECISION_FILE)
+        for modified in [DECISION_SQL + '\n', DECISION_SQL.rstrip(), DECISION_SQL + 'DROP TABLE reservations;']:
+            with self.assertRaises(RuntimeError):
+                self.run_guard(modified, filename=DECISION_FILE)
 
     def test_reviewed_checkout_replacement_accepted_as_new_and_unchanged(self):
         self.assertEqual(self.run_guard(CHECKOUT_SQL, filename=CHECKOUT_FILE), 1)
