@@ -1188,3 +1188,65 @@ CREATE TABLE public.product_price_changes (
         AND price_minor <= 1000000000 AND price_minor <> previous_minor),
     CONSTRAINT product_price_change_time_valid CHECK (isfinite(recorded_at))
 );
+
+-- One revision covers a product's sales rule and opening days, because slots
+-- count from the opening time. The time is stored once per change.
+CREATE TABLE public.product_schedule_changes (
+    facility_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    revision integer NOT NULL,
+    user_id uuid NOT NULL REFERENCES public.users(id),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, product_id, revision),
+    CONSTRAINT product_schedule_change_product_fk FOREIGN KEY (facility_id, product_id)
+        REFERENCES public.products (facility_id, id),
+    CONSTRAINT product_schedule_change_valid CHECK (revision > 0 AND isfinite(recorded_at))
+);
+
+-- A day tent has a rule without times, so its absence needs its own column.
+CREATE TABLE public.product_rule_changes (
+    facility_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    revision integer NOT NULL,
+    previously_set boolean NOT NULL,
+    previous_slot_minutes integer,
+    previous_check_in_minute integer,
+    previous_check_out_minute integer,
+    slot_minutes integer,
+    check_in_minute integer,
+    check_out_minute integer,
+    PRIMARY KEY (facility_id, product_id, revision),
+    CONSTRAINT product_rule_change_fk FOREIGN KEY (facility_id, product_id, revision)
+        REFERENCES public.product_schedule_changes (facility_id, product_id, revision),
+    CONSTRAINT product_rule_change_previous_valid CHECK (previously_set OR (previous_slot_minutes IS NULL
+        AND previous_check_in_minute IS NULL AND previous_check_out_minute IS NULL)),
+    CONSTRAINT product_rule_change_differs CHECK (NOT previously_set
+        OR previous_slot_minutes IS DISTINCT FROM slot_minutes
+        OR previous_check_in_minute IS DISTINCT FROM check_in_minute
+        OR previous_check_out_minute IS DISTINCT FROM check_out_minute)
+);
+
+-- Missing minutes mean a closed day.
+CREATE TABLE public.product_day_changes (
+    facility_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    revision integer NOT NULL,
+    day date NOT NULL,
+    previous_opens_minute integer,
+    previous_closes_minute integer,
+    opens_minute integer,
+    closes_minute integer,
+    PRIMARY KEY (facility_id, product_id, revision, day),
+    CONSTRAINT product_day_change_fk FOREIGN KEY (facility_id, product_id, revision)
+        REFERENCES public.product_schedule_changes (facility_id, product_id, revision),
+    CONSTRAINT product_day_change_previous_valid CHECK (
+        (previous_opens_minute IS NULL AND previous_closes_minute IS NULL)
+        OR (previous_opens_minute IS NOT NULL AND previous_closes_minute IS NOT NULL
+            AND previous_opens_minute >= 0 AND previous_opens_minute < previous_closes_minute AND previous_closes_minute <= 1440)),
+    CONSTRAINT product_day_change_valid CHECK (
+        (opens_minute IS NULL AND closes_minute IS NULL)
+        OR (opens_minute IS NOT NULL AND closes_minute IS NOT NULL
+            AND opens_minute >= 0 AND opens_minute < closes_minute AND closes_minute <= 1440)),
+    CONSTRAINT product_day_change_differs CHECK (isfinite(day) AND (previous_opens_minute IS DISTINCT FROM opens_minute
+        OR previous_closes_minute IS DISTINCT FROM closes_minute))
+);

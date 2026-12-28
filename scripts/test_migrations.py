@@ -276,9 +276,6 @@ class MigrationPolicyTests(unittest.TestCase):
         crud_grant = next(line for line in sql.splitlines() if line.startswith('GRANT SELECT'))
         audit_table = 'public.workspace_employment_revocation_audit'
         self.assertNotIn(audit_table, crud_grant)
-        restricted = ', '.join('public.' + name for name in migrations.AVAILABILITY_TABLES)
-        self.assertIn(f'REVOKE ALL ON {restricted} FROM PUBLIC, sauna_app;', sql)
-        self.assertIn(f'GRANT SELECT ON {restricted} TO sauna_app;', sql)
         for name in migrations.AVAILABILITY_TABLES:
             self.assertNotIn('public.' + name, crud_grant)
         self.assertEqual(migrations.QUOTE_TABLES, ('cart_quotes', 'cart_quote_items'))
@@ -376,8 +373,36 @@ class MigrationPolicyTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual([line.strip() for line in script.splitlines() if 'public.inventory_block' in line], expected)
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'inventory_block_' in line],
-                         ['GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases, public.product_price_changes TO sauna_app;\' '
-                          '>> "$run_dir/grants.log" 2>&1'])
+                         ['GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases, public.product_price_changes TO sauna_app;'])
+
+    def test_schedules_can_change_and_their_history_cannot_in_all_three_setups(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text().split("availability_tables=")[0]
+        self.assertEqual(migrations.SCHEDULE_TABLES, ('product_schedule_changes', 'product_rule_changes', 'product_day_changes'))
+        header, rules, days = ('public.' + name for name in migrations.SCHEDULE_TABLES)
+        expected = [
+            'REVOKE ALL ON public.product_sales_rules, public.product_openings FROM PUBLIC, sauna_app;',
+            'REVOKE ALL (facility_id, product_id, kind, slot_minutes, check_in_minute, check_out_minute) ON public.product_sales_rules FROM PUBLIC, sauna_app;',
+            'REVOKE ALL (facility_id, product_id, opens_at, closes_at) ON public.product_openings FROM PUBLIC, sauna_app;',
+            'GRANT SELECT, INSERT ON public.product_sales_rules TO sauna_app;',
+            'GRANT UPDATE (slot_minutes, check_in_minute, check_out_minute) ON public.product_sales_rules TO sauna_app;',
+            'GRANT SELECT, INSERT, DELETE ON public.product_openings TO sauna_app;',
+            'GRANT UPDATE (opens_at, closes_at) ON public.product_openings TO sauna_app;',
+            f'REVOKE ALL ON {header}, {rules}, {days} FROM PUBLIC, sauna_app;',
+            f'REVOKE ALL (facility_id, product_id, revision, user_id, recorded_at) ON {header} FROM PUBLIC, sauna_app;',
+            f'REVOKE ALL (facility_id, product_id, revision, previously_set, previous_slot_minutes, previous_check_in_minute, previous_check_out_minute, slot_minutes, check_in_minute, check_out_minute) ON {rules} FROM PUBLIC, sauna_app;',
+            f'REVOKE ALL (facility_id, product_id, revision, day, previous_opens_minute, previous_closes_minute, opens_minute, closes_minute) ON {days} FROM PUBLIC, sauna_app;',
+            f'GRANT SELECT ON {header}, {rules}, {days} TO sauna_app;',
+            f'GRANT INSERT (facility_id, product_id, revision, user_id) ON {header} TO sauna_app;',
+            f'GRANT INSERT ON {rules}, {days} TO sauna_app;',
+        ]
+        tables = ('public.product_sales_rules', 'public.product_openings', header, rules, days)
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                self.assertEqual([line.strip() for line in script.splitlines() if any(table in line for table in tables)], expected)
+        self.assertEqual(sum(header in line for line in fixture.splitlines()), 1)
 
     def test_price_changes_are_append_only_in_all_three_setups(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:

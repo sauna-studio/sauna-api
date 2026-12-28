@@ -336,6 +336,12 @@ psql -X -w --single-transaction --set=ON_ERROR_STOP=1 \
 
 [#250](https://github.com/sauna-studio/sauna-api/issues/250) の移行は、単価の変更履歴の表を加えるだけです。既存の商品と単価は変更しません。通常の接続には、履歴の参照と、時刻以外の列の追加だけを許します。[権限試験](../db/tests/023_product_price_changes.sql)で許可した列と制約を照合します。既存 DB では、移行の後に `local_migrations.py` の権限設定も実行します。
 
+## 営業日と販売規則の変更履歴
+
+[#254](https://github.com/sauna-studio/sauna-api/issues/254) の移行は、変更の見出し、規則の変更、日付ごとの変更を残す3つの表を加えるだけです。既存の営業日と規則は変更しません。
+
+権限は変わります。これまで参照だけだった通常の接続に、規則の追加と枠・時刻の更新、営業日の追加・時刻の更新・削除を許します。履歴は参照と追加だけで、時刻は DB が決めます。[権限試験](../db/tests/024_product_schedule.sql)で、許可する操作と拒否する操作の両方を照合します。既存 DB では、移行の後に `local_migrations.py` の権限設定も実行します。
+
 ## 初期段階の正本と手順（履歴）
 
 `db/schema.sql`を正本とし、Atlas Communityで`db/migrations`のforward-only SQLと`atlas.sum`を生成する。生成後の過去SQLを編集せず、修正はschema更新と新しいmigrationで行う。既存開発DBやvolumeをresetしない。

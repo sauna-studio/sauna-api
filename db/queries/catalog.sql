@@ -191,8 +191,8 @@ SELECT id FROM locked
 WHERE created_at<=clock_timestamp() AND session_expiry>clock_timestamp()
   AND issued_at<=clock_timestamp() AND quote_expiry>clock_timestamp();
 
--- name: LockProductPrice :many
--- Holds lock the same product before they price a quote again.
+-- name: LockManagedProduct :many
+-- Holds lock the same product before they read its price and schedule again.
 SELECT p.id FROM public.products AS p
 WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
   AND current_setting('transaction_isolation')='read committed'
@@ -260,3 +260,187 @@ WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
       AND s.revoked_at IS NULL AND key.revoked_at IS NULL
       AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
 ORDER BY c.revision DESC LIMIT sqlc.arg('limit');
+
+-- name: ProductSchedule :many
+-- sqlc-swift-nullable: day,opens_minute,closes_minute
+-- One statement, so that the revision never belongs to another version of the days.
+-- The day columns are empty when no day is open (sauna-api#101).
+SELECT p.kind,(r.product_id IS NOT NULL)::boolean AS has_rule,r.slot_minutes,r.check_in_minute,r.check_out_minute,
+       (SELECT COALESCE(max(c.revision),0) FROM public.product_schedule_changes AS c
+         WHERE c.facility_id=p.facility_id AND c.product_id=p.id)::integer AS revision,
+       (EXISTS (SELECT 1 FROM public.product_offerings AS f WHERE f.facility_id=p.facility_id AND f.product_id=p.id))::boolean AS offered,
+       to_char(clock_timestamp() AT TIME ZONE 'Asia/Tokyo','YYYY-MM-DD')::text AS today,
+       to_char(o.opens_at AT TIME ZONE 'Asia/Tokyo','YYYY-MM-DD')::text AS day,
+       (EXTRACT(EPOCH FROM (o.opens_at AT TIME ZONE 'Asia/Tokyo')-date_trunc('day',o.opens_at AT TIME ZONE 'Asia/Tokyo'))/60)::integer AS opens_minute,
+       (EXTRACT(EPOCH FROM (o.closes_at AT TIME ZONE 'Asia/Tokyo')-date_trunc('day',o.opens_at AT TIME ZONE 'Asia/Tokyo'))/60)::integer AS closes_minute
+FROM public.products AS p
+LEFT JOIN public.product_sales_rules AS r ON r.facility_id=p.facility_id AND r.product_id=p.id
+LEFT JOIN public.product_openings AS o ON o.facility_id=p.facility_id AND o.product_id=p.id
+  AND (o.opens_at AT TIME ZONE 'Asia/Tokyo')::date>=sqlc.arg(first_day)::text::date
+  AND (o.opens_at AT TIME ZONE 'Asia/Tokyo')::date<=sqlc.arg(last_day)::text::date
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ORDER BY o.opens_at;
+
+-- name: AppendScheduleChange :many
+INSERT INTO public.product_schedule_changes(facility_id,product_id,revision,user_id)
+SELECT p.facility_id,p.id,sqlc.arg(expected_revision)::integer+1,sqlc.arg(subject_id) FROM public.products AS p
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND sqlc.arg(expected_revision)::integer=(SELECT COALESCE(max(c.revision),0) FROM public.product_schedule_changes AS c
+    WHERE c.facility_id=p.facility_id AND c.product_id=p.id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+RETURNING revision;
+
+-- name: AppendRuleChange :many
+-- Every statement of a change checks the person again and returns what it wrote, so that a lost role stops the change.
+INSERT INTO public.product_rule_changes(facility_id,product_id,revision,previously_set,previous_slot_minutes,
+    previous_check_in_minute,previous_check_out_minute,slot_minutes,check_in_minute,check_out_minute)
+SELECT p.facility_id,p.id,sqlc.arg(revision)::integer,sqlc.arg(previously_set)::boolean,sqlc.narg(previous_slot)::integer,
+    sqlc.narg(previous_check_in)::integer,sqlc.narg(previous_check_out)::integer,sqlc.narg(slot)::integer,
+    sqlc.narg(check_in)::integer,sqlc.narg(check_out)::integer
+FROM public.products AS p WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+RETURNING revision;
+
+-- name: SetSalesRule :many
+INSERT INTO public.product_sales_rules(facility_id,product_id,kind,slot_minutes,check_in_minute,check_out_minute)
+SELECT p.facility_id,p.id,p.kind,sqlc.narg(slot)::integer,sqlc.narg(check_in)::integer,sqlc.narg(check_out)::integer
+FROM public.products AS p WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ON CONFLICT (facility_id,product_id) DO UPDATE SET slot_minutes=EXCLUDED.slot_minutes,
+    check_in_minute=EXCLUDED.check_in_minute,check_out_minute=EXCLUDED.check_out_minute
+RETURNING product_id;
+
+-- name: AppendDayChanges :many
+-- One statement for up to 366 days, because the product stays locked.
+INSERT INTO public.product_day_changes(facility_id,product_id,revision,day,previous_opens_minute,previous_closes_minute,
+    opens_minute,closes_minute)
+SELECT p.facility_id,p.id,sqlc.arg(revision)::integer,(d.item->>'day')::date,(d.item->>'previousOpens')::integer,
+    (d.item->>'previousCloses')::integer,(d.item->>'opens')::integer,(d.item->>'closes')::integer
+FROM public.products AS p CROSS JOIN jsonb_array_elements(sqlc.arg(days)::text::jsonb) AS d(item)
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+RETURNING revision;
+
+-- name: CloseProductDays :many
+-- The history rows of this revision name the days. A delete and an insert of one
+-- day in the same statement could violate the per-day index.
+DELETE FROM public.product_openings AS o
+USING public.product_day_changes AS d, public.products AS p
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND o.facility_id=p.facility_id AND o.product_id=p.id
+  AND d.facility_id=p.facility_id AND d.product_id=p.id AND d.revision=sqlc.arg(revision)
+  AND d.opens_minute IS NULL AND (o.opens_at AT TIME ZONE 'Asia/Tokyo')::date=d.day
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+RETURNING o.product_id;
+
+-- name: OpenProductDays :many
+INSERT INTO public.product_openings(facility_id,product_id,opens_at,closes_at)
+SELECT p.facility_id,p.id,(d.day+d.opens_minute*interval '1 minute') AT TIME ZONE 'Asia/Tokyo',
+       (d.day+d.closes_minute*interval '1 minute') AT TIME ZONE 'Asia/Tokyo'
+FROM public.products AS p
+JOIN public.product_day_changes AS d ON d.facility_id=p.facility_id AND d.product_id=p.id
+WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id) AND d.revision=sqlc.arg(revision)
+  AND d.opens_minute IS NOT NULL
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ON CONFLICT (facility_id,product_id,((opens_at AT TIME ZONE 'Asia/Tokyo')::date))
+    DO UPDATE SET opens_at=EXCLUDED.opens_at,closes_at=EXCLUDED.closes_at
+RETURNING product_id;
+
+-- name: RemainingAllocations :many
+-- A stay that ends at midnight needs that day to be open, although its claim does not overlap it.
+SELECT (
+  SELECT count(DISTINCT COALESCE(hc.hold_id,c.id))
+  FROM public.inventory_claims AS c
+  LEFT JOIN public.inventory_hold_claims AS hc ON hc.facility_id=c.facility_id AND hc.claim_id=c.id
+  LEFT JOIN public.inventory_holds AS h ON h.facility_id=hc.facility_id AND h.id=hc.hold_id
+  LEFT JOIN public.reservation_holds AS l ON l.facility_id=h.facility_id AND l.hold_id=h.id
+  LEFT JOIN public.inventory_hold_expirations AS x ON x.facility_id=c.facility_id AND x.claim_id=c.id
+  WHERE c.facility_id=p.facility_id AND c.product_id=p.id AND c.released_at IS NULL
+    AND tstzrange(c.starts_at,c.ends_at,'[)') && tstzrange(statement_timestamp(),NULL,'[)')
+    AND NOT (l.reservation_id IS NULL AND COALESCE(
+        CASE WHEN h.id IS NULL THEN x.expires_at WHEN h.state='held' THEN h.expires_at END<=statement_timestamp(),false))
+    AND (EXISTS (SELECT 1 FROM public.product_rule_changes AS r WHERE r.facility_id=c.facility_id
+           AND r.product_id=c.product_id AND r.revision=sqlc.arg(revision))
+      OR EXISTS (SELECT 1 FROM public.product_day_changes AS d WHERE d.facility_id=c.facility_id
+           AND d.product_id=c.product_id AND d.revision=sqlc.arg(revision)
+           AND c.starts_at<((d.day+1)::timestamp AT TIME ZONE 'Asia/Tokyo')
+           AND (c.ends_at>(d.day::timestamp AT TIME ZONE 'Asia/Tokyo')
+                OR (c.product_kind='overnight_tent' AND c.ends_at=(d.day::timestamp AT TIME ZONE 'Asia/Tokyo')))))
+)::bigint AS remaining
+FROM public.products AS p WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp());
+
+-- name: ProductScheduleChanges :many
+-- sqlc-swift-nullable: day
+-- The cast hides that a change of the rule alone has no days (sauna-api#101).
+WITH listed AS (
+    SELECT c.facility_id,c.product_id,c.revision,c.recorded_at
+    FROM public.product_schedule_changes AS c JOIN public.products AS p ON p.facility_id=c.facility_id AND p.id=c.product_id
+    WHERE p.facility_id=sqlc.arg(facility_id) AND p.id=sqlc.arg(product_id)
+      AND (sqlc.narg(before)::integer IS NULL OR c.revision<sqlc.narg(before)::integer)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=p.facility_id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+    ORDER BY c.revision DESC LIMIT sqlc.arg('limit')
+)
+SELECT c.revision,c.recorded_at,(r.revision IS NOT NULL)::boolean AS changes_rule,r.previously_set,
+       r.previous_slot_minutes,r.previous_check_in_minute,r.previous_check_out_minute,
+       r.slot_minutes,r.check_in_minute,r.check_out_minute,
+       to_char(d.day,'YYYY-MM-DD')::text AS day,d.previous_opens_minute,d.previous_closes_minute,d.opens_minute,d.closes_minute
+FROM listed AS c
+LEFT JOIN public.product_rule_changes AS r ON r.facility_id=c.facility_id AND r.product_id=c.product_id AND r.revision=c.revision
+LEFT JOIN public.product_day_changes AS d ON d.facility_id=c.facility_id AND d.product_id=c.product_id AND d.revision=c.revision
+ORDER BY c.revision DESC,d.day;

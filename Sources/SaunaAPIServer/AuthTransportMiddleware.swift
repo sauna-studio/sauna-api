@@ -133,14 +133,15 @@ struct AuthTransportMiddleware: ServerMiddleware {
         || operationID == Operations.StaffListAffectedBookings.id
         || operationID == Operations.StaffListFacilities.id || operationID == Operations.StaffListResources.id
         || operationID == Operations.StaffGetProductPrice.id || operationID == Operations.StaffListPriceChanges.id
-      let changesPrice = operationID == Operations.StaffChangeProductPrice.id
+        || operationID == Operations.StaffGetProductSchedule.id || operationID == Operations.StaffListScheduleChanges.id
+      let changesProduct = operationID == Operations.StaffChangeProductPrice.id || operationID == Operations.StaffChangeProductSchedule.id
       let createsHold = operationID == "createInventoryHold"
       let changesHold = createsHold || operationID == "createReservation"
         || operationID == "cancelInventoryHold" || operationID == "createCheckoutSession"
       let readsReservation = operationID == "listCustomerReservations" || operationID == "getCustomerReservation"
       let requiresCartCSRF = changesHold || cancellation != nil || operationID == "createCartQuote"
       let customerCart = requiresCartCSRF || readsReservation || operationID == "getCartQuote"
-      if customerCart || changesBlock || changesPrice || readsPage || operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
+      if customerCart || changesBlock || changesProduct || readsPage || operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
       }
       let origins = request.headerFields.filter { $0.name == .origin }
@@ -174,10 +175,10 @@ struct AuthTransportMiddleware: ServerMiddleware {
       guard request.headerFields.filter({ $0.name == csrfName }).count <= 1 else {
         throw AuthHTTPFailure(status: .badRequest)
       }
-      if requiresCartCSRF || changesBlock || changesPrice, request.headerFields[csrfName] == nil {
+      if requiresCartCSRF || changesBlock || changesProduct, request.headerFields[csrfName] == nil {
         throw AuthHTTPFailure(status: .unauthorized)
       }
-      if createsHold || cancellation != nil || changesBlock || changesPrice || readsPage {
+      if createsHold || cancellation != nil || changesBlock || changesProduct || readsPage {
         let keyName = HTTPField.Name("Idempotency-Key")!
         let keys = request.headerFields.filter { $0.name == keyName }
         if createsHold || registersBlock || cancellation == .cancellationRequest {
@@ -244,6 +245,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
             case "staffSetOffering": .productOffering
             case Operations.StaffRegisterInventoryBlock.id: .inventoryBlock
             case Operations.StaffChangeProductPrice.id: .productPrice
+            case Operations.StaffChangeProductSchedule.id: .productSchedule
             case "staffRenameProduct": .facilityRename
             case "beginPasskeyRevocation": .revocationOptions
             default: operationID.hasPrefix("finish") ? .finish : .empty
@@ -263,7 +265,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
       var response = result.0
       if response.status.code >= 400 {
         let allowed = [400, 401, 403, 404, 413, 429, 503]
-        let conflicts = changesHold || registersBlock || changesPrice || cancellation == .cancellationPreview || cancellation == .cancellationRequest
+        let conflicts = changesHold || registersBlock || changesProduct || cancellation == .cancellationPreview || cancellation == .cancellationRequest
         let status =
           allowed.contains(response.status.code) || (conflicts && response.status == .conflict)
           ? response.status
@@ -343,7 +345,8 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
     case Operations.StaffListInventoryBlocks.id: allowed = ["startsAt", "endsAt", "limit", "after"]
     case Operations.StaffListAffectedBookings.id, Operations.StaffListFacilities.id,
          Operations.StaffListResources.id: allowed = ["limit", "after"]
-    case Operations.StaffListPriceChanges.id: allowed = ["limit", "before"]
+    case Operations.StaffListPriceChanges.id, Operations.StaffListScheduleChanges.id: allowed = ["limit", "before"]
+    case Operations.StaffGetProductSchedule.id: allowed = ["from", "through"]
     default: allowed = []
     }
     let path = request.path ?? "/"
@@ -362,4 +365,5 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
     if operationID == "getProductAvailability" || operationID == Operations.StaffListInventoryBlocks.id, !names.isSuperset(of: ["startsAt", "endsAt"]) {
         throw AuthHTTPFailure(status: .badRequest)
     }
+    if operationID == Operations.StaffGetProductSchedule.id, names != allowed { throw AuthHTTPFailure(status: .badRequest) }
 }
