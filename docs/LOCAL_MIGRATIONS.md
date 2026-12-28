@@ -303,7 +303,7 @@ psql -X -w --single-transaction --set=ON_ERROR_STOP=1 \
 
 | 関数 | 実行できる人 | 内容 |
 | --- | --- | --- |
-| `facility_preview` | owner、manager、staff | 取り消せるか、支払額、返金予定額、最初の利用開始を返す。ロックせずに読む |
+| `facility_preview` | owner、manager、staff | 取り消せるか、支払額、返金予定額、最初の利用開始を返す。ロックせずに読み、内容を返す文と返す直前に権限を確かめる |
 | `facility_accept` | owner、manager | 理由と確認した金額を受け取り、全額返金の受理を記録する |
 | `facility_outcome` | owner、manager、staff | 申請 ID で施設都合の受理の記録を返す |
 

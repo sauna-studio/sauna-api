@@ -36,7 +36,8 @@ END;
 $lock$;
 REVOKE ALL ON FUNCTION customer_cancellation.lock_staff(uuid,uuid,bytea) FROM PUBLIC;
 
--- Reads without locks. Accepting checks everything again.
+-- Reads without locks, so every row that leaves checks the person again.
+-- Accepting checks everything else again.
 CREATE OR REPLACE FUNCTION customer_cancellation.facility_preview(
     requested uuid, booking uuid, staff uuid, proof bytea
 )
@@ -59,12 +60,14 @@ BEGIN
             WHERE i.facility_id=r.facility_id AND i.reservation_id=r.id) AS first_use INTO target
     FROM public.reservations AS r
     LEFT JOIN public.reservation_holds AS l ON l.facility_id=r.facility_id AND l.reservation_id=r.id
-    WHERE r.facility_id=requested AND r.id=booking;
+    WHERE r.facility_id=requested AND r.id=booking
+      AND customer_cancellation.staff_allows(requested,staff,proof,false,clock_timestamp());
     IF NOT FOUND THEN RETURN; END IF;
 
     RETURN QUERY SELECT 'accepted'::text,x.currency,x.total_minor,x.refund_minor,x.first_use_at,x.accepted_at,
         x.decided_by IS NOT NULL,NULL::integer
-    FROM public.reservation_cancellations AS x WHERE x.facility_id=requested AND x.reservation_id=booking;
+    FROM public.reservation_cancellations AS x WHERE x.facility_id=requested AND x.reservation_id=booking
+      AND customer_cancellation.staff_allows(requested,staff,proof,false,clock_timestamp());
     IF FOUND THEN RETURN; END IF;
 
     -- A late or unresolved payment leaves the reservation pending or expired while money may have been taken.
@@ -101,6 +104,7 @@ BEGIN
                 AND b.released_at IS NULL
           ),false);
     END IF;
+    IF NOT customer_cancellation.staff_allows(requested,staff,proof,false,clock_timestamp()) THEN RETURN; END IF;
     RETURN NEXT;
 END;
 $preview$;

@@ -186,6 +186,21 @@ race sauna_admin "${other_insert/02000003-0000-4000-8000-000000000023/$request}"
 query sauna_admin -c "$extend_session"
 assert_result sauna_admin "$saved" 0
 assert_result sauna_admin "SELECT count(*) FROM public.cancellation_claim_snapshots WHERE $for_booking" 0
+# The preview takes no locks. Hold a table that it reads late, and end the
+# access before the preview can continue.
+facility_case 54
+for relation in reservation_cancellations inventory_blocks; do
+    race sauna_admin "LOCK TABLE public.$relation IN ACCESS EXCLUSIVE MODE;
+        UPDATE public.facility_memberships SET status='revoked' WHERE user_id='$staff_id'" '' "$login" "$look" ''
+    query sauna_admin -c "UPDATE public.facility_memberships SET status='active' WHERE user_id='$staff_id'"
+    assert_result "$login" "$look" "$offered"
+done
+facility_case 49
+race sauna_admin "LOCK TABLE public.reservation_cancellations IN ACCESS EXCLUSIVE MODE;
+    UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE token_hash=$staff_proof" '' "$login" "$look" ''
+query sauna_admin -c "UPDATE public.auth_sessions SET revoked_at=NULL WHERE token_hash=$staff_proof"
+assert_result "$login" "$look" 'accepted|JPY|1000|1000|t|'
+facility_case 54
 # The visit begins while the decision waits.
 query sauna_admin -c "$(move_cancel_visit 48)" >/dev/null
 assert_result "$login" "$look" "$offered"
