@@ -6,6 +6,9 @@ import PostgresNIO
 import SaunaAPIIdentity
 import Testing
 
+/// A change waits for the product before it writes, and for the others in the middle of its writes.
+enum LockedRow { case product, salesRule, conditions }
+
 /// Shared by the tests of staff operations.
 extension CartFixture {
     func decode<Value: Decodable>(_ response: TestResponse, as type: Value.Type = Value.self) throws -> Value {
@@ -24,15 +27,18 @@ extension CartFixture {
     }
     /// Starts each request only after the preceding one waits, so that they run in this order.
     /// Locks the product, because a price change does not lock the facility.
-    func queueBehindProduct(_ requests: [@Sendable () async throws -> HTTPResponse.Status], salesRule: Bool = false,
+    func queueBehindProduct(_ requests: [@Sendable () async throws -> HTTPResponse.Status], row: LockedRow = .product,
                             beforeUnlock: @escaping @Sendable () async throws -> Void = {}) async throws -> [HTTPResponse.Status] {
         let logger = Logger(label: "ManagedProduct") { _ in SwiftLogNoOpLogHandler() }
         return try await withThrowingTaskGroup(of: (Int, HTTPResponse.Status).self) { group in
             try await base.pool.withTransaction(logger: logger) { blocker in
                 var pid: Int32 = 0
-                let locked = try await blocker.query(salesRule
-                    ? "SELECT pg_backend_pid() FROM public.product_sales_rules WHERE facility_id=\(facility) AND product_id=\(shared) FOR UPDATE"
-                    : "SELECT pg_backend_pid() FROM public.products WHERE facility_id=\(facility) AND id=\(shared) FOR UPDATE", logger: logger)
+                let statement: PostgresQuery = switch row {
+                case .product: "SELECT pg_backend_pid() FROM public.products WHERE facility_id=\(facility) AND id=\(shared) FOR UPDATE"
+                case .salesRule: "SELECT pg_backend_pid() FROM public.product_sales_rules WHERE facility_id=\(facility) AND product_id=\(shared) FOR UPDATE"
+                case .conditions: "SELECT pg_backend_pid() FROM public.product_offerings WHERE facility_id=\(facility) AND product_id=\(shared) FOR UPDATE"
+                }
+                let locked = try await blocker.query(statement, logger: logger)
                 for try await value in locked.decode(Int32.self) { pid = value }
                 for (index, request) in requests.enumerated() {
                     group.addTask { (index, try await request()) }

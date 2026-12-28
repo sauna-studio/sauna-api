@@ -136,7 +136,7 @@ credential追加・失効は既存keyのfresh署名/UVとsession/CSRFを要求�
 
 ## 商品カタログ
 
-`products.published`を唯一の商品公開flagとし、公開SQLはtrueかつ`product_offerings`の有効条件ありに固定する。施設営業可否や在庫をこのflagから推定しない。kind/施設/商品は複合FKで条件へ束縛し、既存商品の条件を推測してbackfillしない。条件と公開変更はowner/managerの有効staff session/CSRFと同statementの認可を伴い、一つのtransactionでcommitする。価格/通貨を公開カタログDTOへ追加するときは見積もり契約と整数精度を別途設計する。
+`products.published`を唯一の商品公開flagとし、公開SQLはtrueかつ`product_offerings`の有効条件ありに固定する。施設営業可否や在庫をこのflagから推定しない。kind/施設/商品は複合FKで条件へ束縛し、既存商品の条件を推測してbackfillしない。商品名・条件・公開状態の変更はowner/managerの有効staff session/CSRFと同statementの認可を伴い、版番号の照合と履歴の追記を含む一つのtransactionでcommitする。照合も履歴も伴わない変更経路を加えない。価格/通貨を公開カタログDTOへ追加するときは見積もり契約と整数精度を別途設計する。
 
 新schemaを使うSwift PG testsは`python scripts/local_integration_db.py`の新しい使い捨てVM/55433へ実行する。schemaが古い既存55432/replay DBへfixtureを流したり、resetして合わせたりしない。詳細はdocs/LOCAL_PRODUCT_CATALOG.mdを参照。
 

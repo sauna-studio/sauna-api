@@ -99,22 +99,6 @@ public struct FacilityStore: Sendable {
         } catch { throw mapped(error) }
     }
 
-    public func renameProduct(id: UUID, name: String) async throws -> FacilityProduct {
-        guard name.unicodeScalars.count <= 200 else { throw FacilityStoreError.invalidInput }
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.unicodeScalars.count <= 200, !name.contains("\0") else {
-            throw FacilityStoreError.invalidInput
-        }
-        do {
-            let rows = try await query(FacilityQueries.renameProduct(name: name, facilityID: facilityID, id: id, subjectID: subject.userID, unbound: sessionHash == nil, sessionHash: sessionHash, sessionOrigin: sessionOrigin))
-            for try await row in rows {
-                let value = try FacilityQueries.RenameProductRow(row: row)
-                return try productResponse(id: value.id, name: value.name)
-            }
-            throw FacilityStoreError.notAvailable
-        } catch { throw mapped(error) }
-    }
-
     private func productResponse(id: UUID, name: String) throws -> FacilityProduct {
         try validateProductResponseName(name)
         return .init(id: id, name: name)

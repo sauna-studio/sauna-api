@@ -39,20 +39,25 @@ struct ProductNameHTTPTests {
                     }
                 }
                 let renamed = String(repeating: "サ", count: 200)
-                let oversized = try JSONSerialization.data(withJSONObject: ["name": " " + renamed + " "])
-                try await client.execute(uri: fixture.pathA + "/\(fixture.product)", method: .patch, headers: headers,
-                                         body: .init(bytes: oversized)) { response in
+                // The settings must stay readable, or nobody could repair the name.
+                let settings = fixture.pathA + "/\(fixture.product)/settings"
+                try await client.execute(uri: settings, method: .get, headers: headers) { response in
+                    #expect(response.status == .ok)
+                    let product = try #require(JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: Any])
+                    #expect(product["name"] as? String == invalid)
+                }
+                let oversized = try JSONSerialization.data(withJSONObject: ["expectedRevision": 0, "name": " " + renamed + " "])
+                try await client.execute(uri: settings + "-changes", method: .post, headers: headers, body: .init(bytes: oversized)) { response in
                     #expect(response.status == .badRequest)
                 }
                 let afterRejected = try await fixture.pool.query("SELECT name FROM public.products WHERE facility_id=\(fixture.facilityA) AND id=\(fixture.product)").collect()
                 #expect(afterRejected.count == 1)
                 for row in afterRejected { #expect(try row.decode(String.self) == invalid) }
-                let json = try JSONSerialization.data(withJSONObject: ["name": renamed])
-                try await client.execute(uri: fixture.pathA + "/\(fixture.product)", method: .patch, headers: headers,
-                                         body: .init(bytes: json)) { response in
+                let json = try JSONSerialization.data(withJSONObject: ["expectedRevision": 0, "name": renamed])
+                try await client.execute(uri: settings + "-changes", method: .post, headers: headers, body: .init(bytes: json)) { response in
                     #expect(response.status == .ok)
-                    let product = try #require(JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: String])
-                    #expect(product["name"] == renamed)
+                    let product = try #require(JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: Any])
+                    #expect(product["name"] as? String == renamed)
                 }
                 let remaining = try await fixture.pool.query("SELECT name FROM public.products WHERE facility_id=\(fixture.facilityB) AND id=\(fixture.product)").collect()
                 for row in remaining { #expect(try row.decode(String.self) == "Synthetic B") }

@@ -92,7 +92,6 @@ struct FacilityStoreTests {
             let store = FacilityStore(client: client, subject: VerifiedSubject(userID: UUID()), facilityID: UUID())
             await expectStoreError(.notAvailable) { try await store.listProducts() }
             await expectStoreError(.notAvailable) { try await store.product(id: UUID()) }
-            await expectStoreError(.notAvailable) { try await store.renameProduct(id: UUID(), name: "Synthetic denied change") }
         }
     }
 
@@ -119,45 +118,17 @@ struct FacilityStoreTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires explicit local PostgreSQL password file"))
-    func updatesRequireCurrentManagerOrOwnerAndNeverCrossFacility() async throws {
-        try await withFacilityFixture { fixture in
-            let managerA = fixture.store(fixture.manager, fixture.facilityA)
-            let ownerB = fixture.store(fixture.owner, fixture.facilityB)
-            let assertion5 = try await managerA.renameProduct(id: fixture.sharedProduct, name: " Changed A ").name == "Changed A"
-            #expect(assertion5)
-            let assertion6 = try await ownerB.product(id: fixture.sharedProduct).name == "Synthetic B"
-            #expect(assertion6)
-            // Parameter interpolation must bind the value as data, not executable SQL.
-            let quoted = "Synthetic '; DROP TABLE products; --"
-            let assertion7 = try await ownerB.renameProduct(id: fixture.sharedProduct, name: quoted).name == quoted
-            #expect(assertion7)
-            let assertion8 = try await managerA.product(id: fixture.sharedProduct).name == "Changed A"
-            #expect(assertion8)
-            await expectStoreError(.notAvailable) { try await managerA.renameProduct(id: fixture.onlyBProduct, name: "Forbidden") }
-            for denied in [fixture.store(fixture.staff, fixture.facilityA), fixture.store(fixture.customer, fixture.facilityA), fixture.store(fixture.revoked, fixture.facilityA), fixture.store(fixture.manager, fixture.facilityB)] {
-                await expectStoreError(.notAvailable) { try await denied.renameProduct(id: fixture.sharedProduct, name: "Forbidden") }
-            }
-            let assertion9 = try await managerA.product(id: fixture.sharedProduct).name == "Changed A"
-            #expect(assertion9)
-            let assertion10 = try await ownerB.product(id: fixture.sharedProduct).name == quoted
-            #expect(assertion10)
-        }
-    }
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires explicit local PostgreSQL password file"))
     func membershipChangesAreRecheckedAfterStoreConstruction() async throws {
         try await withFacilityFixture { fixture in
             let store = fixture.store(fixture.manager, fixture.facilityA)
             let assertion11 = try await store.product(id: fixture.sharedProduct).name == "Synthetic A"
             #expect(assertion11)
             try await execute("UPDATE public.facility_memberships SET role='staff' WHERE facility_id=\(fixture.facilityA) AND user_id=\(fixture.manager.userID)", on: fixture.connection)
-            await expectStoreError(.notAvailable) { try await store.renameProduct(id: fixture.sharedProduct, name: "Forbidden") }
             let assertion12 = try await store.listProducts().count == 1
             #expect(assertion12)
             try await execute("UPDATE public.facility_memberships SET status='revoked' WHERE facility_id=\(fixture.facilityA) AND user_id=\(fixture.manager.userID)", on: fixture.connection)
             await expectStoreError(.notAvailable) { try await store.listProducts() }
             await expectStoreError(.notAvailable) { try await store.product(id: fixture.sharedProduct) }
-            await expectStoreError(.notAvailable) { try await store.renameProduct(id: fixture.sharedProduct, name: "Forbidden") }
         }
     }
 
@@ -167,9 +138,6 @@ struct FacilityStoreTests {
             let store = fixture.store(fixture.manager, fixture.facilityA)
             for limit in [0, -1, 101, Int.max] {
                 await expectStoreError(.invalidInput) { try await store.listProducts(limit: limit) }
-            }
-            for name in ["", " \t\n", "contains\0nul", String(repeating: "a", count: 201), String(repeating: "e\u{301}", count: 101)] {
-                await expectStoreError(.invalidInput) { try await store.renameProduct(id: fixture.sharedProduct, name: name) }
             }
             let assertion13 = try await store.product(id: fixture.sharedProduct).name == "Synthetic A"
             #expect(assertion13)

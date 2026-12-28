@@ -23,11 +23,32 @@ OpenAPIが正本。公開projectionは施設/商品ID、名前、区分、publis
 
 - `GET /staff/facilities/{facilityID}/offerings?publication=draft&kind=day_tent&limit=100`
 - `GET /staff/facilities/{facilityID}/products/{productID}/offering`
-- `PUT /staff/facilities/{facilityID}/products/{productID}/offering`
 
-staff readは現在のowner/manager/staffだけにdraft/published filterを提供する。PUTは現在のowner/managerと有効staff session、厳密なOrigin、CSRFを要求する。bodyにはkind、capacity、minimum/maximumDurationMinutes、minimum/maximumNights、publishedをすべて指定する。kindは現在の商品rowと一致することを要求し、clientから変更できない。未知・重複JSON keyを拒否する。
+staff readは現在のowner/manager/staffだけにdraft/published filterを提供する。変更は[商品の設定の変更](#商品名利用条件公開状態の変更と履歴)で行う。照合も記録もしない`PUT`は廃止した。
 
-PUTは認可済みproductをlockし、条件upsertと既存published flagの更新を一つのSQL/transactionで行う。不正条件・区分不一致・権限不足で公開状態だけを変更しない。各statementに施設membership/roleとsession/credentialの現在性を含める。10秒deadlineは所有leaseだけをcloseし、COMMIT前のcancelで条件・公開状態の両方をrollbackする。READ COMMITTEDの進行中statementと同時失効は大域的に直列化せず、COMMIT時のcancel/応答喪失は結果不明となり得る。
+## 商品名・利用条件・公開状態の変更と履歴
+
+[#256](https://github.com/sauna-studio/sauna-api/issues/256) の操作です。設計は [ADR-0058](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0058-product-settings-changes.md) にあります。パスの先頭は `/staff/facilities/{facilityID}/products/{productID}` です。
+
+| 操作 | 実行できる人 | 結果 |
+| --- | --- | --- |
+| `GET /settings` | owner、manager、staff | 種別、版番号、商品名、公開状態、利用条件、現在の単価、単価と営業設定の版番号 |
+| `POST /settings-changes` | owner、manager（CSRF が必要） | 変更後の設定 |
+| `GET /settings-changes` | owner、manager、staff | 変更の履歴。新しい順に1〜100件 |
+
+- 変更では、読み取った版番号を `expectedRevision` に入れます。現在の番号と違えば409を返し、何も変更しません。
+- `name`、`conditions`、`published` のうち一つ以上を指定します。指定した項目はまとめて反映し、指定しない項目は変えません。
+- 公開するとき（`published` が `true`）は、見ていた単価と、単価・営業設定の版番号を `expectedSale` に入れます。どれかが変わっていれば409を返します。公開しない要求には `expectedSale` を付けられません。
+- `conditions` は、定員、利用時間の最小・最大、泊数の最小・最大をすべて指定します。商品の種別は変更できません。
+- 利用条件が未設定の商品は公開できません。公開の印だけが付いた商品に条件を設定するときは、`published` も指定します。
+- 商品名は、前後の空白を除き、NFC にそろえて保存します。Unicode スカラー値で200までとし、改行、制御文字、双方向制御文字、見える文字のない名前を拒否します。規則に合わない既存の名前も `GET /settings` では返すため、読み取って直せます。
+- 内容がすべて現在と同じなら、同じ版番号を返し、履歴には残しません。応答を失ったら、設定を読み直して確かめます。
+- `matchesHistory` と `followsPrevious` の意味は[単価](#単価の変更と履歴)と同じです。
+- 変更者は DB に残りますが、応答には含めません。
+
+変更は、既存の仮押さえ、予約、決済を変えません。非公開にすると、見積もりの作成と照会、空き状況の検索、新しい仮押さえができなくなります。期限内の仮押さえは、予約と決済に進めます。予約の商品名は、予約を作成した時点の名前です。
+
+貸切サウナの定員は、割り当てた設備の席数と照合しません。席数を超えないことは施設が確認します。
 
 ## 単価の変更と履歴
 
@@ -76,7 +97,7 @@ PUTは認可済みproductをlockし、条件upsertと既存published flagの更�
 既存DBのschemaが古いままSwift PG testを実行しない。`scripts/local_integration_db.py`で新しい使い捨てVM/loopback55433へ正本schemaを適用し、既存の承認済みlocal app password fileだけを同じlocal DB用途で再利用する。helperが既存55432や既存DB/volumeを変更しないことを確認する。新しい秘密値は不要。
 
 ```sh
-.venv/bin/python scripts/local_integration_db.py --filter 'ProductCatalogHTTPTests|ProductConditionsTests'
+.venv/bin/python scripts/local_integration_db.py --filter 'ProductCatalogHTTPTests|ProductConditionsTests|ProductSettingsHTTPTests'
 .venv/bin/python scripts/local_integration_db.py
 migration_base=$(git rev-parse refs/remotes/origin/main)
 .venv/bin/python scripts/migration_ci.py --runtime apple --base "$migration_base"

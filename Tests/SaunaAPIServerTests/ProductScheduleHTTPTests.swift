@@ -208,7 +208,7 @@ struct ProductScheduleHTTPTests {
         try await withCart { f, client in
             // Waits at the rule, after the history was written.
             let payload = body(rule: #"{"slotMinutes":30}"#, days: [closed("2100-01-01"), open("2100-01-05")])
-            let results = try await f.queueBehindProduct([{ try await f.change(client, payload).status }], salesRule: true) {
+            let results = try await f.queueBehindProduct([{ try await f.change(client, payload).status }], row: .salesRule) {
                 try await f.execute(change == "session"
                     ? "UPDATE public.auth_sessions SET revoked_at=clock_timestamp() WHERE user_id=\(f.base.managerID)"
                     : "UPDATE public.facility_memberships SET role='staff' WHERE facility_id=\(f.facility) AND user_id=\(f.base.managerID)")

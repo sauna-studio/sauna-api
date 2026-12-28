@@ -134,14 +134,16 @@ struct AuthTransportMiddleware: ServerMiddleware {
         || operationID == Operations.StaffListFacilities.id || operationID == Operations.StaffListResources.id
         || operationID == Operations.StaffGetProductPrice.id || operationID == Operations.StaffListPriceChanges.id
         || operationID == Operations.StaffGetProductSchedule.id || operationID == Operations.StaffListScheduleChanges.id
+        || operationID == Operations.StaffGetProductSettings.id || operationID == Operations.StaffListSettingsChanges.id
       let changesProduct = operationID == Operations.StaffChangeProductPrice.id || operationID == Operations.StaffChangeProductSchedule.id
+        || operationID == Operations.StaffChangeProductSettings.id
       let createsHold = operationID == "createInventoryHold"
       let changesHold = createsHold || operationID == "createReservation"
         || operationID == "cancelInventoryHold" || operationID == "createCheckoutSession"
       let readsReservation = operationID == "listCustomerReservations" || operationID == "getCustomerReservation"
       let requiresCartCSRF = changesHold || cancellation != nil || operationID == "createCartQuote"
       let customerCart = requiresCartCSRF || readsReservation || operationID == "getCartQuote"
-      if customerCart || changesBlock || changesProduct || readsPage || operationID == "staffListOfferings" || operationID == "staffGetOffering" || operationID == "staffSetOffering" {
+      if customerCart || changesBlock || changesProduct || readsPage || operationID == "staffListOfferings" || operationID == "staffGetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
       }
       let origins = request.headerFields.filter { $0.name == .origin }
@@ -242,11 +244,10 @@ struct AuthTransportMiddleware: ServerMiddleware {
             case "createInventoryHold": .inventoryHold
             case "createReservation": .reservation
             case "createCheckoutSession": .checkout
-            case "staffSetOffering": .productOffering
             case Operations.StaffRegisterInventoryBlock.id: .inventoryBlock
             case Operations.StaffChangeProductPrice.id: .productPrice
             case Operations.StaffChangeProductSchedule.id: .productSchedule
-            case "staffRenameProduct": .facilityRename
+            case Operations.StaffChangeProductSettings.id: .productSettings
             case "beginPasskeyRevocation": .revocationOptions
             default: operationID.hasPrefix("finish") ? .finish : .empty
             }
@@ -345,7 +346,8 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
     case Operations.StaffListInventoryBlocks.id: allowed = ["startsAt", "endsAt", "limit", "after"]
     case Operations.StaffListAffectedBookings.id, Operations.StaffListFacilities.id,
          Operations.StaffListResources.id: allowed = ["limit", "after"]
-    case Operations.StaffListPriceChanges.id, Operations.StaffListScheduleChanges.id: allowed = ["limit", "before"]
+    case Operations.StaffListPriceChanges.id, Operations.StaffListScheduleChanges.id,
+         Operations.StaffListSettingsChanges.id: allowed = ["limit", "before"]
     case Operations.StaffGetProductSchedule.id: allowed = ["from", "through"]
     default: allowed = []
     }

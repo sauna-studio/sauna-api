@@ -404,6 +404,27 @@ class MigrationPolicyTests(unittest.TestCase):
                 self.assertEqual([line.strip() for line in script.splitlines() if any(table in line for table in tables)], expected)
         self.assertEqual(sum(header in line for line in fixture.splitlines()), 1)
 
+    def test_settings_changes_are_append_only_in_all_three_setups(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        self.assertEqual(migrations.SETTINGS_TABLES, ('product_settings_changes',))
+        table = 'public.product_settings_changes'
+        limits = 'capacity, minimum_duration_minutes, maximum_duration_minutes, minimum_nights, maximum_nights'
+        columns = ('facility_id, product_id, revision, user_id, kind, previous_name, name, previous_published, published, '
+                   + ', '.join('previous_' + name for name in limits.split(', ')) + ', ' + limits)
+        expected = [
+            f'REVOKE ALL ON {table} FROM PUBLIC, sauna_app;',
+            f'REVOKE ALL ({columns}, recorded_at) ON {table} FROM PUBLIC, sauna_app;',
+            f'GRANT SELECT ON {table} TO sauna_app;',
+            f'GRANT INSERT ({columns}) ON {table} TO sauna_app;',
+        ]
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                self.assertEqual([line.strip() for line in script.splitlines() if table in line], expected)
+        self.assertEqual(sum(table in line for line in fixture.splitlines()), 1)
+
     def test_price_changes_are_append_only_in_all_three_setups(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
             migrations.grant_app()

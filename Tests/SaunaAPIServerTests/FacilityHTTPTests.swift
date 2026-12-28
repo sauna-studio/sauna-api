@@ -32,6 +32,7 @@ func withFacilityHTTPFixture(_ body: @escaping @Sendable (FacilityHTTPFixture) a
         let product = UUID(), onlyB = UUID()
         func cleanup() async throws {
             for facility in facilities {
+                _ = try await pool.query("DELETE FROM public.product_settings_changes WHERE facility_id=\(facility)").collect()
                 _ = try await pool.query("DELETE FROM public.product_offerings WHERE facility_id=\(facility)").collect()
                 _ = try await pool.query("DELETE FROM public.products WHERE facility_id=\(facility)").collect()
                 _ = try await pool.query("DELETE FROM public.facility_memberships WHERE facility_id=\(facility)").collect()
@@ -125,33 +126,11 @@ struct FacilityHTTPTests {
                     }
                 }
                 try await client.execute(uri: fixture.pathA, method: .get, headers: [.origin: "http://localhost:5174"]) { response in #expect(response.status == .unauthorized) }
-                let path = fixture.pathA + "/\(fixture.product)"
-                try await client.execute(uri: path, method: .patch, headers: headers, body: .init(string: "{\"name\":\" Changed A \"}")) { response in
-                    #expect(response.status == .ok)
-                    let object = try #require(JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: String])
-                    #expect(object["name"] == "Changed A")
-                }
-                for (target, grant) in [(path,fixture.staff),(fixture.pathB + "/\(fixture.product)",fixture.manager),(fixture.pathA + "/\(fixture.onlyB)",fixture.manager)] {
-                    try await client.execute(uri: target, method: .patch, headers: fixture.headers(grant), body: .init(string: "{\"name\":\"Forbidden\"}")) { response in #expect(response.status == .notFound) }
-                }
-                for body in ["{\"name\":\"one\",\"name\":\"two\"}","{\"name\":\"one\",\"na\\u006de\":\"two\"}","{\"name\":\"one\",\"facilityID\":\"foreign\"}","{}","{\"name\":123}","{\"name\":\"   \"}"] {
-                    try await client.execute(uri: path, method: .patch, headers: headers, body: .init(string: body)) { response in #expect(response.status == .badRequest) }
-                }
-                var bad = headers; bad[HTTPField.Name("X-Sauna-CSRF")!] = String(repeating: "B", count: 43)
-                try await client.execute(uri: path, method: .patch, headers: bad, body: .init(string: "{\"name\":\"Forbidden\"}")) { response in #expect(response.status == .unauthorized) }
-                bad = headers; bad[HTTPField.Name("X-Sauna-CSRF")!] = nil
-                try await client.execute(uri: path, method: .patch, headers: bad, body: .init(string: "{\"name\":\"Forbidden\"}")) { response in #expect(response.status == .badRequest) }
                 for limit in ["0","101","-1"] {
                     try await client.execute(uri: fixture.pathA + "?limit=" + limit, method: .get, headers: headers) { response in #expect(response.status == .badRequest) }
                 }
-                _ = try await fixture.pool.query("UPDATE public.facility_memberships SET role='staff' WHERE facility_id=\(fixture.facilityA) AND user_id=\(fixture.managerID)").collect()
-                try await client.execute(uri: path, method: .patch, headers: headers, body: .init(string: "{\"name\":\"Forbidden\"}")) { response in #expect(response.status == .notFound) }
                 _ = try await fixture.pool.query("UPDATE public.facility_memberships SET status='revoked' WHERE facility_id=\(fixture.facilityA) AND user_id=\(fixture.managerID)").collect()
                 try await client.execute(uri: fixture.pathA, method: .get, headers: headers) { response in #expect(response.status == .notFound) }
-                let rows = try await fixture.pool.query("SELECT name FROM public.products WHERE facility_id=\(fixture.facilityA) AND id=\(fixture.product)")
-                for try await name in rows.decode(String.self) { #expect(name == "Changed A") }
-                let other = try await fixture.pool.query("SELECT name FROM public.products WHERE facility_id=\(fixture.facilityB) AND id=\(fixture.product)")
-                for try await name in other.decode(String.self) { #expect(name == "Synthetic B") }
             }
         }
     }
@@ -198,39 +177,10 @@ struct FacilityHTTPTests {
                     catch { #expect(error as? FacilityStoreError == .notAvailable) }
                     do { _ = try await store.product(id: fixture.product); Issue.record("Bound detail must reject stale session") }
                     catch { #expect(error as? FacilityStoreError == .notAvailable) }
-                    do { _ = try await store.renameProduct(id: fixture.product, name: "Forbidden"); Issue.record("Bound update must reject stale session") }
-                    catch { #expect(error as? FacilityStoreError == .notAvailable) }
                 }
                 let rows = try await connection.query("SELECT name FROM public.products WHERE facility_id=\(fixture.facilityA) AND id=\(fixture.product)", logger: .init(label: "Fixture", factory: { _ in SwiftLogNoOpLogHandler() }))
                 for try await name in rows.decode(String.self) { #expect(name == "Synthetic A") }
             }
-        }
-    }
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil, "Requires local PostgreSQL password file"))
-    func blockedUpdateDeadlineClosesOnlyItsLeaseAndNeverCommitsLate() async throws {
-        try await withFacilityHTTPFixture { fixture in
-            let service = FacilityService(client: fixture.pool, token: fixture.manager.token, relyingParty: .staff)
-            try await fixture.pool.withConnection { blocker in
-                let logger = Logger(label: "Fixture") { _ in SwiftLogNoOpLogHandler() }
-                _ = try await blocker.query("BEGIN", logger: logger).collect()
-                do {
-                    _ = try await blocker.query("SELECT id FROM public.products WHERE facility_id=\(fixture.facilityA) AND id=\(fixture.product) FOR UPDATE", logger: logger).collect()
-                    let clock = ContinuousClock()
-                    let start = clock.now
-                    do {
-                        _ = try await service.renameProduct(facilityID: fixture.facilityA, id: fixture.product, name: "Forbidden late change", csrfToken: fixture.manager.session.csrfToken)
-                        Issue.record("A blocked update must reach the bounded deadline")
-                    } catch { #expect(error as? AuthenticationError == .unavailable) }
-                    #expect(start.duration(to: clock.now) < .seconds(15))
-                    _ = try await blocker.query("ROLLBACK", logger: logger).collect()
-                } catch {
-                    _ = try await blocker.query("ROLLBACK", logger: logger).collect()
-                    throw error
-                }
-            }
-            let unchanged = try await service.product(facilityID: fixture.facilityA, id: fixture.product)
-            #expect(unchanged.name == "Synthetic A")
         }
     }
 

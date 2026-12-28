@@ -67,7 +67,7 @@ extension ServiceAPI {
         .init(slotMinutes: rule.slotMinutes, checkInMinute: rule.checkInMinute, checkOutMinute: rule.checkOutMinute)
     }
 
-    private func kindResponse(_ kind: ProductKind) -> Components.Schemas.ProductKind {
+    func kindResponse(_ kind: ProductKind) -> Components.Schemas.ProductKind {
         switch kind {
         case .privateSauna: .privateSauna
         case .sharedSauna: .sharedSauna

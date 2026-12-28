@@ -56,20 +56,9 @@ class CatalogContractTests(unittest.TestCase):
                         {'remaining': 2**53}, {'remaining': 1.5}]:
             self.assertFalse(result.is_valid({**valid, **invalid}))
 
-    def test_staff_publication_edit_requires_session_origin_csrf_and_all_conditions(self):
+    def test_staff_cannot_change_a_product_without_a_recorded_revision(self):
         document = load_contract()
-        path = '/staff/facilities/{facilityID}/products/{productID}/offering'
-        for operation in document['paths'][path].values():
-            self.assertEqual(operation['security'], [{'StaffSession': []}])
-            origin = next(p for p in operation['parameters'] if p['name'] == 'Origin')
-            self.assertTrue(origin['required'])
-            self.assertEqual(origin['schema']['enum'], ['http://localhost:5174'])
-        edit = document['paths'][path]['put']
-        csrf = next(p for p in edit['parameters'] if p['name'] == 'X-Sauna-CSRF')
-        self.assertTrue(csrf['required'])
-        body = document['components']['schemas']['ProductOfferingRequest']
-        self.assertFalse(body['additionalProperties'])
-        self.assertEqual(set(body['required']), {
-            'kind', 'capacity', 'minimumDurationMinutes', 'maximumDurationMinutes',
-            'minimumNights', 'maximumNights', 'published'})
-        self.assertEqual(set(body['properties']), set(body['required']))
+        product = '/staff/facilities/{facilityID}/products/{productID}'
+        self.assertEqual(set(document['paths'][product]), {'get'})
+        self.assertEqual(set(document['paths'][product + '/offering']), {'get'})
+        self.assertEqual(document['paths'][product + '/offering']['get']['security'], [{'StaffSession': []}])
