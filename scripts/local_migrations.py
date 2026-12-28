@@ -311,7 +311,7 @@ REVOKE ALL (facility_id, reservation_id, request_id, refund_key, started_at, rea
 REVOKE ALL ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, kind, event_id, session_id, payment_id, paid, currency, total_minor, created_at, expires_at, paid_at, reservation_status, recorded_at) ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.reservation_cancellations FROM PUBLIC, sauna_app;
-REVOKE ALL (facility_id, reservation_id, request_id, user_id, hold_id, confirmation_kind, payment_id, currency, total_minor, reservation_created_at, checkout_created_at, hold_expires_at, confirmed_at, policy_effective_at, customer_rule, first_item_id, first_use_at, accepted_at, fee_minor, refund_minor) ON public.reservation_cancellations FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, request_id, user_id, hold_id, confirmation_kind, payment_id, currency, total_minor, reservation_created_at, checkout_created_at, hold_expires_at, confirmed_at, policy_effective_at, customer_rule, first_item_id, first_use_at, accepted_at, fee_minor, refund_minor, decided_by, closure_reason) ON public.reservation_cancellations FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.cancellation_refund_starts FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, request_id, refund_minor, accepted_at, refund_key, started_at) ON public.cancellation_refund_starts FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.cancellation_refund_results FROM PUBLIC, sauna_app;

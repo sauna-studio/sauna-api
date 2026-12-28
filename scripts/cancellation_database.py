@@ -10,7 +10,7 @@ INPUTS = ('db/confirmation/002_allocations.sql', 'db/cancellation/001_grants.sql
           'db/cancellation/003_release_grants.sql', 'db/cancellation/003_release.sql',
           'db/cancellation/004_dispatch_grants.sql',
           'db/cancellation/004_dispatch.sql', 'db/cancellation/005_receipt.sql',
-          'db/cancellation/006_reservations.sql',
+          'db/cancellation/006_reservations.sql', 'db/cancellation/007_facility.sql',
           'scripts/fixtures/cancellation_requests.sql', 'scripts/fixtures/reservation_history.sql')
 
 BOOTSTRAP = r'''set -eu
@@ -126,6 +126,7 @@ query sauna_cancel_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_cancellat
     $(cat "$run_dir/db/cancellation/002_allocations.sql")
     $(cat "$run_dir/db/cancellation/002_accept.sql")
     $(cat "$run_dir/db/cancellation/006_reservations.sql")
+    $(cat "$run_dir/db/cancellation/007_facility.sql")
     GRANT EXECUTE ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid),
         customer_cancellation.payment_clear(uuid,uuid,text,boolean),
         customer_cancellation.booking_basis(uuid,uuid,uuid,boolean),
@@ -134,7 +135,10 @@ query sauna_cancel_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_cancellat
     GRANT EXECUTE ON FUNCTION customer_cancellation.preview(uuid,uuid,uuid,bytea),
         customer_cancellation.accept(uuid,uuid,uuid,uuid,bytea,text,bigint,bigint),
         customer_cancellation.outcome(uuid,uuid,uuid,uuid,bytea),
-        customer_cancellation.reservations(uuid,uuid,bytea,uuid,uuid,integer) TO sauna_cancel_east;
+        customer_cancellation.reservations(uuid,uuid,bytea,uuid,uuid,integer),
+        customer_cancellation.facility_preview(uuid,uuid,uuid,bytea),
+        customer_cancellation.facility_accept(uuid,uuid,uuid,uuid,bytea,text,text,bigint),
+        customer_cancellation.facility_outcome(uuid,uuid,uuid,uuid,bytea) TO sauna_cancel_east;
     COMMIT;" > "$run_dir/install.log" 2>&1
 query sauna_dispatch_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_dispatch_owner;
     $(cat "$run_dir/db/cancellation/004_dispatch.sql")
@@ -308,7 +312,8 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
             CROSS JOIN (VALUES ('SELECT'),('UPDATE'),('INSERT')) AS g(priv)
             WHERE a.attnum>0 AND NOT a.attisdropped AND has_column_privilege(t.oid,a.attnum,g.priv)
         ), functions AS (
-            SELECT p.*,p.proname IN ('preview','accept','outcome','reservations') AS entry
+            SELECT p.*,p.proname IN ('preview','accept','outcome','reservations',
+                                        'facility_preview','facility_accept','facility_outcome') AS entry
             FROM pg_proc p WHERE pronamespace='customer_cancellation'::regnamespace
         ), dispatch AS (
             SELECT p.*,p.proname IN ('prepare','authorize_once','stop','receipt','record_verified') AS entry
@@ -327,7 +332,7 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
             OR has_any_column_privilege(oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
           AND NOT EXISTS (TABLE actual EXCEPT TABLE expected)
           AND NOT EXISTS (TABLE expected EXCEPT TABLE actual)
-          AND (SELECT count(*)=17 AND count(*) FILTER (WHERE entry)=4
+          AND (SELECT count(*)=22 AND count(*) FILTER (WHERE entry)=7
               AND bool_and(proowner='sauna_cancellation_owner'::regrole
               AND proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
               AND has_function_privilege('sauna_dispatch_owner',oid,'EXECUTE')=

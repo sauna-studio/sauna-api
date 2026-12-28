@@ -42,9 +42,10 @@ BEGIN
         FROM pg_roles WHERE rolname IN ('sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused');
     -- Cases 29 and 30 are changed by the socket-only allocation replay.
     -- Cases 31-44 exercise the receipt writer across two facilities.
-    FOR i IN 1..(CASE current_database() WHEN 'sauna_atlas_replay' THEN 44 ELSE 28 END) LOOP
+    -- Cases 45-60 are for decisions by the facility, 49-56 and 60 within a day.
+    FOR i IN 1..(CASE current_database() WHEN 'sauna_atlas_replay' THEN 60 ELSE 28 END) LOOP
         n := lpad(i::text,12,'0');
-        site := CASE WHEN i IN (18,20,22,36,38) THEN west ELSE east END;
+        site := CASE WHEN i IN (18,20,22,36,38,60) THEN west ELSE east END;
         booking := ('02000001-0000-4000-8000-'||n)::uuid;
         customer := ('02000002-0000-4000-8000-'||n)::uuid;
         held := gen_random_uuid();
@@ -62,7 +63,7 @@ BEGIN
         effective := booked-interval '5 seconds';
         rule := CASE i WHEN 4 THEN 'manual_review' WHEN 5 THEN 'before_start' ELSE 'at_least_24_hours_before' END;
         use_at := date_trunc('day',observed,'Asia/Tokyo')+interval '3 days 8 hours';
-        IF i IN (5,6,29,30) THEN
+        IF i IN (5,6,29,30,60) OR i BETWEEN 49 AND 56 THEN
             use_at := date_trunc('day',observed,'Asia/Tokyo') +
                 CASE WHEN extract(hour FROM observed AT TIME ZONE 'Asia/Tokyo')<12
                     THEN interval '15 hours' ELSE interval '25 hours' END;

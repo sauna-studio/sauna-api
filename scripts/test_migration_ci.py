@@ -51,8 +51,10 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             'db/cancellation/publish_mvp_policy.sql': 'SELECT 22;',
             'db/cancellation/005_receipt.sql': 'SELECT 23;',
             'db/cancellation/006_reservations.sql': 'SELECT 24;',
+            'db/cancellation/007_facility.sql': 'SELECT 27;',
             'scripts/receipt_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/refunded_release_replay.sh': '#!/bin/bash\nexit 0\n',
+            'scripts/facility_cancellation_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/reservation_history_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/fixtures/reservation_history.sql': 'SELECT 24;',
             'scripts/policy_replay.sh': '#!/bin/bash\nexit 0\n',
@@ -172,7 +174,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 path.write_text('NOT AN INPUT')
             with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
                 snapshot = ci.validated_inputs()
-            self.assertEqual(len(snapshot), 45)
+            self.assertEqual(len(snapshot), 47)
             self.assertTrue(set(ci.ASSERTION_INPUTS).isdisjoint(ci.CONFIRMATION_INPUTS + ci.CANCELLATION_INPUTS))
             self.assertTrue(set(ci.ASSERTION_INPUTS).isdisjoint(cancellation_database.INPUTS))
             for name in ci.ASSERTION_INPUTS:
@@ -191,6 +193,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 'db/cancellation/003_release.sql', 'db/cancellation/003_release_grants.sql',
                 'db/cancellation/004_dispatch.sql', 'db/cancellation/004_dispatch_grants.sql',
                 'db/cancellation/005_receipt.sql', 'db/cancellation/006_reservations.sql',
+                'db/cancellation/007_facility.sql',
                 'db/cancellation/publish_mvp_policy.sql',
                 'db/confirmation/001_candidates.sql', 'db/confirmation/001_reader_grants.sql',
                 'db/confirmation/002_allocations.sql', 'db/confirmation/002_apply.sql',
@@ -201,6 +204,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 'prerequisites-bootstrap.sql', 'prerequisites-verify.sql',
                 'replay.sh', 'scripts/assertion_replay.sh', 'scripts/cancellation_replay.sh',
                 'scripts/confirmation_replay.sh', 'scripts/dispatch_replay.sh',
+                'scripts/facility_cancellation_replay.sh',
                 'scripts/fixtures/cancellation_allocations.sql', 'scripts/fixtures/cancellation_history.sql',
                 'scripts/fixtures/cancellation_requests.sql',
                 'scripts/fixtures/confirmation_candidates.sql', 'scripts/fixtures/confirmation_effects.sql',

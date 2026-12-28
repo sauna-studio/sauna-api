@@ -41,7 +41,7 @@ GRANT SELECT (facility_id,effective_at,customer_rule,closure_rule)
     ON public.facility_cancellation_policies TO sauna_release_owner,sauna_dispatch_owner;
 GRANT SELECT (facility_id,reservation_id,request_id,user_id,hold_id,payment_id,currency,total_minor,
               reservation_created_at,checkout_created_at,hold_expires_at,confirmed_at,policy_effective_at,
-              customer_rule,first_item_id,first_use_at,accepted_at,fee_minor,refund_minor)
+              customer_rule,first_item_id,first_use_at,accepted_at,fee_minor,refund_minor,decided_by)
     ON public.reservation_cancellations TO sauna_release_owner,sauna_dispatch_owner;
 GRANT SELECT (facility_id,reservation_id,request_id,hold_id,quote_id,position,item_id,claim_id,product_id,
               product_kind,resource_id,resource_capacity,starts_at,ends_at,seat_slots,claim_created_at,

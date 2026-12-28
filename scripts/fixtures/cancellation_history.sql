@@ -100,7 +100,7 @@ BEGIN
              CASE WHEN i<>11 THEN 'confirmed' END,confirmed);
         INSERT INTO samples VALUES
             (i,ROW(site,booking,gen_random_uuid(),customer,held,'confirmed',payment_ref,'JPY',1000,
-                   booked,attempted,deadline,confirmed,effective,rule,first_item,first_use,decision,0,1000));
+                   booked,attempted,deadline,confirmed,effective,rule,first_item,first_use,decision,0,1000,NULL,NULL));
     END LOOP;
 END $$;
 
@@ -194,6 +194,13 @@ BEGIN
     success := ROW(a.facility_id,a.reservation_id,a.request_id,1000,a.accepted_at,'succeeded',
                    started.refund_key,started.started_at,'re_cancel_a',a.accepted_at+interval '1 second');
     released := ROW(a.facility_id,a.reservation_id,a.request_id,a.hold_id,success.resolved_at,success.resolved_at);
+    -- A decision by the facility needs a person, a known reason and the full amount.
+    PERFORM pg_temp.reject(a,jsonb_build_object('decided_by',b.user_id),'23514','cancellation_decision_valid');
+    PERFORM pg_temp.reject(a,'{"closure_reason":"flood"}','23514','cancellation_decision_valid');
+    PERFORM pg_temp.reject(a,jsonb_build_object('decided_by',a.user_id,'closure_reason','flood'),'23514','cancellation_decision_valid');
+    PERFORM pg_temp.reject(a,jsonb_build_object('decided_by',b.user_id,'closure_reason','storm'),'23514','cancellation_decision_valid');
+    PERFORM pg_temp.reject(a,jsonb_build_object('decided_by',b.user_id,'closure_reason','flood','fee_minor',1000,'refund_minor',0),
+                           '23514','cancellation_price_valid');
     PERFORM pg_temp.reject(success,'{}','23503');
     PERFORM pg_temp.reject(released,'{}','23503','release_refund_result_fk');
     PERFORM pg_temp.reject(started,jsonb_build_object('request_id',b.request_id),'23503','refund_start_cancellation_fk');
