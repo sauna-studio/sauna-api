@@ -140,6 +140,7 @@ CANCELLATION_INPUTS = (
     'db/cancellation/004_dispatch_grants.sql', 'db/cancellation/004_dispatch.sql', 'scripts/dispatch_replay.sh',
     'db/cancellation/005_receipt.sql', 'scripts/receipt_replay.sh',
     'db/cancellation/006_reservations.sql', 'db/cancellation/007_facility.sql',
+    'db/cancellation/008_facility_refunds.sql',
     'scripts/refunded_release_replay.sh', 'scripts/facility_cancellation_replay.sh',
     'scripts/reservation_history_replay.sh', 'scripts/fixtures/reservation_history.sql',
     'db/cancellation/publish_mvp_policy.sql', 'scripts/policy_replay.sh',

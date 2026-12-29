@@ -52,6 +52,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
             'db/cancellation/005_receipt.sql': 'SELECT 23;',
             'db/cancellation/006_reservations.sql': 'SELECT 24;',
             'db/cancellation/007_facility.sql': 'SELECT 27;',
+            'db/cancellation/008_facility_refunds.sql': 'SELECT 28;',
             'scripts/receipt_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/refunded_release_replay.sh': '#!/bin/bash\nexit 0\n',
             'scripts/facility_cancellation_replay.sh': '#!/bin/bash\nexit 0\n',
@@ -174,7 +175,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 path.write_text('NOT AN INPUT')
             with patch.object(ci, 'ROOT', root), patch.object(ci, 'command', return_value=''):
                 snapshot = ci.validated_inputs()
-            self.assertEqual(len(snapshot), 47)
+            self.assertEqual(len(snapshot), 48)
             self.assertTrue(set(ci.ASSERTION_INPUTS).isdisjoint(ci.CONFIRMATION_INPUTS + ci.CANCELLATION_INPUTS))
             self.assertTrue(set(ci.ASSERTION_INPUTS).isdisjoint(cancellation_database.INPUTS))
             for name in ci.ASSERTION_INPUTS:
@@ -193,7 +194,7 @@ class IsolatedMigrationSafetyTests(unittest.TestCase):
                 'db/cancellation/003_release.sql', 'db/cancellation/003_release_grants.sql',
                 'db/cancellation/004_dispatch.sql', 'db/cancellation/004_dispatch_grants.sql',
                 'db/cancellation/005_receipt.sql', 'db/cancellation/006_reservations.sql',
-                'db/cancellation/007_facility.sql',
+                'db/cancellation/007_facility.sql', 'db/cancellation/008_facility_refunds.sql',
                 'db/cancellation/publish_mvp_policy.sql',
                 'db/confirmation/001_candidates.sql', 'db/confirmation/001_reader_grants.sql',
                 'db/confirmation/002_allocations.sql', 'db/confirmation/002_apply.sql',

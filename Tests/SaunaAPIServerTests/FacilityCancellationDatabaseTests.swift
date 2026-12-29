@@ -56,6 +56,72 @@ private struct FacilityCancellationHTTP {
         return values.mapValues { "\($0)" }
     }
 
+    private func list(_ query: String = "", _ fields: HTTPFields, _ expected: HTTPResponse.Status = .ok, site: UUID? = nil) async throws
+        -> (entries: [String: [String: String]], order: [String], next: String?) {
+        let count = check.requests
+        let result = try await client.execute(uri: "/staff/facilities/\(site ?? fixture.east)/reservation-cancellations" + query,
+                                              method: .get, headers: fields)
+        guard check.requests > count, !check.detected, check.safeHeaders(result.headers), result.status == expected,
+              let values = try JSONSerialization.jsonObject(with: Data(result.body.readableBytesView)) as? [String: Any] else {
+            throw LocalDatabaseError.unavailable
+        }
+        guard expected == .ok else { return ([:], [], nil) }
+        guard let entries = values["cancellations"] as? [[String: String]] else { throw LocalDatabaseError.unavailable }
+        let order = entries.compactMap { $0["reservationID"] }
+        let next = (values["next"] as? [String: String]).map { "&after=\($0["after"] ?? "")&afterAcceptedAt=\($0["afterAcceptedAt"] ?? "")" }
+        return (try Dictionary(entries.map { ($0["reservationID"] ?? "", $0) }, uniquingKeysWith: { _, _ in throw LocalDatabaseError.unavailable }), order, next)
+    }
+
+    /// The earlier scenarios left one booking in each state.
+    func followRefunds() async throws {
+        let all = try await list("", headers(Self.staff))
+        let expected: [(Int, String, String?, String)] = [
+            (17, "succeeded", nil, "customer"), (16, "succeeded", "dispute", "customer"), (28, "succeeded", "dispute", "customer"),
+            (23, "failed", "failed", "customer"), (24, "pending", "needs_review", "customer"), (2, "pending", "needs_review", "customer"),
+            (21, "pending", nil, "customer"), (29, "not_required", nil, "customer"), (30, "pending", nil, "facility"), (13, "pending", nil, "facility"),
+        ]
+        for (number, status, attention, side) in expected {
+            guard let entry = all.entries[fixture.id(1, number).uuidString], entry["refundStatus"] == status, entry["attention"] == attention,
+                  entry["acceptedBy"] == side, (entry["refundedAt"] != nil) == (status == "succeeded"), entry["totalMinor"] == "1000",
+                  entry["refundMinor"] == (status == "not_required" ? "0" : "1000"),
+                  Set(entry.keys).subtracting(["attention", "refundedAt"]) == ["reservationID", "acceptedAt", "acceptedBy", "firstUseAt",
+                                                                               "currency", "totalMinor", "refundMinor", "refundStatus"] else {
+                throw LocalDatabaseError.unavailable
+            }
+        }
+        guard all.next == nil, all.entries.count > expected.count,
+              all.order == all.entries.values.sorted(by: { ($0["acceptedAt"]!, $0["reservationID"]!) > ($1["acceptedAt"]!, $1["reservationID"]!) })
+                .compactMap({ $0["reservationID"] }) else { throw LocalDatabaseError.unavailable }
+        for (filter, whole) in [("attention=false", all.order), ("attention=true", all.order.filter { all.entries[$0]?["attention"] != nil })] {
+            guard try await list("?" + filter, headers(Self.owner)).order == whole, whole.count > 3 else { throw LocalDatabaseError.unavailable }
+            var paged: [String] = [], position: String? = ""
+            while let current = position, paged.count <= whole.count {
+                let page = try await list("?limit=3&" + filter + current, headers(Self.manager))
+                paged += page.order
+                position = page.next
+            }
+            guard paged == whole else { throw LocalDatabaseError.unavailable }
+        }
+
+        var fields = try headers(Self.staff)
+        fields[cartCSRF] = nil
+        _ = try await list("", fields)
+        fields[.cookie] = nil
+        _ = try await list("", fields, .unauthorized)
+        fields = try headers(Self.staff)
+        fields[.origin] = "http://localhost:5173"
+        _ = try await list("", fields, .forbidden)
+        for outsider in [2, Self.western] { _ = try await list("", headers(outsider), .notFound) }
+        _ = try await list("", headers(Self.staff), .notFound, site: fixture.west)
+        _ = try await list("", headers(Self.western), .serviceUnavailable, site: fixture.west)
+        let time = "2027-01-01T00:00:00.000000Z"
+        for query in ["?limit=0", "?limit=51", "?attention=maybe", "?attention=true&attention=true", "?extra=1", "?after=\(UUID())",
+                      "?afterAcceptedAt=" + time, "?after=x&afterAcceptedAt=" + time, "?after=\(UUID())&afterAcceptedAt=2027-01-01"] {
+            _ = try await list(query, headers(Self.staff), .badRequest)
+        }
+        _ = try await list("", headers(Self.staff, key: UUID()), .badRequest)
+    }
+
     func rejectOthers() async throws {
         let booking = Self.owner, key = fixture.id(3, booking)
         for (suffix, body) in [("/preview", preview(booking)), ("", request(booking)), ("/receipt", lookup(booking))] {
@@ -282,6 +348,8 @@ extension CancellationScenarios {
         let store = CustomerCancellationStore(client: writer, facilityID: east)
         let decision = FacilityCancellationRequest.Decision(reason: .flood, currency: "JPY", refundMinor: 1000)
         guard try await store.preview(request) != nil else { throw LocalDatabaseError.unavailable }
+        let subjectID = id(2, 21)
+        _ = try await store.refunds(for: subjectID, proof: session.digest, onlyAttention: false, after: nil, limit: 1)
         for revoked in [true, false] {
             let changed = try await app.withConnection { connection in
                 try await CheckoutTransaction.query("UPDATE public.auth_sessions SET revoked_at=CASE WHEN \(revoked) THEN clock_timestamp() END WHERE token_hash=\(session.digest) RETURNING 1",
@@ -289,6 +357,10 @@ extension CancellationScenarios {
             }
             guard changed == 1 else { throw LocalDatabaseError.unavailable }
             guard revoked else { return }
+            do {
+                _ = try await store.refunds(for: subjectID, proof: session.digest, onlyAttention: false, after: nil, limit: 1)
+                throw LocalDatabaseError.unavailable
+            } catch InventoryError.notAvailable {}
             guard try await store.preview(request) == nil, try await store.accept(request, id: id(3, number), decision) == nil,
                   try await store.outcome(request, id: id(3, number)) == nil else { throw LocalDatabaseError.unavailable }
         }
@@ -358,5 +430,6 @@ extension CancellationScenarios {
         try await verifyFacilityRace(30, facilityFirst: true)
         try await verifyFacilityLoss(9, at: .apply)
         try await verifyFacilityLoss(9, at: .commit)
+        try await facilityHTTP(writer) { try await $0.followRefunds() }
     }
 }

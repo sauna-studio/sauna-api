@@ -52,6 +52,43 @@ extension ServiceAPI {
         } catch { throw inventoryHTTPError(error) }
     }
 
+    public func staffListCancellations(_ input: Operations.StaffListCancellations.Input) async throws
+        -> Operations.StaffListCancellations.Output {
+        do {
+            var after: FacilityRefundCursor?
+            if let id = input.query.after, let time = input.query.afterAcceptedAt {
+                after = try .init(microseconds: CancellationWire.microseconds(time), reservationID: CancellationWire.identifier(id))
+            }
+            let page = try await staffInventory().0.refunds(facilityID: CancellationWire.identifier(input.path.facilityID),
+                onlyAttention: input.query.attention ?? false, after: after, limit: input.query.limit ?? 50, using: cancellationConnection)
+            let next = try page.next.map {
+                Components.Schemas.StaffCancellationPosition(after: $0.reservationID.uuidString,
+                                                             afterAcceptedAt: try CancellationWire.acceptedAt($0.microseconds))
+            }
+            return .ok(.init(body: .json(.init(cancellations: try page.refunds.map(facilityRefund), next: next))))
+        } catch { throw inventoryHTTPError(error) }
+    }
+
+    private func facilityRefund(_ refund: FacilityRefund) throws -> Components.Schemas.StaffCancellation {
+        let attention = try refund.attention.map {
+            guard let reason = Components.Schemas.StaffCancellation.AttentionPayload(rawValue: $0.rawValue) else { throw InventoryError.unavailable }
+            return reason
+        }
+        var result = Components.Schemas.StaffCancellation(reservationID: refund.position.reservationID.uuidString,
+            acceptedAt: try CancellationWire.acceptedAt(refund.position.microseconds), acceptedBy: refund.byFacility ? .facility : .customer,
+            firstUseAt: try recordedInstant(refund.firstUse), currency: refund.currency, totalMinor: String(refund.totalMinor),
+            refundMinor: String(refund.refundMinor), refundStatus: .pending, attention: attention)
+        switch refund.state {
+        case .notRequired: result.refundStatus = .notRequired
+        case .pending: break
+        case .failed: result.refundStatus = .failed
+        case .succeeded(let resolved):
+            result.refundStatus = .succeeded
+            result.refundedAt = try CancellationWire.acceptedAt(resolved)
+        }
+        return result
+    }
+
     private func facilityPreview(_ preview: FacilityCancellationPreview) throws -> Components.Schemas.FacilityCancellationPreview {
         var result = Components.Schemas.FacilityCancellationPreview(state: .needsReview, currency: preview.currency,
             totalMinor: String(preview.totalMinor), firstUseAt: try preview.firstUse.map(recordedInstant))

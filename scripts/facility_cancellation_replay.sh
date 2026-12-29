@@ -30,6 +30,9 @@ acting() {
         FROM customer_cancellation.facility_preview('$site','$booking','$staff_id',$staff_proof)"
     decide="SELECT currency,refund_minor,reason FROM customer_cancellation.facility_accept($decision,'flood','JPY',1000)"
     decided="SELECT currency,refund_minor,reason FROM customer_cancellation.facility_outcome($decision)"
+    everything="customer_cancellation.facility_refunds('$site','$staff_id',$staff_proof,false,NULL,NULL,51)"
+    unsettled="customer_cancellation.facility_refunds('$site','$staff_id',$staff_proof,true,NULL,NULL,51)"
+    shown="SELECT refund_state,coalesce(attention,'-'),resolved_at IS NOT NULL,by_facility FROM $everything WHERE booking_id='$booking'"
 }
 offered='available|JPY|1000|1000||2'
 agreed='JPY|1000|flood'
@@ -277,5 +280,51 @@ query sauna_admin -c "UPDATE public.checkout_attempts SET state='expired' WHERE 
 assert_result "$login" "$look" 'inactive|JPY|1000|||'
 assert_result "$login" "$decide" ''
 assert_result sauna_admin "$saved" 0
+
+# What staff can follow after the decision. Neither a time nor another payment problem may look like progress.
+for entry in '45|failed|failed|f|t' '47|pending|dispute|f|t' '49|succeeded|-|t|t' '50|not_required|-|f|f' '57|pending|-|f|t' '60|succeeded|-|t|t'; do
+    facility_case "${entry%%|*}" "$([[ ${entry%%|*} == 60 ]] && echo 48 || echo 47)"
+    if [[ ${entry%%|*} == 47 || ${entry%%|*} == 60 ]]; then acting "$([[ ${entry%%|*} == 60 ]] && echo 48 || echo 45)"; fi
+    assert_result "$login" "$shown" "${entry#*|}"
+    assert_result "$login" "SELECT count(*) FROM $unsettled WHERE booking_id='$booking'" "$([[ $entry == *'|-|'* ]] && echo 0 || echo 1)"
+done
+facility_case 57
+assert_result sauna_admin "SELECT count(*)>7 FROM public.reservation_cancellations WHERE facility_id='$site'" t
+# Exactly the cancellations of this facility.
+listed_bookings=$(query "$login" -c "SELECT booking_id FROM $everything ORDER BY booking_id")
+[[ -n $listed_bookings ]]
+assert_result sauna_admin "SELECT reservation_id FROM public.reservation_cancellations WHERE facility_id='$site' ORDER BY reservation_id" "$listed_bookings"
+assert_result "$login" "SELECT count(*)=(SELECT count(*) FROM $everything WHERE attention IS NOT NULL) FROM $unsettled" t
+# More than a day without a result needs a person, whatever the reason.
+query sauna_admin -c "UPDATE public.reservation_cancellations SET accepted_at=accepted_at-interval '24 hours' WHERE $for_booking"
+assert_result "$login" "$shown" 'pending|delayed|f|t'
+query sauna_admin -c "UPDATE public.reservation_cancellations SET accepted_at=accepted_at+interval '24 hours' WHERE $for_booking"
+facility_case 49
+query sauna_admin -c "$(cancel_stop dispute_observed)"
+assert_result "$login" "$shown" 'succeeded|dispute|t|t'
+# The history suite continues with these bookings.
+query sauna_admin -c "DELETE FROM public.checkout_confirmation_history WHERE $for_booking AND kind='dispute_observed'"
+facility_case 59
+query sauna_admin -c "$(cancel_stop refund_observed)"
+assert_result "$login" "$shown" 'pending|needs_review|f|t'
+
+for actor in sauna_app sauna_checkout_east sauna_dispatch_east sauna_release_east; do expect_denial "$actor" "$shown"; done
+expect_cancel_scope_denial sauna_cancel_west "$shown"
+expect_cancel_scope_denial sauna_cancel_unused "$shown"
+expect_cancel_scope_denial sauna_cancel_east "BEGIN ISOLATION LEVEL REPEATABLE READ; $shown"
+for page in "false,NULL,NULL,0" "false,NULL,NULL,52" "false,NULL,NULL,NULL" "NULL,NULL,NULL,1" "false,now(),NULL,1" "false,NULL,'$booking',1"; do
+    expect_denial sauna_cancel_east "SELECT * FROM customer_cancellation.facility_refunds('$site','$staff_id',$staff_proof,$page)" 22023
+done
+for proof_sql in "sha256(convert_to('customer-45','UTF8'))" "sha256(convert_to('staff-46','UTF8'))" "decode('00','hex')" NULL; do
+    expect_denial sauna_cancel_east "${shown/$staff_proof/$proof_sql}" P0002
+done
+for outsider in 48 50; do acting "$outsider"; expect_denial sauna_cancel_east "$shown" P0002; done
+acting 45
+# Rows that were already read must not leave after the access ended.
+race sauna_admin "LOCK TABLE public.cancellation_refund_stops IN ACCESS EXCLUSIVE MODE;
+    UPDATE public.facility_memberships SET status='revoked' WHERE user_id='$staff_id'" '' "$login" "$shown" refunds_revoked
+query sauna_admin -c "UPDATE public.facility_memberships SET status='active' WHERE user_id='$staff_id'"
+assert_result "$login" "$shown" 'pending|needs_review|f|t'
+query sauna_admin -c "DELETE FROM public.checkout_confirmation_history WHERE $for_booking AND kind='refund_observed'"
 
 printf 'Facility cancellation verified: roles, full refunds, own bookings, races, stops and release\n'

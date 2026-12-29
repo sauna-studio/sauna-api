@@ -622,6 +622,9 @@ race() {
     elif [[ $6 == history_revoked ]]; then
         if wait "$second_process"; then exit 1; fi
         grep -Fq 'ERROR:  28000: Customer session unavailable' "$second_file"
+    elif [[ $6 == refunds_revoked ]]; then
+        if wait "$second_process"; then exit 1; fi
+        grep -Fq 'ERROR:  P0002: Facility unavailable' "$second_file"
     elif [[ $6 == policy_revoked || $6 == policy_overlap ]]; then
         if wait "$second_process"; then exit 1; fi
         if [[ $6 == policy_revoked ]]; then

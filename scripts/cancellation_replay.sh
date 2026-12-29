@@ -137,6 +137,7 @@ history_signature="customer_cancellation.reservations(uuid,uuid,bytea,uuid,uuid,
 look_signature="customer_cancellation.facility_preview(uuid,uuid,uuid,bytea)"
 decide_signature="customer_cancellation.facility_accept($cancel_target,text,text,bigint)"
 decided_signature="customer_cancellation.facility_outcome($cancel_target)"
+refunds_signature="customer_cancellation.facility_refunds(uuid,uuid,bytea,boolean,timestamptz,uuid,integer)"
 install_cancellation() {
     query sauna_cancel_install -c "BEGIN;
         SET LOCAL ROLE sauna_cancellation_owner;
@@ -145,13 +146,14 @@ install_cancellation() {
         $(cat "$run_dir/db/cancellation/002_accept.sql")
         $(cat "$run_dir/db/cancellation/006_reservations.sql")
         $(cat "$run_dir/db/cancellation/007_facility.sql")
+        $(cat "$run_dir/db/cancellation/008_facility_refunds.sql")
         GRANT EXECUTE ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid),
             customer_cancellation.payment_clear(uuid,uuid,text,boolean),
             customer_cancellation.booking_basis(uuid,uuid,uuid,boolean),
             customer_cancellation.current_claims(uuid,uuid,uuid,uuid),
             customer_cancellation.claims_match(uuid,uuid,uuid,uuid) TO sauna_release_owner,sauna_dispatch_owner;
         GRANT EXECUTE ON FUNCTION $preview_signature,$accept_signature,$receipt_signature,$history_signature,
-            $look_signature,$decide_signature,$decided_signature
+            $look_signature,$decide_signature,$decided_signature,$refunds_signature
             TO sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused;
         COMMIT;"
 }
@@ -170,7 +172,7 @@ verify_cancellation_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=22 AND count(*)=22 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=23 AND count(*)=23 AND bool_and((
             p.proowner='sauna_cancellation_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND a.restricted AND NOT p.proleakproof
@@ -229,6 +231,16 @@ verify_cancellation_functions() {
                         ELSE ARRAY['requested','booking','application','staff','proof'] ||
                             (CASE WHEN p.proname='facility_accept' THEN ARRAY['cause','expected_currency','expected_refund']
                                  ELSE ARRAY[]::text[] END) || ARRAY['currency','refund_minor','reason','accepted_at'] END
+                    AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
+                        ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
+                        ORDER BY oid)
+                WHEN p.oid='$refunds_signature'::regprocedure THEN
+                    p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','staff','proof','only_attention','after_accepted','after_booking','page_size',
+                        'booking_id','accepted_at','by_facility','first_use','currency','total_minor','refund_minor',
+                        'refund_state','attention','resolved_at']
+                    AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) ||
+                        ARRAY['uuid','timestamptz','boolean','timestamptz','text','bigint','bigint','text','text','timestamptz']::regtype[]::oid[]
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
                         ORDER BY oid)
