@@ -1311,3 +1311,73 @@ CREATE TABLE public.product_settings_changes (
         OR previous_minimum_nights IS DISTINCT FROM minimum_nights
         OR previous_maximum_nights IS DISTINCT FROM maximum_nights)
 );
+
+-- The name that a facility uses for a person at work. It need not be the legal
+-- name. Earlier names are not kept.
+CREATE TABLE public.facility_staff_names (
+    facility_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    name text NOT NULL,
+    revision integer NOT NULL DEFAULT 1,
+    updated_by uuid NOT NULL REFERENCES public.users(id),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, user_id),
+    CONSTRAINT facility_staff_name_member_fk FOREIGN KEY (facility_id, user_id)
+        REFERENCES public.facility_memberships (facility_id, user_id),
+    CONSTRAINT facility_staff_name_valid CHECK (char_length(name) >= 1 AND char_length(name) <= 40 AND name = btrim(name)
+        AND name !~ '[[:cntrl:]]'),
+    CONSTRAINT facility_staff_name_revision_valid CHECK (revision > 0 AND isfinite(updated_at))
+);
+
+-- Work and leave share one table, so that one constraint keeps a person's
+-- entries apart. A facility key could wait for a hold that locks the facility.
+CREATE TABLE public.staff_shifts (
+    facility_id uuid NOT NULL,
+    id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    kind text NOT NULL,
+    starts_at timestamptz NOT NULL,
+    ends_at timestamptz NOT NULL,
+    leave_category text,
+    cancelled_at timestamptz,
+    PRIMARY KEY (facility_id, id),
+    CONSTRAINT staff_shift_member_fk FOREIGN KEY (facility_id, user_id)
+        REFERENCES public.facility_memberships (facility_id, user_id),
+    CONSTRAINT staff_shift_period_valid CHECK (isfinite(starts_at) AND isfinite(ends_at) AND starts_at < ends_at
+        AND (cancelled_at IS NULL OR isfinite(cancelled_at))),
+    CONSTRAINT staff_shift_kind_valid CHECK (
+        (kind = 'work' AND leave_category IS NULL AND ends_at - starts_at <= '24:00:00'::interval)
+        OR (kind = 'leave' AND leave_category IS NOT NULL AND leave_category IN ('paid', 'special', 'absence', 'other')
+            AND ends_at - starts_at <= '93 days'::interval)
+    ),
+    CONSTRAINT staff_shift_minutes_valid CHECK (starts_at = date_trunc('minute', starts_at, 'UTC')
+        AND ends_at = date_trunc('minute', ends_at, 'UTC')),
+    CONSTRAINT staff_shift_no_overlap EXCLUDE USING gist (
+        facility_id extensions.gist_uuid_ops WITH =,
+        user_id extensions.gist_uuid_ops WITH =,
+        tstzrange(starts_at,ends_at,'[)') WITH &&
+    ) WHERE (cancelled_at IS NULL)
+);
+CREATE INDEX staff_shifts_period_idx ON public.staff_shifts (facility_id, starts_at, id) WHERE cancelled_at IS NULL;
+
+-- Each row is the entry after one change. The preceding revision is the state before it.
+CREATE TABLE public.staff_shift_changes (
+    facility_id uuid NOT NULL,
+    shift_id uuid NOT NULL,
+    revision integer NOT NULL,
+    request_id uuid,
+    user_id uuid NOT NULL REFERENCES public.users(id),
+    starts_at timestamptz NOT NULL,
+    ends_at timestamptz NOT NULL,
+    leave_category text,
+    cancelled boolean NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (facility_id, shift_id, revision),
+    CONSTRAINT staff_shift_request_unique UNIQUE (facility_id, request_id),
+    CONSTRAINT staff_shift_change_fk FOREIGN KEY (facility_id, shift_id) REFERENCES public.staff_shifts (facility_id, id),
+    CONSTRAINT staff_shift_change_valid CHECK (revision > 0 AND (revision = 1) = (request_id IS NOT NULL)
+        AND NOT (revision = 1 AND cancelled) AND isfinite(starts_at) AND isfinite(ends_at) AND starts_at < ends_at
+        AND isfinite(recorded_at)),
+    CONSTRAINT staff_shift_change_category_valid CHECK (leave_category IS NULL
+        OR leave_category IN ('paid', 'special', 'absence', 'other'))
+);
