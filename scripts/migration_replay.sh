@@ -188,6 +188,14 @@ REVOKE ALL ON public.product_price_changes FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor, recorded_at) ON public.product_price_changes FROM PUBLIC, sauna_app;
 GRANT SELECT ON public.product_price_changes TO sauna_app;
 GRANT INSERT (facility_id, product_id, revision, user_id, currency, previous_minor, price_minor) ON public.product_price_changes TO sauna_app;
+REVOKE ALL ON public.facility_staff_names, public.staff_shifts, public.staff_shift_changes FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, user_id, name, revision, updated_by, updated_at) ON public.facility_staff_names FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, id, user_id, kind, starts_at, ends_at, leave_category, cancelled_at) ON public.staff_shifts FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, shift_id, revision, request_id, user_id, starts_at, ends_at, leave_category, cancelled, recorded_at) ON public.staff_shift_changes FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.facility_staff_names, public.staff_shifts, public.staff_shift_changes TO sauna_app;
+GRANT INSERT (facility_id, user_id, name, updated_by), UPDATE (name, revision, updated_by, updated_at) ON public.facility_staff_names TO sauna_app;
+GRANT INSERT (facility_id, id, user_id, kind, starts_at, ends_at, leave_category), UPDATE (starts_at, ends_at, leave_category, cancelled_at) ON public.staff_shifts TO sauna_app;
+GRANT INSERT (facility_id, shift_id, revision, request_id, user_id, starts_at, ends_at, leave_category, cancelled) ON public.staff_shift_changes TO sauna_app;
 REVOKE ALL ON public.product_sales_rules, public.product_openings FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, product_id, kind, slot_minutes, check_in_minute, check_out_minute) ON public.product_sales_rules FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, product_id, opens_at, closes_at) ON public.product_openings FROM PUBLIC, sauna_app;
@@ -326,6 +334,7 @@ grep -Fq 'pg_hba.conf rejects connection' "$run_dir/confirmation-denial.log"
 [[ -s "$run_dir/db/tests/023_product_price_changes.sql" ]]
 [[ -s "$run_dir/db/tests/024_product_schedule.sql" ]]
 [[ -s "$run_dir/db/tests/025_product_settings_changes.sql" ]]
+[[ -s "$run_dir/db/tests/026_staff_shifts.sql" ]]
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 restore_availability='
 GRANT INSERT, SELECT ON public.product_sales_rules, public.product_openings TO sauna_app;

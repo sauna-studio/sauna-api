@@ -437,3 +437,19 @@ Atlas CommunityはApache2.0。pglast は GPL3 以降の開発検証用 Python �
 
 
 GitHub job containerではcheckoutされたworkspaceと実行userのownerが異なる。migration stepにだけ`GIT_CONFIG_COUNT/KEY_0/VALUE_0`で正確な`${{ github.workspace }}`の`safe.directory`を渡す。初回pushのbase選択、Python、trusted guardの子Gitへ同じcommand-scope設定を継承し、global設定や`*`許可は作らない。peer clusterへは`env -i`で引き継がない。これはjobの共有workspaceを明示する通常のGit保護設定であり、所有権検査全体を無効にする方式ではない。公式仕様: https://git-scm.com/docs/git-config#Documentation/git-config.txt-safedirectory
+
+## スタッフの表示名と予定
+
+[#32](https://github.com/sauna-studio/sauna-api/issues/32) の移行は、[ADR-0060](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0060-staff-shifts.md) に沿って3つの表を加えるだけです。既存の表は変えません。
+
+| 表 | 通常の接続に許す操作 |
+| --- | --- |
+| `facility_staff_names` 表示名 | 参照、時刻と版以外の列の追加、名前・版・更新者・時刻の更新 |
+| `staff_shifts` 勤務と休暇 | 参照、取消時刻以外の列の追加、期間・休暇の区分・取消時刻の更新 |
+| `staff_shift_changes` 変更の記録 | 参照、記録時刻以外の列の追加 |
+
+- 同じ施設では、同じ人の取り消していない予定が重なると、排他制約 `staff_shift_no_overlap` が拒否します。勤務は24時間、休暇は93日までです。
+- 記録の1行は、その変更の後の状態を表します。変更前の状態は、1つ前の版の行です。要求 ID は登録の行だけに残します。
+- 施設の行への外部キーは設けません。仮押さえが施設の行をロックしている間も、予定を書き込めるようにするためです。
+
+表示名、予定、休暇の区分はスタッフの個人情報です。保持期間が決まるまで（[#36](https://github.com/sauna-studio/sauna-api/issues/36)）、本番のデータを入れないでください。[権限と制約の試験](../db/tests/026_staff_shifts.sql) は通常の接続で実行します。

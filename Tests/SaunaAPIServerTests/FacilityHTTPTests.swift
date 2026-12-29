@@ -35,6 +35,9 @@ func withFacilityHTTPFixture(_ body: @escaping @Sendable (FacilityHTTPFixture) a
                 _ = try await pool.query("DELETE FROM public.product_settings_changes WHERE facility_id=\(facility)").collect()
                 _ = try await pool.query("DELETE FROM public.product_offerings WHERE facility_id=\(facility)").collect()
                 _ = try await pool.query("DELETE FROM public.products WHERE facility_id=\(facility)").collect()
+                _ = try await pool.query("DELETE FROM public.staff_shift_changes WHERE facility_id=\(facility)").collect()
+                _ = try await pool.query("DELETE FROM public.staff_shifts WHERE facility_id=\(facility)").collect()
+                _ = try await pool.query("DELETE FROM public.facility_staff_names WHERE facility_id=\(facility)").collect()
                 _ = try await pool.query("DELETE FROM public.facility_memberships WHERE facility_id=\(facility)").collect()
                 _ = try await pool.query("DELETE FROM public.facilities WHERE id=\(facility)").collect()
             }
