@@ -24,6 +24,15 @@ enum CancellationWire {
         try timestamp(microseconds, includeFraction: true)
     }
 
+    /// Reads back exactly what `acceptedAt` wrote, without passing the fraction through floating point.
+    static func microseconds(_ value: String) throws -> Int64 {
+        guard value.utf8.count == 27, let fraction = Int64(value.dropFirst(20).prefix(6)), fraction >= 0,
+              let date = try? Date.ISO8601FormatStyle().parse(value.prefix(19) + "Z") else { throw InventoryError.invalidInput }
+        let result = Int64(date.timeIntervalSince1970) * 1_000_000 + fraction
+        guard (try? acceptedAt(result)) == value else { throw InventoryError.invalidInput }
+        return result
+    }
+
     static func firstUseAt(_ microseconds: Int64) throws -> String {
         guard microseconds.isMultiple(of: 60_000_000) else { throw InventoryError.unavailable }
         return try timestamp(microseconds, includeFraction: false)

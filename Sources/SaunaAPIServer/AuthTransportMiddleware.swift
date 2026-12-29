@@ -129,7 +129,10 @@ struct AuthTransportMiddleware: ServerMiddleware {
       default: nil
       }
       let registersWithKey = operationID == Operations.StaffRegisterInventoryBlock.id || operationID == Operations.StaffRegisterShift.id
+        || operationID == Operations.StaffSendBookingMessage.id
       let changesBlock = registersWithKey || operationID == Operations.StaffReleaseInventoryBlock.id
+      let sendsMessage = operationID == Operations.SendBookingMessage.id
+      let readsMessages = operationID == Operations.ListBookingMessages.id
       let readsPage = operationID == Operations.StaffListInventoryBlocks.id
         || operationID == Operations.StaffListAffectedBookings.id
         || operationID == Operations.StaffListFacilities.id || operationID == Operations.StaffListResources.id
@@ -137,17 +140,19 @@ struct AuthTransportMiddleware: ServerMiddleware {
         || operationID == Operations.StaffGetProductSchedule.id || operationID == Operations.StaffListScheduleChanges.id
         || operationID == Operations.StaffGetProductSettings.id || operationID == Operations.StaffListSettingsChanges.id
         || operationID == Operations.StaffListShifts.id || operationID == Operations.StaffListShiftChanges.id
-        || operationID == Operations.StaffListMembers.id
+        || operationID == Operations.StaffListMembers.id || readsMessages
+        || operationID == Operations.StaffListConversations.id || operationID == Operations.StaffListBookingMessages.id
       let changesRevision = operationID == Operations.StaffChangeProductPrice.id || operationID == Operations.StaffChangeProductSchedule.id
         || operationID == Operations.StaffChangeProductSettings.id || operationID == Operations.StaffChangeShift.id
         || operationID == Operations.StaffCancelShift.id || operationID == Operations.StaffSetMemberName.id
+        || operationID == Operations.StaffDismissBookingMessages.id
       let createsHold = operationID == "createInventoryHold"
       let changesHold = createsHold || operationID == "createReservation"
         || operationID == "cancelInventoryHold" || operationID == "createCheckoutSession"
       let readsReservation = operationID == "listCustomerReservations" || operationID == "getCustomerReservation"
       let staffCancellation = cancellation != nil && operationID.hasPrefix("staff")
-      let requiresCartCSRF = changesHold || (cancellation != nil && !staffCancellation) || operationID == "createCartQuote"
-      let customerCart = requiresCartCSRF || readsReservation || operationID == "getCartQuote"
+      let requiresCartCSRF = changesHold || (cancellation != nil && !staffCancellation) || operationID == "createCartQuote" || sendsMessage
+      let customerCart = requiresCartCSRF || readsReservation || readsMessages || operationID == "getCartQuote"
       if customerCart || staffCancellation || changesBlock || changesRevision || readsPage || operationID == "staffListOfferings" || operationID == "staffGetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
       }
@@ -185,10 +190,10 @@ struct AuthTransportMiddleware: ServerMiddleware {
       if requiresCartCSRF || staffCancellation || changesBlock || changesRevision, request.headerFields[csrfName] == nil {
         throw AuthHTTPFailure(status: .unauthorized)
       }
-      if createsHold || cancellation != nil || changesBlock || changesRevision || readsPage {
+      if createsHold || sendsMessage || cancellation != nil || changesBlock || changesRevision || readsPage {
         let keyName = HTTPField.Name("Idempotency-Key")!
         let keys = request.headerFields.filter { $0.name == keyName }
-        if createsHold || registersWithKey || cancellation == .cancellationRequest || cancellation == .facilityCancellation {
+        if createsHold || sendsMessage || registersWithKey || cancellation == .cancellationRequest || cancellation == .facilityCancellation {
           guard keys.count == 1, keys[0].value.utf8.count == 36, UUID(uuidString: keys[0].value) != nil else {
             throw AuthHTTPFailure(status: .badRequest)
           }
@@ -254,6 +259,9 @@ struct AuthTransportMiddleware: ServerMiddleware {
             case Operations.StaffChangeShift.id: .shiftChange
             case Operations.StaffCancelShift.id: .shiftCancellation
             case Operations.StaffSetMemberName.id: .memberName
+            case Operations.SendBookingMessage.id: .bookingMessage
+            case Operations.StaffSendBookingMessage.id: .bookingReply
+            case Operations.StaffDismissBookingMessages.id: .bookingDismissal
             case Operations.StaffChangeProductPrice.id: .productPrice
             case Operations.StaffChangeProductSchedule.id: .productSchedule
             case Operations.StaffChangeProductSettings.id: .productSettings
@@ -275,7 +283,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
       var response = result.0
       if response.status.code >= 400 {
         let allowed = [400, 401, 403, 404, 413, 429, 503]
-        let conflicts = changesHold || registersWithKey || changesRevision || cancellation == .cancellationRequest
+        let conflicts = changesHold || sendsMessage || registersWithKey || changesRevision || cancellation == .cancellationRequest
           || (cancellation == .cancellationPreview && !staffCancellation) || cancellation == .facilityCancellation
         let status =
           allowed.contains(response.status.code) || (conflicts && response.status == .conflict)
@@ -360,6 +368,8 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
     case Operations.StaffListPriceChanges.id, Operations.StaffListScheduleChanges.id,
          Operations.StaffListSettingsChanges.id, Operations.StaffListShiftChanges.id: allowed = ["limit", "before"]
     case Operations.StaffGetProductSchedule.id: allowed = ["from", "through"]
+    case Operations.ListBookingMessages.id, Operations.StaffListBookingMessages.id: allowed = ["limit", "before", "after"]
+    case Operations.StaffListConversations.id: allowed = ["waiting", "limit", "after", "afterMessageAt"]
     default: allowed = []
     }
     let path = request.path ?? "/"
@@ -383,5 +393,10 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
     if operationID == Operations.StaffListShifts.id, names.contains("after") != names.contains("afterStartsAt") {
         throw AuthHTTPFailure(status: .badRequest)
     }
+    if operationID == Operations.StaffListConversations.id, names.contains("after") != names.contains("afterMessageAt") {
+        throw AuthHTTPFailure(status: .badRequest)
+    }
+    // The two directions have opposite orders.
+    if allowed == ["limit", "before", "after"], names.isSuperset(of: ["before", "after"]) { throw AuthHTTPFailure(status: .badRequest) }
     if operationID == Operations.StaffGetProductSchedule.id, names != allowed { throw AuthHTTPFailure(status: .badRequest) }
 }

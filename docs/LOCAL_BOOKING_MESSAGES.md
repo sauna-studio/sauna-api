@@ -1,6 +1,6 @@
 # 予約ごとの会話
 
-[#29](https://github.com/sauna-studio/sauna-api/issues/29) と [ADR-0061](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0061-booking-messages.md) に沿った、利用者と施設のスタッフの会話です。内部のサービスは `BookingMessageService` です。HTTP と画面はまだありません。
+[#29](https://github.com/sauna-studio/sauna-api/issues/29) と [ADR-0061](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0061-booking-messages.md) に沿った、利用者と施設のスタッフの会話です。内部のサービスは `BookingMessageService` で、[HTTP](#http) から使います。画面はまだありません。
 
 | 操作 | 実行できる人 |
 | --- | --- |
@@ -35,3 +35,21 @@
 一覧は最後のメッセージが新しい順です。続きの位置 `StaffConversationCursor` はマイクロ秒の整数で持ちます。`Date` では端数を失うことがあるためです。読む途中でメッセージが届いた会話は先頭へ移ります。
 
 本文は個人情報です。ログに書かず、画面では文字のまま示し、URL もリンクにしません。
+
+## HTTP
+
+項目の定義は[契約](../Sources/SaunaAPIContract/openapi.yaml)にあります。書き込みには `X-Sauna-CSRF` が必要です。
+
+| 操作 | 実行できる人 | 送るもの |
+| --- | --- | --- |
+| `GET /facilities/{facilityID}/reservations/{reservationID}/messages` | 予約した本人 | `before` か `after`、`limit`（50まで） |
+| `POST` 同じパス | 予約した本人 | `text` と `Idempotency-Key` |
+| `GET /staff/facilities/{facilityID}/conversations` | owner、manager、staff | `waiting`、`limit`、続きの `after` と `afterMessageAt` |
+| `GET /staff/facilities/{facilityID}/reservations/{reservationID}/messages` | owner、manager、staff | `before` か `after`、`limit` |
+| `POST` 同じパス | owner、manager、staff | `text`、画面で見た `seenNumber`、`Idempotency-Key` |
+| `POST` 同じパスに `/dismiss` | owner、manager、staff | `seenNumber` |
+
+- 送信の応答は、保存したメッセージの番号だけです。応答を失ったら、同じキーと本文で送り直してください。
+- `409` は、同じキーを別の本文か別の人が使った場合です。
+- `429` は、利用者の1時間の上限か、API 全体の短い時間の上限です。どちらも時間を空けて送り直します。
+- `dismiss` は番号を戻さないため、同じ内容で送り直しても安全です。

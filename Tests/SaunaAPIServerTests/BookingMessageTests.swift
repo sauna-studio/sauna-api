@@ -11,6 +11,38 @@ private func rejects<Value>(_ expected: InventoryError, _ operation: () async th
     catch { #expect(error as? InventoryError == expected) }
 }
 
+extension CartFixture {
+    /// A second booking without another visit through the cart.
+    func copyBooking(_ source: UUID, owner: UUID? = nil) async throws -> UUID {
+        let id = UUID(), hold = UUID(), quote = UUID(), owner = owner ?? base.customer.session.subject.userID
+        try await execute("""
+            INSERT INTO public.cart_quotes(facility_id,id,user_id,currency,total_minor,issued_at,expires_at)
+            SELECT facility_id,\(quote),\(owner),currency,total_minor,issued_at,expires_at
+            FROM public.cart_quotes WHERE facility_id=\(facility) ORDER BY id LIMIT 1
+            """)
+        try await execute("""
+            INSERT INTO public.inventory_holds(facility_id,id,user_id,request_id,quote_id,state,created_at,expires_at)
+            SELECT h.facility_id,\(hold),\(owner),\(UUID()),\(quote)::uuid,'expired',h.created_at,h.expires_at
+            FROM public.inventory_holds AS h JOIN public.reservation_holds AS r ON r.facility_id=h.facility_id AND r.hold_id=h.id
+            WHERE r.facility_id=\(facility) AND r.reservation_id=\(source)
+            """)
+        try await execute("""
+            INSERT INTO public.reservations(facility_id,id,user_id,status,currency,total_minor)
+            SELECT facility_id,\(id),\(owner),'expired',currency,total_minor FROM public.reservations WHERE facility_id=\(facility) AND id=\(source)
+            """)
+        try await execute("""
+            INSERT INTO public.reservation_items(facility_id,reservation_id,product_id,product_name_snapshot,quantity,unit_price_minor,starts_at,ends_at)
+            SELECT facility_id,\(id),product_id,product_name_snapshot,quantity,unit_price_minor,starts_at,ends_at
+            FROM public.reservation_items WHERE facility_id=\(facility) AND reservation_id=\(source)
+            """)
+        try await execute("""
+            INSERT INTO public.reservation_holds(facility_id,reservation_id,user_id,hold_id,reservation_status)
+            VALUES (\(facility),\(id),\(owner),\(hold),'expired')
+            """)
+        return id
+    }
+}
+
 private extension CartFixture {
     func booking(_ client: any TestClientProtocol) async throws -> UUID {
         let hold = try await hold(client)
@@ -51,36 +83,6 @@ private extension CartFixture {
     func list(waiting: Bool = false, after: StaffConversationCursor? = nil, limit: Int = 50, as grant: SessionGrant? = nil) async throws
         -> (conversations: [StaffConversation], next: StaffConversationCursor?) {
         try await messages(grant ?? base.staff).conversations(facilityID: facility, onlyWaiting: waiting, after: after, limit: limit)
-    }
-
-    /// A second booking without another visit through the cart.
-    func copyBooking(_ source: UUID, owner: UUID? = nil) async throws -> UUID {
-        let id = UUID(), hold = UUID(), quote = UUID(), owner = owner ?? base.customer.session.subject.userID
-        try await execute("""
-            INSERT INTO public.cart_quotes(facility_id,id,user_id,currency,total_minor,issued_at,expires_at)
-            SELECT facility_id,\(quote),\(owner),currency,total_minor,issued_at,expires_at
-            FROM public.cart_quotes WHERE facility_id=\(facility) ORDER BY id LIMIT 1
-            """)
-        try await execute("""
-            INSERT INTO public.inventory_holds(facility_id,id,user_id,request_id,quote_id,state,created_at,expires_at)
-            SELECT h.facility_id,\(hold),\(owner),\(UUID()),\(quote)::uuid,'expired',h.created_at,h.expires_at
-            FROM public.inventory_holds AS h JOIN public.reservation_holds AS r ON r.facility_id=h.facility_id AND r.hold_id=h.id
-            WHERE r.facility_id=\(facility) AND r.reservation_id=\(source)
-            """)
-        try await execute("""
-            INSERT INTO public.reservations(facility_id,id,user_id,status,currency,total_minor)
-            SELECT facility_id,\(id),\(owner),'expired',currency,total_minor FROM public.reservations WHERE facility_id=\(facility) AND id=\(source)
-            """)
-        try await execute("""
-            INSERT INTO public.reservation_items(facility_id,reservation_id,product_id,product_name_snapshot,quantity,unit_price_minor,starts_at,ends_at)
-            SELECT facility_id,\(id),product_id,product_name_snapshot,quantity,unit_price_minor,starts_at,ends_at
-            FROM public.reservation_items WHERE facility_id=\(facility) AND reservation_id=\(source)
-            """)
-        try await execute("""
-            INSERT INTO public.reservation_holds(facility_id,reservation_id,user_id,hold_id,reservation_status)
-            VALUES (\(facility),\(id),\(owner),\(hold),'expired')
-            """)
-        return id
     }
 
     func total(_ query: PostgresQuery) async throws -> Int {
@@ -239,7 +241,7 @@ struct BookingMessageTests {
             state = try await f.staffRead(id).conversation
             #expect(state.isWaiting && state.lastNumber == 4)
             let other = try await f.copyBooking(id)
-            await rejects(.notAvailable) { try await f.dismiss(other, seen: 1) }
+            await rejects(.invalidInput) { try await f.dismiss(other, seen: 1) }
         }
     }
 
