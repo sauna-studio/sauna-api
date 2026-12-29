@@ -29,10 +29,13 @@ extension CancellationScenarios {
         .init(facilityID: east, reservationID: id(1, number), requestID: id(3, number))
     }
 
+    /// The executable accepted this application over HTTP. Its refund continues from there.
+    static let acceptedByExecutable = 19
+
     private func prepared(_ number: Int) async throws -> CancellationRefundPlan {
         let request = application(number)
-        guard try await dispatch.prepare(request) == nil,
-              let accepted = try await submit(number, .accept(full)), accepted.amount == full else {
+        if number != Self.acceptedByExecutable, try await dispatch.prepare(request) != nil { throw LocalDatabaseError.unavailable }
+        guard let accepted = try await submit(number, .accept(full)), accepted.amount == full else {
             throw LocalDatabaseError.unavailable
         }
         async let first = dispatch.prepare(request)
@@ -248,7 +251,7 @@ extension CancellationScenarios {
         guard try await dispatch.prepare(application(6)) == nil else { throw LocalDatabaseError.unavailable }
         try await verifyConcurrentSend()
         try await verifyPostLoss()
-        try await verifyPermitLoss(19, at: .apply)
+        try await verifyPermitLoss(Self.acceptedByExecutable, at: .apply)
         try await verifyPermitLoss(21, at: .commit)
         try await verifyDispatchStops()
     }

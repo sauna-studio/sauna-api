@@ -34,6 +34,11 @@ struct SaunaAPICommand {
             guard !CustomerHistoryClient.isRequested(environment) || (enabled == "1" && expiryFacilityID == nil) else {
                 throw AuthenticationError.invalidInput
             }
+            // The history login could always accept cancellations. Reading alone must not turn that on.
+            let cancellation = environment["SAUNA_LOCAL_CANCELLATION"]
+            guard cancellation == nil || (cancellation == "1" && CustomerHistoryClient.isRequested(environment)) else {
+                throw AuthenticationError.invalidInput
+            }
             if enabled == "1" {
                 guard configuration.bindHost == "127.0.0.1" || configuration.bindHost == "::1" else { throw AuthenticationError.invalidInput }
                 let database = try LocalDatabaseConfiguration(environment: environment)
@@ -66,6 +71,7 @@ struct SaunaAPICommand {
                     configuration: configuration,
                     api: .init(authenticationClient: client, assertionClient: assertions, cartQuoteLifetimeSeconds: lifetime,
                                inventoryHoldLifetimeSeconds: holdLifetime, checkoutGateway: nil,
+                               cancellationConnection: cancellation == nil ? nil : history?.connection,
                                reservationHistory: history?.connection,
                                // The disposable history database lets the ordinary login change no holds.
                                offersHoldCancellation: history == nil),
@@ -79,7 +85,7 @@ struct SaunaAPICommand {
                         if let history { group.addTask { await history.pool.run() } }
                         defer { group.cancelAll() }
                         try await assertions?.verifyConnections()
-                        try await history?.verifyConnections()
+                        try await history?.verifyConnections(acceptingCancellations: cancellation != nil)
                         try await app.runService()
                     }
                 } else {

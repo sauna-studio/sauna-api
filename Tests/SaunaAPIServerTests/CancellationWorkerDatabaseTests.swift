@@ -67,6 +67,7 @@ struct CancellationWorkerDatabaseTests {
                         receiver: receiver, run: run, sessions: Array(sessions.prefix(30)),
                         staffSessions: Array(sessions.dropFirst(30)))
                     try await scenarios.verifyHistoryExecutable(customerFile: customerPath, historyFile: workerPath)
+                    try await scenarios.verifyCancellationExecutable(customerFile: customerPath, historyFile: workerPath)
                     try await scenarios.verify()
                     return true
                 }

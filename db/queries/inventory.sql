@@ -750,6 +750,13 @@ WHERE current_user=session_user AND current_user=sqlc.arg(login)::text
   AND CASE WHEN current_user='sauna_app' THEN true ELSE
       has_schema_privilege('customer_cancellation','USAGE')
       AND has_function_privilege('customer_cancellation.reservations(uuid,uuid,bytea,uuid,uuid,integer)','EXECUTE')
+      AND CASE WHEN sqlc.arg(accepting)::boolean THEN
+          has_function_privilege('customer_cancellation.preview(uuid,uuid,uuid,bytea)','EXECUTE')
+          AND has_function_privilege('customer_cancellation.accept(uuid,uuid,uuid,uuid,bytea,text,bigint,bigint)','EXECUTE')
+          AND has_function_privilege('customer_cancellation.outcome(uuid,uuid,uuid,uuid,bytea)','EXECUTE')
+          AND has_function_privilege('customer_cancellation.facility_preview(uuid,uuid,uuid,bytea)','EXECUTE')
+          AND has_function_privilege('customer_cancellation.facility_accept(uuid,uuid,uuid,uuid,bytea,text,text,bigint)','EXECUTE')
+          AND has_function_privilege('customer_cancellation.facility_outcome(uuid,uuid,uuid,uuid,bytea)','EXECUTE') ELSE true END
       AND NOT has_any_column_privilege('public.auth_sessions','SELECT,INSERT,UPDATE')
       AND NOT has_any_column_privilege('public.reservations','SELECT,INSERT,UPDATE')
       AND NOT has_any_column_privilege('public.checkout_attempts','SELECT,INSERT,UPDATE')
