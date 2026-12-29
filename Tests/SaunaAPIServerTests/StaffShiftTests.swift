@@ -174,7 +174,7 @@ struct StaffShiftTests {
             await rejects(.invalidInput) { try await f.register(hours(-2, -1, from: now)) }
             let running = try await f.register(hours(-2, 2, from: now))
             await rejects(.conflict) { try await f.change(running, hours(-1, 2, from: now)) }
-            await rejects(.conflict) { try await f.change(running, hours(-2, -1, from: now)) }
+            await rejects(.invalidInput) { try await f.change(running, hours(-2, -1, from: now)) }
             let longer = try await f.change(running, hours(-2, 3, from: now))
             #expect(longer.revision == 2)
             try await f.execute("UPDATE public.staff_shifts SET starts_at=starts_at-interval '6 hours',ends_at=ends_at-interval '6 hours' WHERE facility_id=\(f.facilityA) AND id=\(running.id)")

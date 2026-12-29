@@ -26,6 +26,8 @@ tags:
   description: Temporary inventory allocations for a customer quote.
 - name: InventoryBlocks
   description: Staff stops for equipment and temporary closures.
+- name: StaffShifts
+  description: Work and leave of facility staff. Personal data for members of the facility only.
 - name: Reservations
   description: Customer reservations for all items in a hold.
 - name: Checkout
@@ -1515,6 +1517,255 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/shifts:
+    get:
+      operationId: staffListShifts
+      tags: [StaffShifts]
+      summary: List work and leave that overlap a period
+      description: >-
+        Owners, managers and staff may read. The period covers at most 62 days. Cancelled entries are left
+        out. Staff see the entries of current members only, a colleague's leave without its category, and no
+        revision. Pass both values of next to continue. The position stays valid if that entry moves, but the
+        pages do not show one single moment. Unknown and foreign facilities share a fixed 404. Unknown and
+        duplicate query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: startsAt, in: query, required: true, schema: {$ref: '#/components/schemas/AvailabilityMinute'}}
+      - {name: endsAt, in: query, required: true, schema: {$ref: '#/components/schemas/AvailabilityMinute'}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+      - {name: after, in: query, required: false, schema: {type: string, format: uuid}}
+      - {name: afterStartsAt, in: query, required: false, schema: {$ref: '#/components/schemas/AvailabilityMinute'}}
+      responses:
+        '200':
+          description: One page of entries, ordered by start.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffShiftPage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+    post:
+      operationId: staffRegisterShift
+      tags: [StaffShifts]
+      summary: Register work or leave for a member
+      description: >-
+        Owners and managers only. The end must be in the future. Work covers at most 24 hours and leave at
+        most 93 days. Entries of one person in one facility never overlap. Entries in other facilities are
+        neither checked nor mentioned. Keep one Idempotency-Key per entry. A retry by the same person with the
+        same conditions returns the entry as it is now, even after a change or cancellation. Query parameters
+        and unknown, null or duplicate JSON keys are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StaffShiftRegistration'}
+      responses:
+        '200':
+          description: The registered entry, or the current state of the original for a retry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffShift'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: The time overlaps another entry of this person, or the key was already used by another person or with other conditions. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/shifts/{shiftID}:
+    put:
+      operationId: staffChangeShift
+      tags: [StaffShifts]
+      summary: Change the period or the leave category
+      description: >-
+        Owners and managers only. Send the revision from the last read. The person and the kind cannot change.
+        The new end must be in the future, or the reply is 400. Entries that are over cannot change, and the
+        start stays fixed once it has passed. Values that are already current return the same revision. After
+        a lost reply, read the recorded changes of the entry. The list leaves out cancelled entries and those
+        outside the period. Do not resend automatically. Query parameters, an Idempotency-Key and unknown,
+        null or duplicate JSON keys are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: shiftID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StaffShiftChangeRequest'}
+      responses:
+        '200':
+          description: The entry after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffShift'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: The revision is no longer current, the new period overlaps another entry, the entry is over or has begun, or its person left. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/shifts/{shiftID}/cancel:
+    post:
+      operationId: staffCancelShift
+      tags: [StaffShifts]
+      summary: Cancel an entry that is not over
+      description: >-
+        Owners and managers only. Send the revision from the last read. A cancellation cannot be undone.
+        Entries of a person who left can still be cancelled. After a lost reply, read the recorded changes of
+        the entry. A missing entry in the list does not prove the cancellation. Query parameters, an
+        Idempotency-Key and unknown or duplicate JSON keys are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: shiftID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StaffShiftCancellation'}
+      responses:
+        '200':
+          description: The cancelled entry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffShift'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: The revision is no longer current, or the entry is over or already cancelled. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/shifts/{shiftID}/changes:
+    get:
+      operationId: staffListShiftChanges
+      tags: [StaffShifts]
+      summary: List the recorded changes of an entry
+      description: >-
+        Owners and managers only. Newest first, including the registration. Each row is the entry after that
+        change. Pass next as before to read older rows. Unknown and duplicate query parameters and an
+        Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: shiftID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+      - {name: before, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 2147483647}}
+      responses:
+        '200':
+          description: One page of changes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffShiftChangePage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/members:
+    get:
+      operationId: staffListMembers
+      tags: [StaffShifts]
+      summary: List the current members and their work names
+      description: >-
+        Owners and managers only. The name is missing until somebody enters one. Pass next as after to
+        continue. Unknown and duplicate query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 100}}
+      - {name: after, in: query, required: false, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: One page of members, ordered by ID.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffMemberPage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/members/{personID}/name:
+    put:
+      operationId: staffSetMemberName
+      tags: [StaffShifts]
+      summary: Set a member's work name
+      description: >-
+        Owners and managers only. The name need not be the legal name. It is trimmed. After that it has 1 to
+        40 Unicode code points, so a variant kanji counts as two. It must not contain line breaks, control
+        characters or characters that show nothing. Send the nameRevision from the last read, or 0 without a
+        name. Earlier names are not kept. The same name returns the same revision. After a lost reply, read
+        the members again. Query parameters, an Idempotency-Key and unknown or duplicate JSON keys are
+        rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: personID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StaffMemberNameRequest'}
+      responses:
+        '200':
+          description: The member after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffMember'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: The revision is no longer current. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /staff/facilities/{facilityID}/products/{productID}/price:
     get:
       operationId: staffGetProductPrice
@@ -2959,6 +3210,111 @@ components:
         id: {type: string, format: uuid}
         name: {type: string, minLength: 1}
         role: {type: string, enum: [owner, manager, staff]}
+    StaffLeaveCategory:
+      type: string
+      enum: [paid, special, absence, other]
+    StaffShift:
+      type: object
+      additionalProperties: false
+      required: [id, personID, currentMember, kind, startsAt, endsAt, cancelled]
+      properties:
+        id: {type: string, format: uuid}
+        personID: {type: string, format: uuid}
+        name: {type: string, minLength: 1, maxLength: 40}
+        currentMember: {type: boolean, description: False once the person left the facility. Only owners and managers see such entries.}
+        kind: {type: string, enum: [work, leave]}
+        leaveCategory: {$ref: '#/components/schemas/StaffLeaveCategory'}
+        startsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        endsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        cancelled: {type: boolean}
+        revision: {type: integer, minimum: 1, maximum: 2147483647}
+      description: >-
+        name is missing until somebody enters one. leaveCategory is present for leave when the reader is an
+        owner, a manager or that person. revision is present for owners and managers only.
+    StaffShiftPosition:
+      type: object
+      additionalProperties: false
+      required: [after, afterStartsAt]
+      properties:
+        after: {type: string, format: uuid}
+        afterStartsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+    StaffShiftPage:
+      type: object
+      additionalProperties: false
+      required: [shifts]
+      properties:
+        shifts: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/StaffShift'}}
+        next: {$ref: '#/components/schemas/StaffShiftPosition'}
+    StaffShiftRegistration:
+      type: object
+      additionalProperties: false
+      description: leaveCategory is required for leave and rejected for work.
+      required: [personID, kind, startsAt, endsAt]
+      properties:
+        personID: {type: string, format: uuid}
+        kind: {type: string, enum: [work, leave]}
+        leaveCategory: {$ref: '#/components/schemas/StaffLeaveCategory'}
+        startsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        endsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+    StaffShiftChangeRequest:
+      type: object
+      additionalProperties: false
+      description: leaveCategory is required for leave and rejected for work.
+      required: [expectedRevision, startsAt, endsAt]
+      properties:
+        expectedRevision: {type: integer, minimum: 1, maximum: 2147483646}
+        leaveCategory: {$ref: '#/components/schemas/StaffLeaveCategory'}
+        startsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        endsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+    StaffShiftCancellation:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer, minimum: 1, maximum: 2147483646}
+    StaffShiftChange:
+      type: object
+      additionalProperties: false
+      required: [revision, changedBy, startsAt, endsAt, cancelled, recordedAt]
+      properties:
+        revision: {type: integer, minimum: 1, maximum: 2147483647}
+        changedBy: {type: string, format: uuid}
+        changedByName: {type: string, minLength: 1, maxLength: 40}
+        leaveCategory: {$ref: '#/components/schemas/StaffLeaveCategory'}
+        startsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        endsAt: {$ref: '#/components/schemas/AvailabilityMinute'}
+        cancelled: {type: boolean}
+        recordedAt: {$ref: '#/components/schemas/RecordedInstant'}
+    StaffShiftChangePage:
+      type: object
+      additionalProperties: false
+      required: [changes]
+      properties:
+        changes: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/StaffShiftChange'}}
+        next: {type: integer, minimum: 1, maximum: 2147483647}
+    StaffMember:
+      type: object
+      additionalProperties: false
+      required: [personID, role, nameRevision]
+      properties:
+        personID: {type: string, format: uuid}
+        role: {type: string, enum: [owner, manager, staff]}
+        name: {type: string, minLength: 1, maxLength: 40}
+        nameRevision: {type: integer, minimum: 0, maximum: 2147483647}
+    StaffMemberPage:
+      type: object
+      additionalProperties: false
+      required: [members]
+      properties:
+        members: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/StaffMember'}}
+        next: {type: string, format: uuid}
+    StaffMemberNameRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, name]
+      properties:
+        expectedRevision: {type: integer, minimum: 0, maximum: 2147483646}
+        name: {type: string, minLength: 1, maxLength: 200}
     StaffFacilityPage:
       type: object
       additionalProperties: false

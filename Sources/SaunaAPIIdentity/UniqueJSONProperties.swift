@@ -94,13 +94,14 @@ private struct UniqueJSONProperties {
 package enum AuthenticationTransportBody {
     case empty, finish, revocationOptions, cartQuote, inventoryHold, reservation, checkout
     case cancellationPreview, cancellationRequest, cancellationReceipt, facilityCancellation, inventoryBlock, productPrice, productSchedule, productSettings
+    case shiftRegistration, shiftChange, shiftCancellation, memberName
 }
 
 private let conditionFields = ["capacity", "minimumDurationMinutes", "maximumDurationMinutes", "minimumNights", "maximumNights"]
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
     let integers: [[String]] = switch shape {
-    case .productPrice: [["expectedRevision"]]
+    case .productPrice, .shiftChange, .shiftCancellation, .memberName: [["expectedRevision"]]
     case .productSchedule: [["expectedRevision"], ["rule", "slotMinutes"], ["rule", "checkInMinute"], ["rule", "checkOutMinute"],
                             ["days", "opensMinute"], ["days", "closesMinute"]]
     case .productSettings: [["expectedRevision"], ["expectedSale", "priceRevision"], ["expectedSale", "scheduleRevision"]]
@@ -139,6 +140,10 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
         }
         allowed = ["expectedRevision", "name", "conditions", "published", "expectedSale"]
     case .inventoryBlock: allowed = ["scope", "resourceID", "startsAt", "endsAt", "reason"]
+    case .shiftRegistration: allowed = ["personID", "kind", "leaveCategory", "startsAt", "endsAt"]
+    case .shiftChange: allowed = ["expectedRevision", "leaveCategory", "startsAt", "endsAt"]
+    case .shiftCancellation: allowed = ["expectedRevision"]
+    case .memberName: allowed = ["expectedRevision", "name"]
     case .checkout: allowed = ["reservationID"]
     case .reservation: allowed = ["holdID"]
     case .inventoryHold: allowed = ["quoteID"]
@@ -157,8 +162,13 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
         guard Set(object.keys) == allowed, object.values.allSatisfy({ $0 is String }) else {
             throw PasskeyVerificationError.invalidInput
         }
-    case .inventoryBlock:
-        // Codable would read a null resourceID as an omitted one.
+    case .shiftChange:
+        // Codable would read a null leaveCategory as an omitted one, which means work.
+        guard Set(object.keys).isSubset(of: allowed), !object.values.contains(where: { $0 is NSNull }) else {
+            throw PasskeyVerificationError.invalidInput
+        }
+    case .inventoryBlock, .shiftRegistration:
+        // Codable would read a null resourceID or leaveCategory as an omitted one.
         guard Set(object.keys).isSubset(of: allowed), object.values.allSatisfy({ $0 is String }) else {
             throw PasskeyVerificationError.invalidInput
         }
