@@ -18,6 +18,15 @@ struct StaffNameTests {
         }
     }
 
+    @Test func aPositionOutsideTheStoredDatesIsRefusedBeforeItReachesTheDatabase() throws {
+        for seconds in [946_684_800, 4_102_444_800, 253_402_300_740.0] {
+            #expect(try StaffShiftCursor(startsAt: Date(timeIntervalSince1970: seconds), id: UUID()).startsAt.timeIntervalSince1970 == seconds)
+        }
+        for seconds in [1e20, -1e20, .infinity, -.infinity, .nan, 946_684_740, 253_402_300_800, 4_102_444_801] {
+            #expect(throws: InventoryError.invalidInput) { try StaffShiftCursor(startsAt: Date(timeIntervalSince1970: seconds), id: UUID()) }
+        }
+    }
+
     @Test func limitsTheLengthOfWorkAndLeaveInWholeMinutes() throws {
         let start = Date(timeIntervalSince1970: 4_102_444_800)
         func plan(_ minutes: Double, _ category: StaffLeaveCategory? = nil, offset: Double = 0) throws -> StaffShiftPlan {

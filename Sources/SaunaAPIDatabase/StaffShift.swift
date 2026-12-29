@@ -37,7 +37,12 @@ public struct StaffShiftCursor: Sendable, Equatable {
     public let startsAt: Date
     public let id: UUID
 
-    public init(startsAt: Date, id: UUID) {
+    /// Entries start on whole minutes within these years. Converting other dates for the database could trap.
+    public init(startsAt: Date, id: UUID) throws {
+        let seconds = startsAt.timeIntervalSince1970
+        guard (946_684_800..<253_402_300_800).contains(seconds), seconds.remainder(dividingBy: 60) == 0 else {
+            throw InventoryError.invalidInput
+        }
         self.startsAt = startsAt
         self.id = id
     }
@@ -155,7 +160,7 @@ extension InventoryStore {
         let found = try await readShifts(facilityID: facilityID, interval: interval, after: after, limit: limit + 1)
         try await requireReader(facilityID)
         let listed = Array(found.prefix(limit))
-        return (listed, found.count > limit ? listed.last.map { .init(startsAt: $0.interval.startsAt, id: $0.id) } : nil)
+        return (listed, found.count > limit ? try listed.last.map { try .init(startsAt: $0.interval.startsAt, id: $0.id) } : nil)
     }
 
     func registerStaffShift(facilityID: UUID, personID: UUID, plan: StaffShiftPlan, requestID: UUID) async throws -> StaffShift {
