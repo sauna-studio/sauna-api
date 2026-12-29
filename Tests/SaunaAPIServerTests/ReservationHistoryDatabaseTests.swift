@@ -312,20 +312,7 @@ extension CancellationScenarios {
         try await verifyHistoryRevocation()
     }
 
-    private func cancelByFacility(_ number: Int) async throws {
-        let accepted = try await writer.withConnection { connection in
-            // The manager's own synthetic staff session. The staff HTTP does not exist yet.
-            try await CheckoutTransaction.query("""
-                SELECT 1 FROM customer_cancellation.facility_accept(\(east),\(id(1, number)),\(id(3, number)),
-                    \(id(2, 21)),sha256(convert_to('staff-21','UTF8')),'flood','JPY',1000)
-                """, on: connection).count
-        }
-        guard accepted == 1 else { throw LocalDatabaseError.unavailable }
-    }
-
     func verifyCancelledReservationHistory() async throws {
-        // This customer's own request was lost before it reached the database.
-        try await cancelByFacility(13)
         try await withHistory { http in
             try await http.expect(26, ["cancelled", "paid", "pending", "clear"])
             try await http.expect(6, ["cancelled", "paid", "not_required", "clear"])

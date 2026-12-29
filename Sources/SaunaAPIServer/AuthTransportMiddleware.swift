@@ -122,9 +122,10 @@ struct AuthTransportMiddleware: ServerMiddleware {
     }
     do {
       let cancellation: AuthenticationTransportBody? = switch operationID {
-      case Operations.PreviewReservationCancellation.id: .cancellationPreview
+      case Operations.PreviewReservationCancellation.id, Operations.StaffPreviewCancellation.id: .cancellationPreview
       case Operations.RequestReservationCancellation.id: .cancellationRequest
-      case Operations.GetReservationCancellationReceipt.id: .cancellationReceipt
+      case Operations.GetReservationCancellationReceipt.id, Operations.StaffGetCancellationReceipt.id: .cancellationReceipt
+      case Operations.StaffCancelBooking.id: .facilityCancellation
       default: nil
       }
       let registersBlock = operationID == Operations.StaffRegisterInventoryBlock.id
@@ -141,9 +142,10 @@ struct AuthTransportMiddleware: ServerMiddleware {
       let changesHold = createsHold || operationID == "createReservation"
         || operationID == "cancelInventoryHold" || operationID == "createCheckoutSession"
       let readsReservation = operationID == "listCustomerReservations" || operationID == "getCustomerReservation"
-      let requiresCartCSRF = changesHold || cancellation != nil || operationID == "createCartQuote"
+      let staffCancellation = cancellation != nil && operationID.hasPrefix("staff")
+      let requiresCartCSRF = changesHold || (cancellation != nil && !staffCancellation) || operationID == "createCartQuote"
       let customerCart = requiresCartCSRF || readsReservation || operationID == "getCartQuote"
-      if customerCart || changesBlock || changesProduct || readsPage || operationID == "staffListOfferings" || operationID == "staffGetOffering" {
+      if customerCart || staffCancellation || changesBlock || changesProduct || readsPage || operationID == "staffListOfferings" || operationID == "staffGetOffering" {
         try validateCatalogQuery(request, operationID: operationID)
       }
       let origins = request.headerFields.filter { $0.name == .origin }
@@ -177,13 +179,13 @@ struct AuthTransportMiddleware: ServerMiddleware {
       guard request.headerFields.filter({ $0.name == csrfName }).count <= 1 else {
         throw AuthHTTPFailure(status: .badRequest)
       }
-      if requiresCartCSRF || changesBlock || changesProduct, request.headerFields[csrfName] == nil {
+      if requiresCartCSRF || staffCancellation || changesBlock || changesProduct, request.headerFields[csrfName] == nil {
         throw AuthHTTPFailure(status: .unauthorized)
       }
       if createsHold || cancellation != nil || changesBlock || changesProduct || readsPage {
         let keyName = HTTPField.Name("Idempotency-Key")!
         let keys = request.headerFields.filter { $0.name == keyName }
-        if createsHold || registersBlock || cancellation == .cancellationRequest {
+        if createsHold || registersBlock || cancellation == .cancellationRequest || cancellation == .facilityCancellation {
           guard keys.count == 1, keys[0].value.utf8.count == 36, UUID(uuidString: keys[0].value) != nil else {
             throw AuthHTTPFailure(status: .badRequest)
           }
@@ -266,7 +268,8 @@ struct AuthTransportMiddleware: ServerMiddleware {
       var response = result.0
       if response.status.code >= 400 {
         let allowed = [400, 401, 403, 404, 413, 429, 503]
-        let conflicts = changesHold || registersBlock || changesProduct || cancellation == .cancellationPreview || cancellation == .cancellationRequest
+        let conflicts = changesHold || registersBlock || changesProduct || cancellation == .cancellationRequest
+          || (cancellation == .cancellationPreview && !staffCancellation) || cancellation == .facilityCancellation
         let status =
           allowed.contains(response.status.code) || (conflicts && response.status == .conflict)
           ? response.status

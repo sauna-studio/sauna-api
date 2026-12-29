@@ -117,7 +117,10 @@ query sauna_admin "$database" -c "BEGIN; SET LOCAL statement_timeout='10s';
     $(cat "$run_dir/scripts/fixtures/cancellation_requests.sql")
     $(cat "$run_dir/scripts/fixtures/reservation_history.sql")
     INSERT INTO public.facility_memberships(facility_id,user_id,role)
-        VALUES ('02000000-0000-4000-8000-000000000001','02000002-0000-4000-8000-000000000021','manager');
+        VALUES ('02000000-0000-4000-8000-000000000001','02000002-0000-4000-8000-000000000021','manager'),
+               ('02000000-0000-4000-8000-000000000001','02000002-0000-4000-8000-000000000013','owner'),
+               ('02000000-0000-4000-8000-000000000001','02000002-0000-4000-8000-000000000005','staff'),
+               ('02000000-0000-4000-8000-000000000002','02000002-0000-4000-8000-000000000018','manager');
     INSERT INTO public.cancellation_refund_roles(role_oid,role_name,facility_id,enabled)
         SELECT oid,rolname,'02000000-0000-4000-8000-000000000001',true FROM pg_roles WHERE rolname='sauna_dispatch_east';
     INSERT INTO public.cancellation_release_roles(role_oid,role_name,facility_id,enabled)
@@ -169,6 +172,8 @@ GRANT SELECT (user_id,credential_id,token_hash,origin,created_at,expires_at,revo
     ON public.auth_sessions TO sauna_app;
 GRANT SELECT (id,user_id,revoked_at), UPDATE (revoked_at) ON public.passkey_credentials TO sauna_app;
 GRANT SELECT (facility_id,id,user_id,status) ON public.reservations TO sauna_app;
+GRANT SELECT (id) ON public.facilities TO sauna_app;
+GRANT SELECT (facility_id,user_id,role,status) ON public.facility_memberships TO sauna_app;
 -- The existing receiver locks these four rows even for an exact redelivery.
 -- This fixture only exercises confirmed bookings, never a payment transition.
 GRANT SELECT (id), UPDATE (id) ON public.facilities TO sauna_delivery_test;
@@ -188,17 +193,18 @@ GRANT SELECT (event_id,facility_id,reservation_id,session_id,event_type,paid,pay
     INSERT (event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id)
     ON public.checkout_event_receipts TO sauna_delivery_test;
 CREATE TEMP TABLE fixture_sessions (
-    user_id uuid PRIMARY KEY, digest text NOT NULL UNIQUE CHECK (digest ~ '^[0-9a-f]{64}$')
+    user_id uuid, origin text, digest text NOT NULL UNIQUE CHECK (digest ~ '^[0-9a-f]{64}$'),
+    PRIMARY KEY (user_id,origin)
 ) ON COMMIT DROP;
 \copy fixture_sessions FROM 'session-digests'
 DO $body$
 BEGIN
     UPDATE public.auth_sessions s SET token_hash=decode(f.digest,'hex')
-        FROM fixture_sessions f WHERE f.user_id=s.user_id AND s.origin='http://localhost:5173';
-    IF (SELECT count(*) FROM fixture_sessions)<>28 OR EXISTS (
+        FROM fixture_sessions f WHERE f.user_id=s.user_id AND f.origin=s.origin;
+    IF (SELECT count(*) FROM fixture_sessions)<>56 OR EXISTS (
         SELECT FROM fixture_sessions f FULL JOIN
-            (SELECT user_id,token_hash FROM public.auth_sessions WHERE origin='http://localhost:5173') s
-            ON s.user_id=f.user_id AND s.token_hash=decode(f.digest,'hex')
+            (SELECT user_id,origin,token_hash FROM public.auth_sessions) s
+            ON s.user_id=f.user_id AND s.origin=f.origin AND s.token_hash=decode(f.digest,'hex')
         WHERE f.user_id IS NULL OR s.user_id IS NULL
     ) THEN RAISE EXCEPTION 'Incomplete synthetic sessions'; END IF;
 END;
@@ -289,7 +295,9 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
                 ('auth_sessions','UPDATE','revoked_at'),
                 ('passkey_credentials','SELECT','id user_id revoked_at'),
                 ('passkey_credentials','UPDATE','revoked_at'),
-                ('reservations','SELECT','facility_id id user_id status')
+                ('reservations','SELECT','facility_id id user_id status'),
+                ('facilities','SELECT','id'),
+                ('facility_memberships','SELECT','facility_id user_id role status')
             ) AS g(rel,priv,cols) WHERE current_user='sauna_app'
             UNION ALL
             SELECT rel,priv,unnest(string_to_array(cols,' ')) FROM (VALUES
@@ -433,11 +441,13 @@ def create_sessions(directory, private):
     sessions = directory / 'customer-sessions'
     digests = private / 'session-digests'
     with new_file(sessions) as host, new_file(digests) as guest:
-        for number in range(1, 29):
-            token = secrets.token_bytes(32)
-            host.write(token)
-            customer = f'02000002-0000-4000-8000-{number:012d}'
-            guest.write(f'{customer}\t{hashlib.sha256(token).hexdigest()}\n'.encode('ascii'))
+        # The customer sessions come first, then the staff sessions of the same people.
+        for origin in ('http://localhost:5173', 'http://localhost:5174'):
+            for number in range(1, 29):
+                token = secrets.token_bytes(32)
+                host.write(token)
+                person = f'02000002-0000-4000-8000-{number:012d}'
+                guest.write(f'{person}\t{origin}\t{hashlib.sha256(token).hexdigest()}\n'.encode('ascii'))
     return sessions, digests
 
 

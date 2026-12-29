@@ -794,6 +794,34 @@ FROM customer_cancellation.outcome(
     sqlc.arg(user_id)::uuid, sqlc.arg(token_hash)::bytea
 ) AS result;
 
+-- name: PreviewFacilityCancellation :many
+-- sqlc-swift-nullable: refund_minor,first_use,accepted_microseconds,by_facility,unblocked_claims
+SELECT result.state::text AS state, result.currency::text AS currency, result.total_minor::bigint AS total_minor,
+       result.refund_minor::bigint AS refund_minor, result.first_use::timestamptz AS first_use,
+       (extract(epoch FROM result.accepted_at::timestamptz)*1000000)::bigint AS accepted_microseconds,
+       result.by_facility::boolean AS by_facility, result.unblocked_claims::integer AS unblocked_claims
+FROM customer_cancellation.facility_preview(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid,
+    sqlc.arg(subject_id)::uuid, sqlc.arg(token_hash)::bytea
+) AS result;
+
+-- name: AcceptFacilityCancellation :many
+SELECT result.currency::text AS currency, result.refund_minor::bigint AS refund_minor, result.reason::text AS reason,
+       (extract(epoch FROM result.accepted_at::timestamptz)*1000000)::bigint AS accepted_microseconds
+FROM customer_cancellation.facility_accept(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid,
+    sqlc.arg(subject_id)::uuid, sqlc.arg(token_hash)::bytea, sqlc.arg(reason)::text,
+    sqlc.arg(currency)::text, sqlc.arg(refund_minor)::bigint
+) AS result;
+
+-- name: FacilityCancellationOutcome :many
+SELECT result.currency::text AS currency, result.refund_minor::bigint AS refund_minor, result.reason::text AS reason,
+       (extract(epoch FROM result.accepted_at::timestamptz)*1000000)::bigint AS accepted_microseconds
+FROM customer_cancellation.facility_outcome(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid,
+    sqlc.arg(subject_id)::uuid, sqlc.arg(token_hash)::bytea
+) AS result;
+
 -- name: PrepareCancellationRefund :many
 -- sqlc-swift-nullable: charge_digest
 SELECT result.refund_key::uuid AS refund_key, result.started_us::bigint AS started_microseconds,
@@ -940,6 +968,17 @@ SELECT f.id FROM public.facilities AS f
 WHERE f.id=sqlc.arg(facility_id)
   AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=f.id
     AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp());
+
+-- name: ManageableFacility :many
+SELECT f.id FROM public.facilities AS f
+WHERE f.id=sqlc.arg(facility_id)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS m WHERE m.facility_id=f.id
+    AND m.user_id=sqlc.arg(subject_id) AND m.status='active' AND m.role IN ('owner','manager'))
   AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
     ON key.id=s.credential_id AND key.user_id=s.user_id
     WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)

@@ -1,0 +1,87 @@
+"""The facility sees a booking's state and an acceptance, never the customer or a completed refund."""
+
+import unittest
+
+from jsonschema import Draft202012Validator, FormatChecker
+
+from validate_openapi import load_contract
+
+
+class FacilityCancellationContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.document = load_contract()
+        base = '/staff/facilities/{facilityID}/reservation-cancellations'
+        cls.routes = {suffix: cls.document['paths'][base + suffix] for suffix in ('/preview', '', '/receipt')}
+        cls.booking = {'reservationID': '00000000-0000-4000-8000-000000000001'}
+        cls.key = '00000000-0000-4000-b000-000000000002'
+        cls.accepted = '2027-04-03T01:00:00.000001Z'
+
+    def validator(self, schema):
+        return Draft202012Validator({'components': self.document['components'], **schema},
+                                    format_checker=FormatChecker())
+
+    def body(self, suffix):
+        return self.validator(self.routes[suffix]['post']['requestBody']['content']['application/json']['schema'])
+
+    def answer(self, suffix):
+        return self.validator(self.routes[suffix]['post']['responses']['200']['content']['application/json']['schema'])
+
+    def test_only_staff_with_csrf_can_use_these_posts(self):
+        names = {'/preview': 'staffPreviewCancellation', '': 'staffCancelBooking', '/receipt': 'staffGetCancellationReceipt'}
+        for suffix, path in self.routes.items():
+            self.assertEqual(set(path), {'post'})
+            operation = path['post']
+            self.assertEqual(operation['operationId'], names[suffix])
+            self.assertEqual(operation['security'], [{'StaffSession': []}])
+            fields = {'facilityID': 'path', 'Origin': 'header', 'X-Sauna-CSRF': 'header'}
+            if suffix == '':
+                fields['Idempotency-Key'] = 'header'
+            self.assertEqual({p['name']: p['in'] for p in operation['parameters']}, fields)
+            self.assertTrue(all(p['required'] for p in operation['parameters']))
+            origin = next(p for p in operation['parameters'] if p['name'] == 'Origin')
+            self.assertEqual(origin['schema']['enum'], ['http://localhost:5174'])
+            expected = {'200', '400', '401', '403', '404', '413', '429', '503'} | ({'409'} if suffix == '' else set())
+            self.assertEqual(set(operation['responses']), expected)
+
+    def test_a_decision_names_one_booking_a_known_reason_and_the_confirmed_amount(self):
+        decision = {**self.booking, 'reason': 'flood', 'currency': 'JPY', 'refundMinor': '1000'}
+        for suffix, valid in [('/preview', self.booking), ('', decision), ('/receipt', {**self.booking, 'requestID': self.key})]:
+            validator = self.body(suffix)
+            validator.validate(valid)
+            for name in valid:
+                self.assertFalse(validator.is_valid({k: v for k, v in valid.items() if k != name}))
+                self.assertFalse(validator.is_valid({**valid, name: None}))
+            self.assertFalse(validator.is_valid({**valid, 'feeMinor': '0'}))
+            self.assertFalse(validator.is_valid({**valid, 'userID': self.key}))
+        validator = self.body('')
+        for change in [dict(reason='storm'), dict(currency='jpy'), dict(refundMinor=1000), dict(refundMinor='-1')]:
+            self.assertFalse(validator.is_valid({**decision, **change}))
+
+    def test_a_preview_never_describes_the_customer_or_the_payment(self):
+        base = {'state': 'available', 'currency': 'JPY', 'totalMinor': '1000'}
+        validator = self.answer('/preview')
+        for state in ['unpaid', 'inactive', 'started', 'own_booking', 'needs_review']:
+            validator.validate({**base, 'state': state, 'firstUseAt': self.accepted})
+        validator.validate({**base, 'refundMinor': '1000', 'uncoveredAllocations': 0, 'firstUseAt': self.accepted})
+        validator.validate({**base, 'state': 'accepted', 'refundMinor': '0', 'acceptedAt': self.accepted, 'acceptedBy': 'customer'})
+        for name in base:
+            self.assertFalse(validator.is_valid({k: v for k, v in base.items() if k != name}))
+        for change in [dict(userID=self.key), dict(paymentID='pi_test'), dict(decidedBy=self.key), dict(reason='flood'),
+                       dict(state='refunded'), dict(uncoveredAllocations=-1), dict(acceptedBy=self.key)]:
+            self.assertFalse(validator.is_valid({**base, **change}), change)
+
+    def test_an_acceptance_is_not_reported_as_a_refund(self):
+        receipt = {'currency': 'JPY', 'refundMinor': '1000', 'reason': 'flood', 'acceptedAt': self.accepted}
+        for suffix in ['', '/receipt']:
+            validator = self.answer(suffix)
+            validator.validate(receipt)
+            for name in receipt:
+                self.assertFalse(validator.is_valid({k: v for k, v in receipt.items() if k != name}))
+            for change in [dict(refundedAt=self.accepted), dict(status='refunded'), dict(decidedBy=self.key)]:
+                self.assertFalse(validator.is_valid({**receipt, **change}))
+            self.assertIn('does not establish', self.routes[suffix]['post']['responses']['200']['description'])
+
+
+if __name__ == '__main__':
+    unittest.main()

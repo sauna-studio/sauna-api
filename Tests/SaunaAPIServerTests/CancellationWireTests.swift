@@ -84,4 +84,38 @@ struct CancellationWireTests {
             }
         }
     }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PGPASSWORD_FILE"] != nil,
+                   "Requires isolated PostgreSQL fixture database"))
+    func noCancellationConnectionStillChecksTheStaffMember() async throws {
+        try await withCart { fixture, client in
+            let booking = UUID(), application = UUID(), base = fixture.base
+            func post(_ suffix: String, _ headers: HTTPFields, _ payload: String, site: UUID) async throws -> Int {
+                try await client.execute(uri: "/staff/facilities/\(site)/reservation-cancellations" + suffix, method: .post,
+                                         headers: headers, body: ByteBuffer(string: payload)).status.code
+            }
+            for (suffix, payload, staff) in [
+                ("/preview", #"{"reservationID":"\#(booking)"}"#, 503),
+                ("", #"{"reservationID":"\#(booking)","reason":"flood","currency":"JPY","refundMinor":"1"}"#, 404),
+                ("/receipt", #"{"reservationID":"\#(booking)","requestID":"\#(application)"}"#, 503)
+            ] {
+                func headers(_ grant: SessionGrant) -> HTTPFields {
+                    var result = base.headers(grant)
+                    if suffix.isEmpty { result[HTTPField.Name("Idempotency-Key")!] = application.uuidString }
+                    return result
+                }
+                let manager = headers(base.manager), site = fixture.facility
+                var withoutCSRF = manager, withoutSession = manager
+                withoutCSRF[cartCSRF] = nil
+                withoutSession[.cookie] = nil
+                for (fields, place, expected) in [
+                    (manager, site, 503), (headers(base.staff), site, staff), (manager, UUID(), 404),
+                    (withoutCSRF, site, 401), (withoutSession, site, 401)
+                ] {
+                    let status = try await post(suffix, fields, payload, site: place)
+                    #expect(status == expected)
+                }
+            }
+        }
+    }
 }
