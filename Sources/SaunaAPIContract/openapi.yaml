@@ -2404,6 +2404,13 @@ components:
         needsReview:
           type: boolean
           description: Staff must check the records. A verified refund can still be shown as succeeded.
+        cancelledBy:
+          type: string
+          description: >-
+            Present only when the facility cancelled a confirmed booking. The whole
+            amount is then due to the customer, and refundStatus reports the progress.
+            Its absence does not show who cancelled the booking.
+          enum: [facility]
         actions:
           type: array
           description: >-

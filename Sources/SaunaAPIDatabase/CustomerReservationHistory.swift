@@ -21,17 +21,21 @@ package struct CustomerReservationRecord: Sendable, CustomStringConvertible, Cus
     package let payment: Payment
     package let refund: Refund
     package let needsReview: Bool
+    package let cancelledByFacility: Bool
     private let candidates: [Action]
 
     package var description: String { "CustomerReservationRecord(<redacted>)" }
     package var debugDescription: String { description }
 
     init(reservationID: UUID, holdID: UUID, createdAt: Date, terms: CheckoutTerms, status: String, payment: String,
-         refund: String, needsReview: Bool, checkoutAction: String, cancellationAction: String) throws {
+         refund: String, needsReview: Bool, checkoutAction: String, cancellationAction: String,
+         byFacility: Bool) throws {
         guard let status = Status(rawValue: status), let payment = Payment(rawValue: payment),
               let refund = Refund(rawValue: refund), terms.totalMinor >= 0 else { throw FacilityStoreError.unavailable }
         guard (status == .underReview) == (payment == .unknown),
-              needsReview || (status != .underReview && refund != .failed) else { throw FacilityStoreError.unavailable }
+              needsReview || (status != .underReview && refund != .failed),
+              // The facility always returns the whole amount of a paid booking.
+              !byFacility || (status == .cancelled && payment == .paid && refund != .none && refund != .notRequired) else { throw FacilityStoreError.unavailable }
         // The database selects the candidates. An unexpected pair means that
         // the installed functions differ from this build, so offer nothing.
         let checkout: Action? = switch (checkoutAction, status, payment) {
@@ -56,13 +60,15 @@ package struct CustomerReservationRecord: Sendable, CustomStringConvertible, Cus
         self.payment = payment
         self.refund = refund
         self.needsReview = needsReview
+        cancelledByFacility = byFacility
     }
 
     fileprivate init(_ row: InventoryQueries.CustomerReservationHistoryRow) throws {
         try self.init(reservationID: row.bookingID, holdID: row.holdID, createdAt: row.bookedAt,
             terms: CheckoutTerms(currency: row.currency, totalMinor: row.totalMinor, expiresAt: row.expiresAt),
             status: row.reservationState, payment: row.paymentState, refund: row.refundState,
-            needsReview: row.needsReview, checkoutAction: row.checkoutAction, cancellationAction: row.cancellationAction)
+            needsReview: row.needsReview, checkoutAction: row.checkoutAction, cancellationAction: row.cancellationAction,
+            byFacility: row.byFacility)
     }
 
     /// Resuming also depends on the terms: the gateway validates them before

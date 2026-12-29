@@ -79,7 +79,8 @@ extension ServiceAPI {
         let format = Date.ISO8601FormatStyle()
         return .init(reservationID: value.reservationID.uuidString, facilityID: facility.uuidString,
             holdID: value.holdID.uuidString, status: status, paymentStatus: payment, refundStatus: refund,
-            needsReview: value.needsReview, actions: actions, createdAt: format.format(value.createdAt),
+            needsReview: value.needsReview,
+            cancelledBy: value.cancelledByFacility ? .facility : nil, actions: actions, createdAt: format.format(value.createdAt),
             expiresAt: format.format(value.terms.expiresAt), currency: value.terms.currency,
             totalMinor: String(value.terms.totalMinor))
     }

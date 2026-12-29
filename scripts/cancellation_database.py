@@ -116,6 +116,8 @@ query sauna_admin "$database" -c "BEGIN; SET LOCAL statement_timeout='10s';
     $(cat "$run_dir/db/cancellation/004_dispatch_grants.sql")
     $(cat "$run_dir/scripts/fixtures/cancellation_requests.sql")
     $(cat "$run_dir/scripts/fixtures/reservation_history.sql")
+    INSERT INTO public.facility_memberships(facility_id,user_id,role)
+        VALUES ('02000000-0000-4000-8000-000000000001','02000002-0000-4000-8000-000000000021','manager');
     INSERT INTO public.cancellation_refund_roles(role_oid,role_name,facility_id,enabled)
         SELECT oid,rolname,'02000000-0000-4000-8000-000000000001',true FROM pg_roles WHERE rolname='sauna_dispatch_east';
     INSERT INTO public.cancellation_release_roles(role_oid,role_name,facility_id,enabled)

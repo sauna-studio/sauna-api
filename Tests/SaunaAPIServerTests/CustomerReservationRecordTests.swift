@@ -9,10 +9,11 @@ struct CustomerReservationRecordTests {
 
     private func record(_ status: String, _ payment: String, refund: String = "none", review: Bool = false,
                         checkout: String = "none", cancellation: String = "none",
-                        total: Int64 = 3200) throws -> CustomerReservationRecord {
+                        total: Int64 = 3200, byFacility: Bool = false) throws -> CustomerReservationRecord {
         try CustomerReservationRecord(reservationID: UUID(), holdID: UUID(), createdAt: deadline.addingTimeInterval(-900),
             terms: CheckoutTerms(currency: "JPY", totalMinor: total, expiresAt: deadline), status: status, payment: payment,
-            refund: refund, needsReview: review, checkoutAction: checkout, cancellationAction: cancellation)
+            refund: refund, needsReview: review, checkoutAction: checkout, cancellationAction: cancellation,
+            byFacility: byFacility)
     }
 
     private func stripe(at time: Double = 2_000_000_000) throws -> StripeCheckoutGateway {
@@ -68,6 +69,10 @@ struct CustomerReservationRecordTests {
             { try record("confirmed", "paid", total: -1) },
             { try record("under_review", "unknown") },
             { try record("under_review", "paid", review: true) },
+            { try record("confirmed", "paid", byFacility: true) },
+            { try record("cancelled", "not_started", byFacility: true) },
+            { try record("cancelled", "paid", refund: "not_required", byFacility: true) },
+            { try record("cancelled", "paid", byFacility: true) },
             { try record("confirmed", "unknown", review: true) },
             { try record("cancelled", "paid", refund: "failed") },
         ]
@@ -119,6 +124,14 @@ struct CustomerReservationRecordTests {
             #expect(wire["needsReview"] as? Bool == state.review)
             #expect(wire["actions"] as? [String] == [state.checkout, state.cancellation].compactMap { names[$0] })
             #expect(wire["totalMinor"] as? String == "3200")
+            #expect(wire["cancelledBy"] == nil)
+        }
+        for refund in ["pending", "succeeded", "failed"] {
+            let value = try record("cancelled", "paid", refund: refund, review: refund == "failed", byFacility: true)
+            let data = try JSONEncoder().encode(api.historyEntry(value, facility: facility))
+            let wire = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(wire["cancelledBy"] as? String == "facility")
+            #expect(wire["refundStatus"] as? String == refund)
         }
     }
 

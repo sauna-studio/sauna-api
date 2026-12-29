@@ -179,12 +179,12 @@ verify_cancellation_functions() {
                     p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
                     AND p.proargnames=ARRAY['requested','customer','proof','booking','anchor','page_size'] ||
                         ARRAY['booking_id','hold_id','booked_at','expires_at','currency','total_minor','reservation_state',
-                              'payment_state','refund_state','needs_review','checkout_action','cancellation_action','has_more','item_position',
+                              'payment_state','refund_state','needs_review','checkout_action','cancellation_action','by_facility','has_more','item_position',
                               'product_id','product_name','starts_at','ends_at','quantity','unit_price_minor']
                     AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) ||
                         ARRAY['uuid','uuid','timestamptz','timestamptz','text','bigint','text','text','text','boolean',
-                              'text','text','boolean','integer','uuid','text','timestamptz','timestamptz','integer','bigint']::regtype[]::oid[]
-                    AND p.proargmodes::text='{i,i,i,i,i,i,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t}'
+                              'text','text','boolean','boolean','integer','uuid','text','timestamptz','timestamptz','integer','bigint']::regtype[]::oid[]
+                    AND p.proargmodes::text='{i,i,i,i,i,i,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t}'
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
                         ORDER BY oid)
@@ -192,12 +192,12 @@ verify_cancellation_functions() {
                     NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND p.prorettype='record'::regtype
                     AND p.proargnames=ARRAY['requested','customer','proof','booking','anchor','page_size','instant'] ||
                         ARRAY['booking_id','hold_id','booked_at','expires_at','currency','total_minor','reservation_state',
-                              'payment_state','refund_state','needs_review','checkout_action','cancellation_action','has_more','item_position',
+                              'payment_state','refund_state','needs_review','checkout_action','cancellation_action','by_facility','has_more','item_position',
                               'product_id','product_name','starts_at','ends_at','quantity','unit_price_minor']
                     AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) ||
                         ARRAY['uuid','uuid','timestamptz','timestamptz','text','bigint','text','text','text','boolean',
-                              'text','text','boolean','integer','uuid','text','timestamptz','timestamptz','integer','bigint']::regtype[]::oid[]
-                    AND p.proargmodes::text='{i,i,i,i,i,i,i,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t}'
+                              'text','text','boolean','boolean','integer','uuid','text','timestamptz','timestamptz','integer','bigint']::regtype[]::oid[]
+                    AND p.proargmodes::text='{i,i,i,i,i,i,i,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t,t}'
                     AND a.grantees=ARRAY[p.proowner]
                 WHEN p.oid='customer_cancellation.history_lines(uuid,uuid,uuid,bigint)'::regprocedure THEN
                     NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND p.prorettype='record'::regtype

@@ -130,6 +130,7 @@ class ReservationContractTests(unittest.TestCase):
         for empty in ({'reservations': []}, {'scope': 'history', 'reservations': []}):
             page.validate(empty)
         page.validate({'scope': 'history', 'reservations': [entry] * 20, 'nextBefore': identifier})
+        page.validate({'scope': 'history', 'reservations': [dict(entry, cancelledBy='facility')]})
         detail.validate({'scope': 'history', 'reservation': entry, 'items': [line]})
         self.assertFalse(page.is_valid({'reservations': [entry]}))
         self.assertFalse(detail.is_valid({'reservation': entry, 'items': [line]}))
@@ -138,7 +139,8 @@ class ReservationContractTests(unittest.TestCase):
             self.assertFalse(page.is_valid({'scope': 'history', 'reservations': [
                 {k: v for k, v in entry.items() if k != key}]}), key)
         for patch in [dict(userID=identifier), dict(paymentID='pi_test'), dict(sessionID='cs_test'),
-                      dict(refundID='re_test'), dict(status='draft'), dict(paymentStatus='refunded'),
+                      dict(refundID='re_test'), dict(cancelledBy='customer'), dict(cancelledBy=None),
+                      dict(decidedBy=identifier), dict(closureReason='flood'), dict(status='draft'), dict(paymentStatus='refunded'),
                       dict(refundStatus='unknown'), dict(needsReview='false'), dict(actions=['pay']),
                       dict(actions=['cancel_hold', 'cancel_hold']), dict(totalMinor=1), dict(totalMinor='-1')]:
             invalid = {**entry, **patch}

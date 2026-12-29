@@ -130,6 +130,10 @@ settle_decision 60 sauna_dispatch_west sauna_release_west
 facility_case 57 46
 assert_result "$login" "$decide" "$agreed"
 assert_result sauna_admin "SELECT count(*) FROM public.reservation_cancellations WHERE $for_booking AND decided_by='$staff_id'" 1
+facility_case 47 46
+assert_result "$login" "$decide" "$agreed"
+read_dispatch sauna_dispatch_east "sha256(convert_to('facility-47','UTF8'))"
+assert_result sauna_dispatch_east "SELECT cancellation_refund.stop($stop_args,'dispute')" t
 
 # Only one side can cancel, in either order.
 facility_case 50
@@ -216,6 +220,13 @@ assert_result "$login" "$look" 'own_booking|JPY|1000|||'
 assert_result "$login" "$decide" ''
 acting 46
 assert_result "$login" "$decide" "$agreed"
+# The payment service reports that this refund failed. The seats stay held.
+digest="sha256(convert_to('facility-45','UTF8'))"
+read_dispatch sauna_dispatch_east "$digest"
+observation_args="$stop_args,$digest,'JPY',1000"
+assert_result sauna_dispatch_east "$authorize" t
+assert_result sauna_dispatch_east "$(observation re_facility_45 failed)" stopped
+assert_result sauna_admin "$live" 2
 
 # A visit that began, a missing or undecided rule, no confirmation and a contradiction.
 for entry in 7:started 3:needs_review 4:needs_review 8:needs_review 10:needs_review 11:needs_review 24:needs_review 28:needs_review; do
