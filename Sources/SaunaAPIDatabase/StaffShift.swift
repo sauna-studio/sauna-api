@@ -175,8 +175,7 @@ extension InventoryStore {
             }
             return try await staffShift(facilityID: facilityID, id: prior.shiftID)
         }
-        guard let clock = try await query(CatalogQueries.cartClock()).collect().first,
-              try CatalogQueries.CartClockRow(row: clock).sampledAt < plan.interval.endsAt else { throw InventoryError.invalidInput }
+        try await requireFuture(plan.interval.endsAt)
         let id = UUID()
         let rows = try await query(FacilityQueries.registerStaffShift(requestID: requestID, subjectID: subjectID, shiftID: id,
             kind: plan.leaveCategory == nil ? "work" : "leave", startsAt: plan.interval.startsAt, endsAt: plan.interval.endsAt,
@@ -194,6 +193,7 @@ extension InventoryStore {
         }
         let unchanged: Bool = if case .leave(let category) = current.kind { category == plan.leaveCategory } else { true }
         guard !unchanged || current.interval != plan.interval else { return current }
+        try await requireFuture(plan.interval.endsAt)
         let rows = try await query(FacilityQueries.changeStaffShift(expectedRevision: revision, subjectID: subjectID,
             startsAt: plan.interval.startsAt, endsAt: plan.interval.endsAt, leaveCategory: plan.leaveCategory?.rawValue,
             facilityID: facilityID, shiftID: id, sessionHash: sessionHash, origin: origin))
@@ -238,6 +238,12 @@ extension InventoryStore {
         let current = try await staffShift(facilityID: facilityID, id: id)
         guard current.revision == revision, !current.isCancelled else { throw InventoryError.conflict }
         return current
+    }
+
+    /// The write checks this again.
+    private func requireFuture(_ end: Date) async throws {
+        guard let clock = try await query(CatalogQueries.cartClock()).collect().first,
+              try CatalogQueries.CartClockRow(row: clock).sampledAt < end else { throw InventoryError.invalidInput }
     }
 
     /// An unchanged entry is over, has begun, or belongs to a person who left.
