@@ -99,7 +99,7 @@ class FacilityCancellationContractTests(unittest.TestCase):
 
     def test_a_listed_refund_names_its_problem_but_no_person_or_payment(self):
         entry = {**self.booking, 'acceptedAt': self.accepted, 'acceptedBy': 'facility', 'firstUseAt': self.accepted,
-                 'currency': 'JPY', 'totalMinor': '1000', 'refundMinor': '1000', 'refundStatus': 'pending'}
+                 'paidAt': self.accepted, 'currency': 'JPY', 'totalMinor': '1000', 'refundMinor': '1000', 'refundStatus': 'pending'}
         validator = self.validator({'$ref': '#/components/schemas/StaffCancellation'})
         validator.validate(entry)
         validator.validate({**entry, 'refundStatus': 'succeeded', 'refundedAt': self.accepted, 'attention': 'dispute'})

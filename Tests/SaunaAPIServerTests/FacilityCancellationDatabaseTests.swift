@@ -82,10 +82,10 @@ private struct FacilityCancellationHTTP {
         ]
         for (number, status, attention, side) in expected {
             guard let entry = all.entries[fixture.id(1, number).uuidString], entry["refundStatus"] == status, entry["attention"] == attention,
-                  entry["acceptedBy"] == side, (entry["refundedAt"] != nil) == (status == "succeeded"), entry["totalMinor"] == "1000",
+                  entry["acceptedBy"] == side, (entry["refundedAt"] != nil) == (status == "succeeded"), entry["totalMinor"] == "1000", entry["paidAt"]! < entry["acceptedAt"]!,
                   entry["refundMinor"] == (status == "not_required" ? "0" : "1000"),
                   Set(entry.keys).subtracting(["attention", "refundedAt"]) == ["reservationID", "acceptedAt", "acceptedBy", "firstUseAt",
-                                                                               "currency", "totalMinor", "refundMinor", "refundStatus"] else {
+                                                                               "paidAt", "currency", "totalMinor", "refundMinor", "refundStatus"] else {
                 throw LocalDatabaseError.unavailable
             }
         }

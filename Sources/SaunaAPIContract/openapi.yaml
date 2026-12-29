@@ -2990,19 +2990,24 @@ components:
     StaffCancellation:
       type: object
       additionalProperties: false
-      required: [reservationID, acceptedAt, acceptedBy, firstUseAt, currency, totalMinor, refundMinor, refundStatus]
+      description: >-
+        paidAt and totalMinor help to find the payment at the provider. They do not identify it, because
+        another payment can have the same amount and time.
+      required: [reservationID, acceptedAt, acceptedBy, firstUseAt, paidAt, currency, totalMinor, refundMinor, refundStatus]
       properties:
         reservationID: {type: string, format: uuid}
         acceptedAt: {$ref: '#/components/schemas/RecordedInstant'}
         acceptedBy: {type: string, enum: [customer, facility]}
         firstUseAt: {$ref: '#/components/schemas/RecordedInstant'}
+        paidAt: {$ref: '#/components/schemas/RecordedInstant'}
         currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
         totalMinor: {$ref: '#/components/schemas/CartAmountMinor'}
         refundMinor: {$ref: '#/components/schemas/CartAmountMinor'}
         refundStatus:
           type: string
           description: >-
-            What was recorded about the refund. succeeded remains after a later dispute or failure, so
+            What was recorded about the refund, which is not checked again after a success. A later
+            failure or dispute may stay unknown. succeeded remains even if one is recorded, so
             never show it without attention. Only succeeded has refundedAt.
           enum: [not_required, pending, succeeded, failed]
         attention:

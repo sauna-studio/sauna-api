@@ -837,7 +837,8 @@ SELECT result.booking_id::uuid AS booking_id,
        result.by_facility::boolean AS by_facility, result.first_use::timestamptz AS first_use, result.currency::text AS currency,
        result.total_minor::bigint AS total_minor, result.refund_minor::bigint AS refund_minor,
        result.refund_state::text AS refund_state, result.attention::text AS attention,
-       (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds
+       (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
+       result.paid_at::timestamptz AS paid_at
 FROM customer_cancellation.facility_refunds(
     sqlc.arg(facility_id)::uuid, sqlc.arg(subject_id)::uuid, sqlc.arg(token_hash)::bytea, sqlc.arg(only_attention)::boolean,
     'epoch'::timestamptz+sqlc.narg(after_microseconds)::bigint*'1 microsecond'::interval,

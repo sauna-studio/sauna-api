@@ -6,7 +6,8 @@ CREATE OR REPLACE FUNCTION customer_cancellation.facility_refunds(
 )
 RETURNS TABLE (
     booking_id uuid, accepted_at timestamptz, by_facility boolean, first_use timestamptz, currency text,
-    total_minor bigint, refund_minor bigint, refund_state text, attention text, resolved_at timestamptz
+    total_minor bigint, refund_minor bigint, refund_state text, attention text, resolved_at timestamptz,
+    paid_at timestamptz
 )
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $refunds$
@@ -35,7 +36,7 @@ BEGIN
         -- Whether a booking needs attention is known only after reading all of its records.
         LIMIT CASE WHEN only_attention THEN NULL ELSE page_size END
     ), records AS (
-        SELECT c.*,t.instant,z.result,z.resolved_at,d.authorized_at,
+        SELECT c.*,t.instant,z.result,z.resolved_at,d.authorized_at,p.paid_at,
                customer_cancellation.payment_clear(requested,c.reservation_id,a.payment_id,d.authorized_at IS NOT NULL)
                    IS TRUE AS clear,
                EXISTS (SELECT FROM public.cancellation_refund_stops AS x
@@ -48,6 +49,9 @@ BEGIN
                               WHERE h.facility_id=requested AND h.reservation_id=c.reservation_id
                                 AND h.kind='dispute_observed') AS disputed
         FROM candidates AS c CROSS JOIN clock AS t
+        -- An acceptance always refers to this one confirmation.
+        JOIN public.checkout_confirmation_history AS p ON p.facility_id=requested
+          AND p.reservation_id=c.reservation_id AND p.kind='confirmed'
         LEFT JOIN public.checkout_attempts AS a ON a.facility_id=requested AND a.reservation_id=c.reservation_id
         LEFT JOIN public.cancellation_refund_dispatches AS d ON d.facility_id=requested
           AND d.reservation_id=c.reservation_id AND d.request_id=c.request_id
@@ -72,7 +76,7 @@ BEGIN
         FROM states AS s
     )
     SELECT s.reservation_id,s.accepted_at,s.decided_by IS NOT NULL,s.first_use_at,s.currency,s.total_minor,s.refund_minor,
-           s.state,s.reason,CASE WHEN s.state='succeeded' THEN s.resolved_at END
+           s.state,s.reason,CASE WHEN s.state='succeeded' THEN s.resolved_at END,s.paid_at
     FROM reasons AS s
     WHERE NOT only_attention OR s.reason IS NOT NULL
     ORDER BY s.accepted_at DESC,s.reservation_id DESC LIMIT page_size;

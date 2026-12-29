@@ -14,6 +14,8 @@ package struct FacilityRefund: Sendable, Equatable, CustomStringConvertible, Cus
     package let position: FacilityRefundCursor
     package let byFacility: Bool
     package let firstUse: Date
+    /// Finds the payment at the provider, together with the amount.
+    package let paidAt: Date
     package let currency: String
     package let totalMinor, refundMinor: Int64
     package let state: State
@@ -39,6 +41,7 @@ package struct FacilityRefund: Sendable, Equatable, CustomStringConvertible, Cus
         position = try .init(microseconds: row.acceptedMicroseconds, reservationID: row.bookingID)
         byFacility = row.byFacility
         firstUse = row.firstUse
+        paidAt = row.paidAt
         currency = row.currency
         totalMinor = row.totalMinor
         refundMinor = row.refundMinor

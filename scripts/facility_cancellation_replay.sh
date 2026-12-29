@@ -292,6 +292,7 @@ facility_case 57
 assert_result sauna_admin "SELECT count(*)>7 FROM public.reservation_cancellations WHERE facility_id='$site'" t
 # Exactly the cancellations of this facility.
 listed_bookings=$(query "$login" -c "SELECT booking_id FROM $everything ORDER BY booking_id")
+assert_result sauna_admin "SELECT paid_at FROM public.checkout_attempts WHERE $for_booking" "$(query "$login" -c "SELECT paid_at FROM $everything WHERE booking_id='$booking'")"
 [[ -n $listed_bookings ]]
 assert_result sauna_admin "SELECT reservation_id FROM public.reservation_cancellations WHERE facility_id='$site' ORDER BY reservation_id" "$listed_bookings"
 assert_result "$login" "SELECT count(*)=(SELECT count(*) FROM $everything WHERE attention IS NOT NULL) FROM $unsettled" t

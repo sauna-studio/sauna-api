@@ -76,7 +76,7 @@ extension ServiceAPI {
         }
         var result = Components.Schemas.StaffCancellation(reservationID: refund.position.reservationID.uuidString,
             acceptedAt: try CancellationWire.acceptedAt(refund.position.microseconds), acceptedBy: refund.byFacility ? .facility : .customer,
-            firstUseAt: try recordedInstant(refund.firstUse), currency: refund.currency, totalMinor: String(refund.totalMinor),
+            firstUseAt: try recordedInstant(refund.firstUse), paidAt: try recordedInstant(refund.paidAt), currency: refund.currency, totalMinor: String(refund.totalMinor),
             refundMinor: String(refund.refundMinor), refundStatus: .pending, attention: attention)
         switch refund.state {
         case .notRequired: result.refundStatus = .notRequired

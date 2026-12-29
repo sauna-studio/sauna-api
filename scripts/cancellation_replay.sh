@@ -238,9 +238,9 @@ verify_cancellation_functions() {
                     p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
                     AND p.proargnames=ARRAY['requested','staff','proof','only_attention','after_accepted','after_booking','page_size',
                         'booking_id','accepted_at','by_facility','first_use','currency','total_minor','refund_minor',
-                        'refund_state','attention','resolved_at']
+                        'refund_state','attention','resolved_at','paid_at']
                     AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) ||
-                        ARRAY['uuid','timestamptz','boolean','timestamptz','text','bigint','bigint','text','text','timestamptz']::regtype[]::oid[]
+                        ARRAY['uuid','timestamptz','boolean','timestamptz','text','bigint','bigint','text','text','timestamptz','timestamptz']::regtype[]::oid[]
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
                         ORDER BY oid)
