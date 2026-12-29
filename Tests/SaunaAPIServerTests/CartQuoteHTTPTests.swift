@@ -79,6 +79,8 @@ struct CartFixture: Sendable {
             WITH removed AS (DELETE FROM public.refund_bindings WHERE facility_id=\(facility))
             DELETE FROM public.checkout_attempts WHERE facility_id=\(facility)
             """)
+        try await execute("DELETE FROM public.booking_messages WHERE facility_id=\(facility)")
+        try await execute("DELETE FROM public.booking_conversations WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.reservation_item_positions WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.reservation_holds WHERE facility_id=\(facility)")
         try await execute("DELETE FROM public.reservation_items WHERE facility_id=\(facility)")

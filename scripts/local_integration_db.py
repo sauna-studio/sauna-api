@@ -153,6 +153,12 @@ GRANT SELECT ON public.facility_staff_names, public.staff_shifts, public.staff_s
 GRANT INSERT (facility_id, user_id, name, updated_by), UPDATE (name, revision, updated_by, updated_at) ON public.facility_staff_names TO sauna_app;
 GRANT INSERT (facility_id, id, user_id, kind, starts_at, ends_at, leave_category), UPDATE (starts_at, ends_at, leave_category, cancelled_at) ON public.staff_shifts TO sauna_app;
 GRANT INSERT (facility_id, shift_id, revision, request_id, user_id, starts_at, ends_at, leave_category, cancelled) ON public.staff_shift_changes TO sauna_app;
+REVOKE ALL ON public.booking_conversations, public.booking_messages FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, last_number, last_customer_number, handled_number, last_message_at, dismissed_by, dismissed_at) ON public.booking_conversations FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, number, request_id, sender_id, from_customer, body, sent_at) ON public.booking_messages FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.booking_conversations, public.booking_messages TO sauna_app;
+GRANT INSERT (facility_id, reservation_id), UPDATE (last_number, last_customer_number, handled_number, last_message_at, dismissed_by, dismissed_at) ON public.booking_conversations TO sauna_app;
+GRANT INSERT (facility_id, reservation_id, number, request_id, sender_id, from_customer, body, sent_at) ON public.booking_messages TO sauna_app;
 REVOKE ALL ON public.product_sales_rules, public.product_openings FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, product_id, kind, slot_minutes, check_in_minute, check_out_minute) ON public.product_sales_rules FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, product_id, opens_at, closes_at) ON public.product_openings FROM PUBLIC, sauna_app;
@@ -307,6 +313,7 @@ if [[ "$audit" == fixture ]]; then
                      public.inventory_blocks TO sauna_app;
                  GRANT DELETE ON public.inventory_block_registrations, public.inventory_block_releases, public.product_price_changes TO sauna_app;
                  GRANT DELETE ON public.facility_staff_names, public.staff_shifts, public.staff_shift_changes TO sauna_app;
+                 GRANT DELETE ON public.booking_conversations, public.booking_messages TO sauna_app;
                  GRANT DELETE ON public.product_schedule_changes, public.product_rule_changes, public.product_day_changes,
                      public.product_settings_changes TO sauna_app;' >> "$run_dir/grants.log" 2>&1
 fi

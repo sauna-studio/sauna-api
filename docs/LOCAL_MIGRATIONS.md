@@ -453,3 +453,17 @@ GitHub job containerではcheckoutされたworkspaceと実行userのownerが異�
 - 施設の行への外部キーは設けません。仮押さえが施設の行をロックしている間も、予定を書き込めるようにするためです。
 
 表示名、予定、休暇の区分はスタッフの個人情報です。保持期間が決まるまで（[#36](https://github.com/sauna-studio/sauna-api/issues/36)）、本番のデータを入れないでください。[権限と制約の試験](../db/tests/026_staff_shifts.sql) は通常の接続で実行します。
+
+## 予約ごとの会話
+
+[#29](https://github.com/sauna-studio/sauna-api/issues/29) の移行は、[ADR-0061](https://github.com/sauna-studio/sauna-docs/blob/main/docs/adr/0061-booking-messages.md) に沿って2つの表を加えるだけです。既存の表は変えません。
+
+| 表 | 通常の接続に許す操作 |
+| --- | --- |
+| `booking_conversations` 会話の要約 | 参照、施設と予約の ID の追加、番号・時刻・「返信不要」の印の更新 |
+| `booking_messages` メッセージ | 参照と追加だけ |
+
+- 予約への外部キーは会話の表にだけあります。予約の行のロックを待つのは、会話を作る最初のメッセージだけです。
+- 本文は1〜1,000文字で、改行以外の制御文字を拒否します。文字の向きを変える記号と、見える文字のない本文は、アプリが拒否します。
+
+本文は利用者とスタッフの個人情報です。保持期間が決まるまで（[#36](https://github.com/sauna-studio/sauna-api/issues/36)）、本番のデータを入れないでください。[権限と制約の試験](../db/tests/027_booking_messages.sql) は通常の接続で実行します。

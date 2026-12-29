@@ -515,6 +515,32 @@ class MigrationPolicyTests(unittest.TestCase):
         self.assertEqual([line.strip() for line in fixture.splitlines() if 'public.' + shifts in line],
                          [f'GRANT DELETE ON {listed} TO sauna_app;'])
 
+    def test_booking_messages_are_append_only(self):
+        with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
+            migrations.grant_app()
+        restricted, fixture = integration.START.split('if [[ "$audit" == fixture ]]; then')
+        replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()
+        conversations, messages = tables = migrations.MESSAGE_TABLES
+        self.assertEqual(tables, ('booking_conversations', 'booking_messages'))
+        listed = ', '.join('public.' + name for name in tables)
+        booking = 'facility_id, reservation_id'
+        summary = 'last_number, last_customer_number, handled_number, last_message_at, dismissed_by, dismissed_at'
+        record = f'{booking}, number, request_id, sender_id, from_customer, body, sent_at'
+        expected = [
+            f'REVOKE ALL ON {listed} FROM PUBLIC, sauna_app;',
+            f'REVOKE ALL ({booking}, {summary}) ON public.{conversations} FROM PUBLIC, sauna_app;',
+            f'REVOKE ALL ({record}) ON public.{messages} FROM PUBLIC, sauna_app;',
+            f'GRANT SELECT ON {listed} TO sauna_app;',
+            f'GRANT INSERT ({booking}), UPDATE ({summary}) ON public.{conversations} TO sauna_app;',
+            f'GRANT INSERT ({record}) ON public.{messages} TO sauna_app;',
+        ]
+        for name, script in [('forward', query.call_args.args[0]), ('replay', replay), ('integration', restricted)]:
+            with self.subTest(name=name):
+                lines = [line.strip() for line in script.splitlines() if any('public.' + table in line for table in tables)]
+                self.assertEqual(lines, expected)
+        self.assertEqual([line.strip() for line in fixture.splitlines() if 'public.' + messages in line],
+                         [f'GRANT DELETE ON {listed} TO sauna_app;'])
+
     def test_workspace_link_history_is_append_only_and_verification_is_separate(self):
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
             migrations.grant_app()
