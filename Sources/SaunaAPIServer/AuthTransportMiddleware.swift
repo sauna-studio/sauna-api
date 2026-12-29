@@ -142,6 +142,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
         || operationID == Operations.StaffListShifts.id || operationID == Operations.StaffListShiftChanges.id
         || operationID == Operations.StaffListMembers.id || readsMessages
         || operationID == Operations.StaffListConversations.id || operationID == Operations.StaffListBookingMessages.id
+        || operationID == Operations.StaffListCancellations.id
       let changesRevision = operationID == Operations.StaffChangeProductPrice.id || operationID == Operations.StaffChangeProductSchedule.id
         || operationID == Operations.StaffChangeProductSettings.id || operationID == Operations.StaffChangeShift.id
         || operationID == Operations.StaffCancelShift.id || operationID == Operations.StaffSetMemberName.id
@@ -370,6 +371,7 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
     case Operations.StaffGetProductSchedule.id: allowed = ["from", "through"]
     case Operations.ListBookingMessages.id, Operations.StaffListBookingMessages.id: allowed = ["limit", "before", "after"]
     case Operations.StaffListConversations.id: allowed = ["waiting", "limit", "after", "afterMessageAt"]
+    case Operations.StaffListCancellations.id: allowed = ["attention", "limit", "after", "afterAcceptedAt"]
     default: allowed = []
     }
     let path = request.path ?? "/"
@@ -394,6 +396,9 @@ private func validateCatalogQuery(_ request: HTTPRequest, operationID: String) t
         throw AuthHTTPFailure(status: .badRequest)
     }
     if operationID == Operations.StaffListConversations.id, names.contains("after") != names.contains("afterMessageAt") {
+        throw AuthHTTPFailure(status: .badRequest)
+    }
+    if operationID == Operations.StaffListCancellations.id, names.contains("after") != names.contains("afterAcceptedAt") {
         throw AuthHTTPFailure(status: .badRequest)
     }
     // The two directions have opposite orders.

@@ -1,4 +1,4 @@
-"""The facility sees a booking's state and an acceptance, never the customer or a completed refund."""
+"""The facility sees bookings, acceptances and refunds, never the customer or a payment identifier."""
 
 import unittest
 
@@ -30,7 +30,7 @@ class FacilityCancellationContractTests(unittest.TestCase):
     def test_only_staff_with_csrf_can_use_these_posts(self):
         names = {'/preview': 'staffPreviewCancellation', '': 'staffCancelBooking', '/receipt': 'staffGetCancellationReceipt'}
         for suffix, path in self.routes.items():
-            self.assertEqual(set(path), {'post'})
+            self.assertEqual(set(path), {'get', 'post'} if suffix == '' else {'post'})
             operation = path['post']
             self.assertEqual(operation['operationId'], names[suffix])
             self.assertEqual(operation['security'], [{'StaffSession': []}])
@@ -81,6 +81,33 @@ class FacilityCancellationContractTests(unittest.TestCase):
             for change in [dict(refundedAt=self.accepted), dict(status='refunded'), dict(decidedBy=self.key)]:
                 self.assertFalse(validator.is_valid({**receipt, **change}))
             self.assertIn('does not establish', self.routes[suffix]['post']['responses']['200']['description'])
+
+
+    def test_staff_read_refunds_without_csrf_and_continue_from_a_whole_position(self):
+        operation = self.routes['']['get']
+        self.assertEqual(operation['operationId'], 'staffListCancellations')
+        self.assertEqual(operation['security'], [{'StaffSession': []}])
+        parameters = {p['name']: p for p in operation['parameters']}
+        self.assertEqual(set(parameters), {'facilityID', 'Origin', 'attention', 'limit', 'after', 'afterAcceptedAt'})
+        self.assertEqual({name for name, p in parameters.items() if p['required']}, {'facilityID', 'Origin'})
+        self.assertEqual(set(operation['responses']), {'200', '400', '401', '403', '404', '413', '429', '503'})
+        position = {'after': self.key, 'afterAcceptedAt': self.accepted}
+        validator = self.validator({'$ref': '#/components/schemas/StaffCancellationPosition'})
+        validator.validate(position)
+        for name in position:
+            self.assertFalse(validator.is_valid({k: v for k, v in position.items() if k != name}))
+
+    def test_a_listed_refund_names_its_problem_but_no_person_or_payment(self):
+        entry = {**self.booking, 'acceptedAt': self.accepted, 'acceptedBy': 'facility', 'firstUseAt': self.accepted,
+                 'paidAt': self.accepted, 'currency': 'JPY', 'totalMinor': '1000', 'refundMinor': '1000', 'refundStatus': 'pending'}
+        validator = self.validator({'$ref': '#/components/schemas/StaffCancellation'})
+        validator.validate(entry)
+        validator.validate({**entry, 'refundStatus': 'succeeded', 'refundedAt': self.accepted, 'attention': 'dispute'})
+        for name in entry:
+            self.assertFalse(validator.is_valid({k: v for k, v in entry.items() if k != name}))
+        for change in [dict(userID=self.key), dict(decidedBy=self.key), dict(refundID='re_test'), dict(paymentID='pi_test'),
+                       dict(requestID=self.key), dict(refundStatus='stopped'), dict(attention='other_refund'), dict(attention=None)]:
+            self.assertFalse(validator.is_valid({**entry, **change}), change)
 
 
 if __name__ == '__main__':

@@ -1443,6 +1443,38 @@ paths:
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /staff/facilities/{facilityID}/reservation-cancellations:
+    get:
+      operationId: staffListCancellations
+      tags: [Reservations]
+      summary: List accepted cancellations and their refunds, latest first
+      description: >-
+        Owners, managers and staff may read, whoever cancelled. With attention=true only cancellations that
+        somebody has to look at. Pass both values of next to continue. Refunds change on their own, so pages
+        do not show one single moment. The customer, the person who decided and all payment identifiers are
+        never included. Unknown and foreign facilities share a fixed 404. Unknown and duplicate query
+        parameters and an Idempotency-Key are rejected. The executable returns 503 without a configured
+        cancellation connection.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: attention, in: query, required: false, schema: {type: boolean, default: false}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 50, default: 50}}
+      - {name: after, in: query, required: false, schema: {type: string, format: uuid}}
+      - {name: afterAcceptedAt, in: query, required: false, schema: {$ref: '#/components/schemas/RecordedInstant'}}
+      responses:
+        '200':
+          description: One page of accepted cancellations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffCancellationPage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
     post:
       operationId: staffCancelBooking
       tags: [Reservations]
@@ -2955,6 +2987,51 @@ components:
         reason: {$ref: '#/components/schemas/InventoryBlockReason'}
         currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
         refundMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+    StaffCancellation:
+      type: object
+      additionalProperties: false
+      description: >-
+        paidAt and totalMinor help to find the payment at the provider. They do not identify it, because
+        another payment can have the same amount and time.
+      required: [reservationID, acceptedAt, acceptedBy, firstUseAt, paidAt, currency, totalMinor, refundMinor, refundStatus]
+      properties:
+        reservationID: {type: string, format: uuid}
+        acceptedAt: {$ref: '#/components/schemas/RecordedInstant'}
+        acceptedBy: {type: string, enum: [customer, facility]}
+        firstUseAt: {$ref: '#/components/schemas/RecordedInstant'}
+        paidAt: {$ref: '#/components/schemas/RecordedInstant'}
+        currency: {type: string, minLength: 3, maxLength: 3, pattern: '^[A-Z]{3}$'}
+        totalMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        refundMinor: {$ref: '#/components/schemas/CartAmountMinor'}
+        refundStatus:
+          type: string
+          description: >-
+            What was recorded about the refund, which is not checked again after a success. A later
+            failure or dispute may stay unknown. succeeded remains even if one is recorded, so
+            never show it without attention. Only succeeded has refundedAt.
+          enum: [not_required, pending, succeeded, failed]
+        attention:
+          type: string
+          description: >-
+            Present when somebody has to look at the payment. No automatic step resolves failed, dispute and
+            needs_review. needs_review covers another refund or payment and records that contradict each
+            other. delayed means that the refund is not confirmed 24 hours after the acceptance.
+          enum: [failed, dispute, needs_review, delayed]
+        refundedAt: {$ref: '#/components/schemas/RecordedInstant'}
+    StaffCancellationPosition:
+      type: object
+      additionalProperties: false
+      required: [after, afterAcceptedAt]
+      properties:
+        after: {type: string, format: uuid}
+        afterAcceptedAt: {$ref: '#/components/schemas/RecordedInstant'}
+    StaffCancellationPage:
+      type: object
+      additionalProperties: false
+      required: [cancellations]
+      properties:
+        cancellations: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/StaffCancellation'}}
+        next: {$ref: '#/components/schemas/StaffCancellationPosition'}
     FacilityCancellationReceipt:
       type: object
       additionalProperties: false
