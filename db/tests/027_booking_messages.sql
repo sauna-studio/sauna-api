@@ -54,10 +54,10 @@ BEGIN
         (2, 1, 1, person, NULL, 'booking_conversation_times_valid'),
         (2, 1, 1, NULL, t0, 'booking_conversation_times_valid'),
         (2, 1, 1, person, 'infinity', 'booking_conversation_times_valid')
-    ) AS v(latest, customer, handled, by, at, expected) LOOP
+    ) AS v(latest, customer, handled, marked_by, marked_at, expected) LOOP
         BEGIN
             UPDATE public.booking_conversations SET last_number=bad.latest, last_customer_number=bad.customer,
-                handled_number=bad.handled, dismissed_by=bad.by, dismissed_at=bad.at WHERE reservation_id=booking;
+                handled_number=bad.handled, dismissed_by=bad.marked_by, dismissed_at=bad.marked_at WHERE reservation_id=booking;
             RAISE EXCEPTION 'Unexpected summary, expected %', bad.expected;
         EXCEPTION WHEN check_violation THEN
             GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
