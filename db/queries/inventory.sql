@@ -901,6 +901,13 @@ FROM cancellation_release.refunded_outcome(
     sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid
 ) AS result;
 
+-- name: PendingRefunds :many
+SELECT result.reservation_id::uuid AS reservation_id, result.request_id::uuid AS request_id
+FROM cancellation_refund.pending(
+    sqlc.arg(facility_id)::uuid, sqlc.narg(after_reservation)::uuid, sqlc.arg(page_size)::integer
+) AS result
+ORDER BY result.reservation_id;
+
 -- name: PendingReleases :many
 SELECT result.reservation_id::uuid AS reservation_id, result.request_id::uuid AS request_id, result.refunded::boolean AS refunded
 FROM cancellation_release.pending(

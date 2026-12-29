@@ -61,10 +61,27 @@ struct StripeResponse: Sendable, CustomStringConvertible, CustomDebugStringConve
 }
 
 protocol StripeTransport: Sendable {
+    /// One silent request must not hold up every other refund or a shutdown.
+    var requestTimeout: Duration { get }
+    /// Has to return soon after its task is cancelled. The timeout depends on that.
     func send(_ request: StripeRequest) async throws -> StripeResponse
 }
 
 extension StripeTransport {
+    var requestTimeout: Duration { .seconds(30) }
+
+    /// A timed out POST may still have arrived. Its caller has to look for the result and must not repeat it.
+    private func sendInTime(_ request: StripeRequest) async throws -> StripeResponse {
+        let limit = requestTimeout
+        return try await withThrowingTaskGroup(of: StripeResponse.self) { tasks in
+            tasks.addTask { try await send(request) }
+            tasks.addTask { try await Task.sleep(for: limit); throw InventoryError.unavailable }
+            defer { tasks.cancelAll() }
+            guard let response = try await tasks.next() else { throw InventoryError.unavailable }
+            return response
+        }
+    }
+
     func decode<Response: Decodable & Sendable>(
         _ request: StripeRequest, as type: Response.Type, maximumBytes: Int = 65_536,
         unsignedIntegersAt paths: [[String]]
@@ -77,7 +94,7 @@ extension StripeTransport {
     ) async throws -> StripeResponse {
         do {
             try Task.checkCancellation()
-            let response = try await send(request)
+            let response = try await sendInTime(request)
             try Task.checkCancellation()
             guard response.status == 200 else { throw InventoryError.unavailable }
             try rejectDuplicateJSONProperties(response.body, maximumBytes: maximumBytes, unsignedIntegersAt: paths)

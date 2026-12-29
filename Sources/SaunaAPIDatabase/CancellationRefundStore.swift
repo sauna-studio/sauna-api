@@ -8,6 +8,24 @@ struct CancellationRefundStore: CancellationRefundRecording, CustomStringConvert
     var description: String { "CancellationRefundStore(<redacted>)" }
     var debugDescription: String { description }
 
+    /// Refunds without a recorded success or stop, in booking order. Being listed permits nothing.
+    func pending(after reservationID: UUID?, limit: Int) async throws -> [CancellationRefundRequest] {
+        do {
+            return try await authenticationDeadline {
+                try await authenticationConnection(client) { connection in
+                    try await CheckoutTransaction.query(InventoryQueries.pendingRefunds(facilityID: facilityID,
+                        afterReservation: reservationID, pageSize: limit), on: connection).map { source in
+                        let row = try InventoryQueries.PendingRefundsRow(row: source)
+                        return CancellationRefundRequest(facilityID: facilityID, reservationID: row.reservationID, requestID: row.requestID)
+                    }
+                }
+            }
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw InventoryError.unavailable
+        }
+    }
+
     func prepare(_ request: CancellationRefundRequest) async throws -> CancellationRefundPreparation? {
         try await execute(request, query: {
             try InventoryQueries.prepareCancellationRefund(facilityID: request.facilityID,

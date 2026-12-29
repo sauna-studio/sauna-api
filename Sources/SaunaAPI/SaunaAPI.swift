@@ -60,7 +60,7 @@ struct SaunaAPICommand {
                         store: InventoryExpiryStore(client: client, facilityID: expiryFacilityID)
                     ))
                 }
-                if let release { localServices.append(CancellationReleaseScheduler(runner: release.runner)) }
+                if let release { localServices.append(CancellationScheduler(releases: release.runner)) }
                 if employmentMode != nil {
                     // Limit synthetic outcomes before leasing; choosing an outcome
                     // after a global claim could delay checks for other enrollments.

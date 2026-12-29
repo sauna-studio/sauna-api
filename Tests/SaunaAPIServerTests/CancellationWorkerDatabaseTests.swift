@@ -202,6 +202,7 @@ struct CancellationScenarios: Sendable {
                 try await denied("SET ROLE sauna_dispatch_east", on: connection)
                 try await denied(InventoryQueries.prepareCancellationRefund(facilityID: east,
                     reservationID: id(1, 1), requestID: id(3, 1)), on: connection)
+                try await denied(InventoryQueries.pendingRefunds(facilityID: east, afterReservation: nil, pageSize: 1), on: connection)
             }
         }
         for client in [sender, observer] {
@@ -216,6 +217,7 @@ struct CancellationScenarios: Sendable {
                 try await denied("SELECT cancellation_refund.require_facility(\(east))", on: connection)
                 try await denied(InventoryQueries.prepareCancellationRefund(facilityID: west,
                     reservationID: id(1, 18), requestID: id(3, 18)), on: connection)
+                try await denied(InventoryQueries.pendingRefunds(facilityID: west, afterReservation: nil, pageSize: 1), on: connection)
             }
         }
     }

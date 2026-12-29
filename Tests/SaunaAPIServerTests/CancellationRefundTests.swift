@@ -206,20 +206,56 @@ struct CancellationRefundTests {
 
 extension CancellationRefundTests {
     @Test(.timeLimit(.minutes(1)))
-    func aCancellationAfterThePermitCommitCannotHandOffTheRightToPost() async throws {
+    func aCancellationAfterThePermitCommitStillSendsOnceAndSavesItsID() async throws {
         let target = plan()
         let store = RefundLedger(target, permit: .cancelAfterCommit)
-        let transport = fixture(preflight + preflight)
+        let transport = fixture(preflight + [.body(.refund("succeeded"))] + knownSuccess)
         let worker = try coordinator(store, transport)
         let running = Task { try await worker.process(target.request) }
         for await _ in store.committed.stream {}
         running.cancel()
+        store.pair.continuation.finish()
+        // The send completes. The lookup after it does not start.
         await #expect(throws: CancellationError.self) { try await running.value }
-        #expect(try await worker.process(target.request) == .awaitingEvidence)
+        #expect(await store.id == "re_Ksample")
+        #expect(await transport.requests.count == preflight.count + 1)
+        #expect(try await worker.process(target.request) == .recorded(.succeeded))
         #expect(await store.issued == 1)
         #expect(await store.attempts == 1)
-        let reads = await transport.requests.allSatisfy { $0.method == .get }
-        #expect(reads)
+        #expect(await transport.requests.filter { $0.method == .post }.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aCancellationBeforeThePermitLeavesItUnused() async throws {
+        let target = plan()
+        let store = RefundLedger(target)
+        let transport = fixture(preflight)
+        let fetching = AsyncStream<Void>.makeStream(), cancelled = AsyncStream<Void>.makeStream()
+        await transport.whenFetchingIntent {
+            fetching.continuation.finish()
+            // Ends when this task is cancelled.
+            for await _ in cancelled.stream {}
+        }
+        let worker = try coordinator(store, transport)
+        let running = Task { try await worker.process(target.request) }
+        for await _ in fetching.stream {}
+        running.cancel()
+        await #expect(throws: CancellationError.self) { try await running.value }
+        #expect(await transport.requests.count == 3)
+        #expect(await store.attempts == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aSilentRequestTimesOutWithoutStoppingTheCaller() async throws {
+        struct Silent: StripeTransport {
+            let requestTimeout = Duration.milliseconds(20)
+            func send(_ request: StripeRequest) async throws -> StripeResponse {
+                try await Task.sleep(for: .seconds(3600))
+                throw StripeRefundFixture.Failure.unexpected
+            }
+        }
+        await expectUnavailable { _ = try await Silent().validatedResponse(StripeRequest(get: "/v1/refunds"), unsignedIntegersAt: []) }
+        #expect(!Task.isCancelled)
     }
 
     @Test func neitherARollbackNorAnUnknownPermitCommitAllowsAPost() async throws {
