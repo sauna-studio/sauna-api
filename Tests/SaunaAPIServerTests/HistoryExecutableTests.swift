@@ -36,13 +36,13 @@ extension CancellationScenarios {
         process.waitUntilExit()
     }
 
-    private func send(_ path: String, customer: Int, port: Int, body: String? = nil, key: UUID? = nil,
+    private func send(_ path: String, customer: Int, port: Int, body: String? = nil, key: UUID? = nil, asStaff: Bool = false,
                       using session: URLSession) async throws -> (status: Int, body: [String: Any]) {
         guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { throw LocalDatabaseError.unavailable }
-        let auth = try token(customer)
+        let auth = try asStaff ? staffToken(customer) : token(customer)
         var request = URLRequest(url: url)
-        request.setValue("http://localhost:5173", forHTTPHeaderField: "Origin")
-        request.setValue("__Host-sauna-customer-session=" + auth.encoded, forHTTPHeaderField: "Cookie")
+        request.setValue(asStaff ? "http://localhost:5174" : "http://localhost:5173", forHTTPHeaderField: "Origin")
+        request.setValue("__Host-sauna-\(asStaff ? "staff" : "customer")-session=" + auth.encoded, forHTTPHeaderField: "Cookie")
         if let body {
             request.httpMethod = "POST"
             request.httpBody = Data(body.utf8)
@@ -106,6 +106,62 @@ extension CancellationScenarios {
         try await waitForExit(process)
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
             throw LocalDatabaseError.unavailable
+        }
+    }
+
+    /// The refund scenarios continue with the first booking. No other scenario cancels the second one.
+    func verifyCancellationExecutable(customerFile: String, historyFile: String) async throws {
+        let accepting = ["SAUNA_LOCAL_CANCELLATION": "1"]
+        let port = Int.random(in: 49152...65535)
+        let process = try start(environment(port: port, customerFile: customerFile, historyFile: historyFile, changes: accepting))
+        defer { stop(process) }
+        let session = makeProbeSession()
+        defer { session.invalidateAndCancel() }
+        guard let health = URL(string: "http://127.0.0.1:\(port)/health") else { throw LocalDatabaseError.unavailable }
+        try await waitForReadiness(
+            childState: { process.isRunning ? .running : .exited(status: process.terminationStatus) },
+            probe: { (try? await session.data(from: health)).map { ($0.1 as? HTTPURLResponse)?.statusCode == 200 } ?? false }
+        )
+        func post(_ path: String, _ person: Int, _ body: String, key: UUID? = nil, asStaff: Bool = false,
+                  site: UUID? = nil) async throws -> (status: Int, body: [String: Any]) {
+            try await send((asStaff ? "/staff" : "") + "/facilities/\(site ?? east)/reservation-cancellations" + path,
+                           customer: person, port: port, body: body, key: key, asStaff: asStaff, using: session)
+        }
+        let own = Self.acceptedByExecutable, decided = 10, manager = 21, western = 18
+        let detail = try await send("/facilities/\(east)/reservations/\(id(1, own))?scope=history", customer: own, port: port, using: session)
+        guard (detail.body["reservation"] as? [String: Any])?["actions"] as? [String] == ["preview_cancellation"] else {
+            throw LocalDatabaseError.unavailable
+        }
+
+        let application = #"{"reservationID":"\#(id(1, own))","currency":"JPY","feeMinor":"0","refundMinor":"1000"}"#
+        let previewed = try await post("/preview", own, #"{"reservationID":"\#(id(1, own))"}"#)
+        let accepted = try await post("", own, application, key: id(3, own))
+        let repeated = try await post("", own, application, key: id(3, own))
+        guard previewed.status == 200, previewed.body["refundMinor"] as? String == "1000", accepted.status == 200, repeated.status == 200,
+              let time = accepted.body["acceptedAt"] as? String, repeated.body["acceptedAt"] as? String == time else {
+            throw LocalDatabaseError.unavailable
+        }
+
+        let question = #"{"reservationID":"\#(id(1, decided))"}"#
+        let decision = #"{"reservationID":"\#(id(1, decided))","reason":"flood","currency":"JPY","refundMinor":"1000"}"#
+        // A manager elsewhere, then their own facility, which this process does not serve, as staff and as a customer.
+        let refused = [
+            try await post("", western, decision, key: id(3, decided), asStaff: true).status,
+            try await post("/preview", western, #"{"reservationID":"\#(id(1, western))"}"#, asStaff: true, site: west).status,
+            try await post("/preview", western, #"{"reservationID":"\#(id(1, western))"}"#, site: west).status,
+        ]
+        let open = try await post("/preview", manager, question, asStaff: true)
+        let closed = try await post("", manager, decision, key: id(3, decided), asStaff: true)
+        let after = try await post("/preview", manager, question, asStaff: true)
+        guard refused == [404, 503, 404], open.body["state"] as? String == "available", closed.status == 200,
+              after.body["state"] as? String == "accepted", after.body["acceptedBy"] as? String == "facility",
+              try await submit(own, .outcome) != nil else { throw LocalDatabaseError.unavailable }
+        process.terminate()
+        try await waitForExit(process)
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else { throw LocalDatabaseError.unavailable }
+
+        for value in ["0", "", "true"] {
+            try await verifyRefusedStart(["SAUNA_LOCAL_CANCELLATION": value], customerFile: customerFile, historyFile: historyFile)
         }
     }
 

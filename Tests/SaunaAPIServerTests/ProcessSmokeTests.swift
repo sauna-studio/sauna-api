@@ -149,6 +149,9 @@ extension WorkspaceEmploymentSchedulerTests {
         ["SAUNA_HISTORY_FACILITY_ID": "02000000-0000-4000-8000-000000000001", "SAUNA_LOCAL_AUTH": "1",
          "SAUNA_LOCAL_EXPIRY_FACILITY_ID": "02000000-0000-4000-8000-000000000001",
          "PGDATABASE": "sauna_cancellation_worker_test", "PGPORT": "55433"],
+        // Accepting cancellations needs the complete history connection.
+        ["SAUNA_LOCAL_CANCELLATION": "1"],
+        ["SAUNA_LOCAL_CANCELLATION": "1", "SAUNA_LOCAL_AUTH": "1", "PGDATABASE": "sauna_atlas_replay", "PGPORT": "55433"],
     ])
     func unsafeLocalWorkerOrHistoryConfigurationExits(environment: [String: String]) async throws {
         let process = Process()

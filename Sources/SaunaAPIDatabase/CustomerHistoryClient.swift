@@ -3,7 +3,7 @@ package import PostgresNIO
 import SaunaAPIIdentity
 
 /// One facility's dedicated login, limited to the disposable cancellation database.
-/// The login is shared with cancellation requests. Only the API keeps them disabled.
+/// The login is shared with cancellation requests. The executable passes them on only when it is told to.
 package struct CustomerHistoryClient: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     enum Setting: String, CaseIterable {
         case passwordFile = "SAUNA_HISTORY_PASSWORD_FILE"
@@ -35,12 +35,12 @@ package struct CustomerHistoryClient: Sendable, CustomStringConvertible, CustomD
         Setting.allCases.contains { environment[$0.rawValue] != nil }
     }
 
-    package func verifyConnections() async throws {
+    package func verifyConnections(acceptingCancellations: Bool = false) async throws {
         try await authenticationDeadline {
             for (client, login) in [(application, "sauna_app"), (pool, Self.login)] {
                 try await authenticationConnection(client) { connection in
                     let rows = try await CheckoutTransaction.query(InventoryQueries.checkCustomerHistoryConnection(
-                        login: login, databaseName: Self.database, runID: runID), on: connection)
+                        login: login, databaseName: Self.database, runID: runID, accepting: acceptingCancellations), on: connection)
                     guard rows.count == 1 else { throw LocalDatabaseError.unavailable }
                     if login == Self.login { try await verifyFacility(on: connection) }
                 }
