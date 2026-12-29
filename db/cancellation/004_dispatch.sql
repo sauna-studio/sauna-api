@@ -231,3 +231,27 @@ $authorize$;
 REVOKE ALL ON FUNCTION cancellation_refund.authorize_once(
     uuid,uuid,uuid,uuid,bigint,uuid,text,text,text,bigint,bigint,bigint,bigint,bytea
 ) FROM PUBLIC;
+
+-- Finds work for the scheduler and permits nothing. A listed refund may
+-- already have its only permit. The caller then looks it up and never sends.
+CREATE OR REPLACE FUNCTION cancellation_refund.pending(requested uuid, after_booking uuid, page_size integer)
+RETURNS TABLE (reservation_id uuid, request_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $pending$
+BEGIN
+    PERFORM cancellation_refund.require_facility(requested);
+    IF page_size IS NULL OR page_size NOT BETWEEN 1 AND 100 THEN
+        RAISE invalid_parameter_value USING MESSAGE='Invalid refund page';
+    END IF;
+    RETURN QUERY
+    SELECT r.reservation_id,r.request_id
+    FROM public.reservation_cancellations AS r
+    WHERE r.facility_id=requested AND (after_booking IS NULL OR r.reservation_id>after_booking) AND r.refund_minor>0
+      AND NOT EXISTS (SELECT FROM public.cancellation_refund_results AS z
+                      WHERE z.facility_id=r.facility_id AND z.reservation_id=r.reservation_id)
+      AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops AS x
+                      WHERE x.facility_id=r.facility_id AND x.reservation_id=r.reservation_id)
+    ORDER BY r.reservation_id LIMIT page_size;
+END;
+$pending$;
+REVOKE ALL ON FUNCTION cancellation_refund.pending(uuid,uuid,integer) FROM PUBLIC;

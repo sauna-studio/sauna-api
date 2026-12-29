@@ -152,7 +152,8 @@ query sauna_dispatch_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_dispatc
         cancellation_refund.authorize_once(uuid,uuid,uuid,uuid,bigint,uuid,text,text,text,bigint,bigint,bigint,bigint,bytea),
         cancellation_refund.stop(uuid,uuid,uuid,uuid,text,text),
         cancellation_refund.receipt(uuid,uuid,uuid,uuid),
-        cancellation_refund.record_verified(uuid,uuid,uuid,uuid,text,bytea,text,bigint,text,text)
+        cancellation_refund.record_verified(uuid,uuid,uuid,uuid,text,bytea,text,bigint,text,text),
+        cancellation_refund.pending(uuid,uuid,integer)
         TO sauna_dispatch_east;
     COMMIT;" > "$run_dir/dispatch.log" 2>&1
 query sauna_release_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_release_owner;
@@ -327,7 +328,7 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
                                         'facility_preview','facility_accept','facility_outcome') AS entry
             FROM pg_proc p WHERE pronamespace='customer_cancellation'::regnamespace
         ), dispatch AS (
-            SELECT p.*,p.proname IN ('prepare','authorize_once','stop','receipt','record_verified') AS entry
+            SELECT p.*,p.proname IN ('prepare','authorize_once','stop','receipt','record_verified','pending') AS entry
             FROM pg_proc p WHERE pronamespace='cancellation_refund'::regnamespace
         ), releases AS (
             SELECT p.*,p.proname IN ('complete_without_refund','outcome','complete_after_refund','refunded_outcome','pending') AS entry
@@ -352,7 +353,7 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
                   (proname IN ('lock_booking','payment_clear','booking_basis','current_claims','claims_match'))
               AND prosecdef=entry AND has_function_privilege(oid,'EXECUTE')=(entry AND current_user='sauna_cancel_east')
               AND NOT has_function_privilege(oid,'EXECUTE WITH GRANT OPTION')) FROM functions)
-          AND (SELECT count(*)=10 AND count(*) FILTER (WHERE entry)=5
+          AND (SELECT count(*)=11 AND count(*) FILTER (WHERE entry)=6
               AND bool_and(proowner='sauna_dispatch_owner'::regrole
               AND proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
               AND prosecdef=entry AND has_function_privilege(oid,'EXECUTE')=(entry AND current_user='sauna_dispatch_east')

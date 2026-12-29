@@ -124,17 +124,22 @@ struct CancellationRefundCoordinator: Sendable, CustomStringConvertible, CustomD
         let charge = intent.latestCharge.id
         let digest = try CheckoutTransaction.refundChargeDigest(charge)
         try Task.checkCancellation()
-        guard try await store.authorizeOnce(plan, chargeDigest: digest) else { return .awaitingEvidence }
-        try Task.checkCancellation()
-        let posted = try await refunds.submitCancellation(chargeID: charge)
+        // Not a child task. A shutdown between the only permit and its send
+        // would leave the refund to a person. It may stop anything else.
+        let sent = try await Task { () async throws -> (id: String, saved: CancellationRefundResult, succeeded: Bool)? in
+            guard try await store.authorizeOnce(plan, chargeDigest: digest) else { return nil }
+            let posted = try await refunds.submitCancellation(chargeID: charge)
 
-        // Bind the ID before a second network request. A successful
-        // POST alone never establishes release eligibility.
-        let id = try verifiedID(posted, digest: digest)
-        let saved = try await store.record(plan, chargeDigest: digest, refundID: id,
-            observation: posted.state == .failed ? .failed : .identified)
-        guard saved == .pending, posted.state == .succeeded else { return .recorded(saved) }
-        return try await reconcile(plan, target, refunds, digest: digest, known: id)
+            // Bind the ID before a second network request. A successful
+            // POST alone never establishes release eligibility.
+            let id = try verifiedID(posted, digest: digest)
+            let saved = try await store.record(plan, chargeDigest: digest, refundID: id,
+                observation: posted.state == .failed ? .failed : .identified)
+            return (id, saved, posted.state == .succeeded)
+        }.value
+        guard let sent else { return .awaitingEvidence }
+        guard sent.saved == .pending, sent.succeeded else { return .recorded(sent.saved) }
+        return try await reconcile(plan, target, refunds, digest: digest, known: sent.id)
     }
 
     private func verifiedID(_ refund: CheckoutRefund, digest: Data) throws -> String {

@@ -40,12 +40,13 @@ dispatch_stop='cancellation_refund.stop(uuid,uuid,uuid,uuid,text,text)'
 dispatch_authorize='cancellation_refund.authorize_once(uuid,uuid,uuid,uuid,bigint,uuid,text,text,text,bigint,bigint,bigint,bigint,bytea)'
 dispatch_receipt='cancellation_refund.receipt(uuid,uuid,uuid,uuid)'
 dispatch_record='cancellation_refund.record_verified(uuid,uuid,uuid,uuid,text,bytea,text,bigint,text,text)'
+dispatch_pending='cancellation_refund.pending(uuid,uuid,integer)'
 install_dispatch() {
     query sauna_dispatch_install -c "BEGIN;
         SET LOCAL ROLE sauna_dispatch_owner;
         $(cat "$run_dir/db/cancellation/004_dispatch.sql")
         $(cat "$run_dir/db/cancellation/005_receipt.sql")
-        GRANT EXECUTE ON FUNCTION $dispatch_prepare,$dispatch_stop,$dispatch_authorize,$dispatch_receipt,$dispatch_record
+        GRANT EXECUTE ON FUNCTION $dispatch_prepare,$dispatch_stop,$dispatch_authorize,$dispatch_receipt,$dispatch_record,$dispatch_pending
             TO sauna_dispatch_east,sauna_dispatch_west,sauna_dispatch_unused;
         COMMIT;"
 }
@@ -63,7 +64,7 @@ verify_dispatch_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=10 AND count(*)=10 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=11 AND count(*)=11 AND bool_and((
             p.proowner='sauna_dispatch_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND a.restricted AND NOT p.proleakproof
@@ -89,6 +90,15 @@ verify_dispatch_functions() {
                         WHEN p.oid='$dispatch_record'::regprocedure THEN
                             NOT p.proretset AND p.prorettype='text'::regtype
                         ELSE NOT p.proretset AND p.prorettype='boolean'::regtype END
+                    AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
+                        ('sauna_dispatch_owner','sauna_dispatch_east','sauna_dispatch_west','sauna_dispatch_unused')
+                        ORDER BY oid)
+                WHEN p.oid='$dispatch_pending'::regprocedure THEN
+                    p.prosecdef AND p.provolatile='s' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+                    AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','after_booking','page_size','reservation_id','request_id']
+                    AND p.proallargtypes=ARRAY['uuid','uuid','integer','uuid','uuid']::regtype[]::oid[]
+                    AND p.proargmodes::text='{i,i,i,t,t}'
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_dispatch_owner','sauna_dispatch_east','sauna_dispatch_west','sauna_dispatch_unused')
                         ORDER BY oid)
@@ -175,8 +185,10 @@ dispatch_case() {
     sent="SELECT count(*) FROM public.cancellation_refund_dispatches WHERE $for_booking"
     evidence="SELECT count(*) FROM public.checkout_refund_evidence WHERE $for_booking"
     stops="SELECT count(*) FROM public.cancellation_refund_stops WHERE $for_booking"
+    waiting="SELECT request_id FROM cancellation_refund.pending('$site',NULL,100) WHERE reservation_id='$booking'"
 }
 dispatch_case 17
+assert_result sauna_dispatch_east "$waiting" "$request"
 assert_result sauna_dispatch_east "$state_sql" 'f|f'
 assert_result sauna_admin "$starts" 1
 assert_result sauna_admin "$prepared" 1
@@ -191,6 +203,7 @@ check_dispatch_denied() {
 }
 for actor in sauna_app sauna_cancel_east sauna_cancel_west sauna_checkout_east sauna_checkout_west sauna_release_east; do
     expect_denial "$actor" "$prepare"
+    expect_denial "$actor" "$waiting"
     expect_denial "$actor" 'SET ROLE sauna_dispatch_east'
 done
 for actor in sauna_dispatch_east sauna_dispatch_west sauna_dispatch_unused; do
@@ -215,6 +228,11 @@ done
 check_dispatch_denied sauna_dispatch_unused "$prepare"
 check_dispatch_denied sauna_dispatch_west "$prepare"
 check_dispatch_denied sauna_dispatch_east "BEGIN ISOLATION LEVEL REPEATABLE READ; $prepare"
+check_dispatch_denied sauna_dispatch_west "$waiting"
+check_dispatch_denied sauna_dispatch_east "BEGIN ISOLATION LEVEL REPEATABLE READ; $waiting"
+for size in 0 101 NULL; do
+    expect_denial sauna_dispatch_east "SELECT * FROM cancellation_refund.pending('$site',NULL,$size)" 22023
+done
 query postgres -c 'ALTER ROLE sauna_dispatch_east INHERIT'
 check_dispatch_denied sauna_dispatch_east "$prepare"
 query postgres -c 'ALTER ROLE sauna_dispatch_east NOINHERIT; CREATE ROLE sauna_dispatch_extra NOLOGIN NOINHERIT;
@@ -349,6 +367,7 @@ query sauna_admin -c "DELETE FROM public.checkout_confirmation_roles WHERE role_
 expect_scope_denial sauna_checkout_unused "$check_payment"
 assert_result sauna_dispatch_east "$mark_stop" t
 assert_result sauna_dispatch_east "$mark_stop" t
+assert_result sauna_dispatch_east "$waiting" ''
 assert_result sauna_admin "$stops" 1
 one_authorization "$sample_digest"
 

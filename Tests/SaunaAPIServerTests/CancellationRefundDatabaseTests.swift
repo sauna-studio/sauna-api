@@ -240,7 +240,19 @@ extension CancellationScenarios {
         let plan = try await prepared(28)
         let transport = try fixture(plan, preflight + [.body(.refund("succeeded"))] + success)
         let worker = try coordinator(plan, transport, using: dispatch)
-        guard try await worker.process(plan.request) == .recorded(.succeeded),
+        // The schedule finds the refund, sends it once and then leaves it alone. The other bookings are not part of this check.
+        let others = Set(try await dispatch.pending(after: nil, limit: 100).map(\.reservationID)).subtracting([plan.request.reservationID])
+        let store = dispatch
+        let all = try await store.pending(after: nil, limit: 100)
+        var paged: [CancellationRefundRequest] = []
+        while let next = try await store.pending(after: paged.last?.reservationID, limit: 1).first, paged.count < all.count { paged.append(next) }
+        guard all.count > 1, paged == all, try await store.pending(after: all.last?.reservationID, limit: 1).isEmpty else {
+            throw LocalDatabaseError.unavailable
+        }
+        let runner = CancellationRefundRunner(pending: { try await store.pending(after: $0, limit: $1) }, process: { try await worker.process($0) })
+        guard others.isSuperset(of: [19, 21].map { id(1, $0) }), others.isDisjoint(with: [6, 16, 17, 2, 23, 24].map { id(1, $0) }),
+              try await runner.processNext(after: nil, skipping: others) == CancellationBatch(finished: 1),
+              try await runner.processNext(after: nil, skipping: others) == CancellationBatch(),
               await transport.requests.filter({ $0.method == .post }).count == 1 else {
             throw LocalDatabaseError.unavailable
         }
@@ -249,6 +261,12 @@ extension CancellationScenarios {
 
     func verifyDispatch() async throws {
         guard try await dispatch.prepare(application(6)) == nil else { throw LocalDatabaseError.unavailable }
+        for size in [0, 101] {
+            do {
+                _ = try await dispatch.pending(after: nil, limit: size)
+                throw LocalDatabaseError.unavailable
+            } catch InventoryError.unavailable {}
+        }
         try await verifyConcurrentSend()
         try await verifyPostLoss()
         try await verifyPermitLoss(Self.acceptedByExecutable, at: .apply)

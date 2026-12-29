@@ -2,23 +2,30 @@ package import Foundation
 package import PostgresNIO
 import SaunaAPIIdentity
 
+/// One page of scheduled work on cancellations.
+package struct CancellationBatch: Sendable, Equatable {
+    package var finished = 0
+    /// The records of these forbid the work. Somebody has to look at them.
+    package var needsPerson = 0
+    package var failed = 0
+    /// How long to leave a booking alone. Others are tried again on the next poll.
+    package var waits: [UUID: Duration] = [:]
+    /// Continue after this booking. Missing at the end of the list.
+    package var next: UUID?
+
+    package init(finished: Int = 0, needsPerson: Int = 0, failed: Int = 0, waits: [UUID: Duration] = [:], next: UUID? = nil) {
+        self.finished = finished
+        self.needsPerson = needsPerson
+        self.failed = failed
+        self.waits = waits
+        self.next = next
+    }
+}
+
 /// Releases the seats of settled cancellations, one page at a time.
 package struct CancellationReleaseRunner: Sendable {
-    package struct Batch: Sendable, Equatable {
-        package let released, failed: Int
-        /// The database refused these. They need a person or a change of their records.
-        package let blocked: [UUID]
-        /// Continue after this booking. Missing at the end of the list.
-        package let next: UUID?
-
-        package init(released: Int, blocked: [UUID], failed: Int, next: UUID?) {
-            self.released = released
-            self.blocked = blocked
-            self.failed = failed
-            self.next = next
-        }
-    }
-
+    /// Checking a blocked booking locks its whole facility, so it must not happen on every poll.
+    static let blockedInterval = Duration.seconds(600)
     static let pageSize = 32
     private let pending: @Sendable (UUID?, Int) async throws -> [CancellationReleaseRequest]
     private let complete: @Sendable (CancellationReleaseRequest) async throws -> Bool
@@ -34,21 +41,25 @@ package struct CancellationReleaseRunner: Sendable {
     }
 
     /// A booking that cannot be released stays in the list, so the page always moves past it.
-    package func releaseNext(after reservationID: UUID?, skipping: Set<UUID> = []) async throws -> Batch {
+    package func releaseNext(after reservationID: UUID?, skipping: Set<UUID> = []) async throws -> CancellationBatch {
         let found = try await pending(reservationID, Self.pageSize + 1)
         let page = found.prefix(Self.pageSize)
-        var released = 0, blocked: [UUID] = [], failed = 0
+        var batch = CancellationBatch(next: found.count > page.count ? page.last?.reservationID : nil)
         for request in page where !skipping.contains(request.reservationID) {
             try Task.checkCancellation()
             do {
-                if try await complete(request) { released += 1 } else { blocked.append(request.reservationID) }
+                if try await complete(request) {
+                    batch.finished += 1
+                } else {
+                    batch.needsPerson += 1
+                    batch.waits[request.reservationID] = Self.blockedInterval
+                }
             } catch {
                 try Task.checkCancellation()
-                failed += 1
+                batch.failed += 1
             }
         }
-        return Batch(released: released, blocked: blocked, failed: failed,
-                     next: found.count > page.count ? page.last?.reservationID : nil)
+        return batch
     }
 }
 
