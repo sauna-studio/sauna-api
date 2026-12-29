@@ -1381,3 +1381,46 @@ CREATE TABLE public.staff_shift_changes (
     CONSTRAINT staff_shift_change_category_valid CHECK (leave_category IS NULL
         OR leave_category IN ('paid', 'special', 'absence', 'other'))
 );
+
+-- One conversation for each booking, with a summary that keeps the staff list
+-- cheap. Only its first message can wait for work that locks the reservation.
+CREATE TABLE public.booking_conversations (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    last_number integer NOT NULL DEFAULT 0,
+    last_customer_number integer NOT NULL DEFAULT 0,
+    handled_number integer NOT NULL DEFAULT 0,
+    last_message_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    dismissed_by uuid REFERENCES public.users(id),
+    dismissed_at timestamptz,
+    PRIMARY KEY (facility_id, reservation_id),
+    CONSTRAINT booking_conversation_reservation_fk FOREIGN KEY (facility_id, reservation_id)
+        REFERENCES public.reservations (facility_id, id),
+    CONSTRAINT booking_conversation_numbers_valid CHECK (last_customer_number >= 0 AND last_customer_number <= last_number
+        AND handled_number >= 0 AND handled_number <= last_number),
+    CONSTRAINT booking_conversation_times_valid CHECK (isfinite(last_message_at)
+        AND (dismissed_by IS NULL) = (dismissed_at IS NULL) AND (dismissed_at IS NULL OR isfinite(dismissed_at)))
+);
+CREATE INDEX booking_conversations_recent_idx ON public.booking_conversations (facility_id, last_message_at DESC, reservation_id DESC);
+CREATE INDEX booking_conversations_waiting_idx ON public.booking_conversations (facility_id, last_message_at DESC, reservation_id DESC)
+    WHERE last_customer_number > handled_number;
+
+-- Messages are never changed. The side is stored, because staff can also be customers.
+CREATE TABLE public.booking_messages (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    number integer NOT NULL,
+    request_id uuid NOT NULL,
+    sender_id uuid NOT NULL REFERENCES public.users(id),
+    from_customer boolean NOT NULL,
+    body text NOT NULL,
+    sent_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id, number),
+    CONSTRAINT booking_message_request_unique UNIQUE (facility_id, reservation_id, request_id),
+    CONSTRAINT booking_message_conversation_fk FOREIGN KEY (facility_id, reservation_id)
+        REFERENCES public.booking_conversations (facility_id, reservation_id),
+    CONSTRAINT booking_message_number_valid CHECK (number > 0 AND isfinite(sent_at)),
+    CONSTRAINT booking_message_body_valid CHECK (char_length(body) >= 1 AND char_length(body) <= 1000
+        AND body = btrim(body) AND translate(body, chr(10), '') !~ '[[:cntrl:]]')
+);
+CREATE INDEX booking_messages_customer_idx ON public.booking_messages (facility_id, sender_id, sent_at) WHERE from_customer;

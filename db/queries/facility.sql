@@ -230,3 +230,198 @@ WHERE c.facility_id=sqlc.arg(facility_id) AND c.shift_id=sqlc.arg(shift_id)
       AND s.revoked_at IS NULL AND key.revoked_at IS NULL
       AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
 ORDER BY c.revision DESC LIMIT sqlc.arg('limit');
+
+-- name: BookingAccess :many
+-- Old drafts have no hold and no conversation. The relying party decides the side, not the account.
+SELECT 1::integer AS allowed
+FROM public.reservation_holds AS r
+WHERE r.facility_id=sqlc.arg(facility_id) AND r.reservation_id=sqlc.arg(reservation_id)
+  AND CASE WHEN sqlc.arg(as_customer)::boolean THEN r.user_id=sqlc.arg(subject_id)
+      ELSE EXISTS (SELECT 1 FROM public.facility_memberships AS viewer WHERE viewer.facility_id=r.facility_id
+    AND viewer.user_id=sqlc.arg(subject_id) AND viewer.status='active' AND viewer.role IN ('owner','manager','staff')) END
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp());
+
+-- name: LockBookingSender :many
+-- Counts across a customer's bookings are only exact when their messages take turns.
+SELECT 1::integer AS locked
+FROM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(
+    sqlc.arg(facility_id)::uuid::text || ':' || sqlc.arg(subject_id)::uuid::text,610));
+
+-- name: OpenConversation :exec
+INSERT INTO public.booking_conversations(facility_id,reservation_id)
+SELECT r.facility_id,r.reservation_id
+FROM public.reservation_holds AS r
+WHERE r.facility_id=sqlc.arg(facility_id) AND r.reservation_id=sqlc.arg(reservation_id)
+  AND CASE WHEN sqlc.arg(as_customer)::boolean THEN r.user_id=sqlc.arg(subject_id)
+      ELSE EXISTS (SELECT 1 FROM public.facility_memberships AS viewer WHERE viewer.facility_id=r.facility_id
+    AND viewer.user_id=sqlc.arg(subject_id) AND viewer.status='active' AND viewer.role IN ('owner','manager','staff')) END
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ON CONFLICT DO NOTHING;
+
+-- name: LockConversation :many
+SELECT c.last_number,c.handled_number
+FROM public.booking_conversations AS c
+WHERE c.facility_id=sqlc.arg(facility_id) AND c.reservation_id=sqlc.arg(reservation_id)
+  AND EXISTS (SELECT 1 FROM public.reservation_holds AS r WHERE r.facility_id=c.facility_id
+    AND r.reservation_id=c.reservation_id AND CASE WHEN sqlc.arg(as_customer)::boolean THEN r.user_id=sqlc.arg(subject_id)
+      ELSE EXISTS (SELECT 1 FROM public.facility_memberships AS viewer WHERE viewer.facility_id=r.facility_id
+    AND viewer.user_id=sqlc.arg(subject_id) AND viewer.status='active' AND viewer.role IN ('owner','manager','staff')) END)
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+FOR UPDATE OF c;
+
+-- name: BookingMessageRequest :many
+SELECT m.number,m.sender_id,m.from_customer,m.body
+FROM public.booking_messages AS m
+WHERE m.facility_id=sqlc.arg(facility_id) AND m.reservation_id=sqlc.arg(reservation_id)
+  AND m.request_id=sqlc.arg(request_id)
+  AND EXISTS (SELECT 1 FROM public.reservation_holds AS r WHERE r.facility_id=m.facility_id
+    AND r.reservation_id=m.reservation_id AND CASE WHEN sqlc.arg(as_customer)::boolean THEN r.user_id=sqlc.arg(subject_id)
+      ELSE EXISTS (SELECT 1 FROM public.facility_memberships AS viewer WHERE viewer.facility_id=r.facility_id
+    AND viewer.user_id=sqlc.arg(subject_id) AND viewer.status='active' AND viewer.role IN ('owner','manager','staff')) END)
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp());
+
+-- name: RecentCustomerMessages :many
+SELECT count(*)::bigint AS total
+FROM public.booking_messages AS m
+WHERE m.facility_id=sqlc.arg(facility_id) AND m.sender_id=sqlc.arg(subject_id) AND m.from_customer
+  AND m.sent_at>clock_timestamp()-'1 hour'::interval
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp());
+
+-- name: AddBookingMessage :many
+-- The caller holds the conversation, so the number and the time follow the order of the messages.
+WITH advanced AS (
+    UPDATE public.booking_conversations AS c
+    SET last_number=c.last_number+1,last_message_at=clock_timestamp(),
+        last_customer_number=CASE WHEN sqlc.arg(as_customer)::boolean THEN c.last_number+1 ELSE c.last_customer_number END,
+        handled_number=greatest(c.handled_number,sqlc.arg(seen_number)::integer)
+    WHERE c.facility_id=sqlc.arg(facility_id) AND c.reservation_id=sqlc.arg(reservation_id)
+      AND sqlc.arg(seen_number)::integer<=c.last_number
+  AND EXISTS (SELECT 1 FROM public.reservation_holds AS r WHERE r.facility_id=c.facility_id
+    AND r.reservation_id=c.reservation_id AND CASE WHEN sqlc.arg(as_customer)::boolean THEN r.user_id=sqlc.arg(subject_id)
+      ELSE EXISTS (SELECT 1 FROM public.facility_memberships AS viewer WHERE viewer.facility_id=r.facility_id
+    AND viewer.user_id=sqlc.arg(subject_id) AND viewer.status='active' AND viewer.role IN ('owner','manager','staff')) END)
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+    RETURNING c.facility_id,c.reservation_id,c.last_number,c.last_message_at
+)
+INSERT INTO public.booking_messages(facility_id,reservation_id,number,request_id,sender_id,from_customer,body,sent_at)
+SELECT advanced.facility_id,advanced.reservation_id,advanced.last_number,sqlc.arg(request_id),sqlc.arg(subject_id),
+       sqlc.arg(as_customer)::boolean,sqlc.arg(body),advanced.last_message_at
+FROM advanced
+RETURNING number;
+
+-- name: DismissBookingMessages :many
+UPDATE public.booking_conversations AS c
+SET handled_number=sqlc.arg(seen_number)::integer,dismissed_by=sqlc.arg(subject_id)::uuid,dismissed_at=clock_timestamp()
+WHERE c.facility_id=sqlc.arg(facility_id) AND c.reservation_id=sqlc.arg(reservation_id)
+  AND sqlc.arg(seen_number)::integer>c.handled_number AND sqlc.arg(seen_number)::integer<=c.last_number
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS viewer WHERE viewer.facility_id=c.facility_id
+    AND viewer.user_id=sqlc.arg(subject_id) AND viewer.status='active' AND viewer.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+RETURNING c.handled_number;
+
+-- name: CustomerBookingMessages :many
+-- Customers never learn who answered for the facility.
+SELECT m.number,m.from_customer,m.body,m.sent_at
+FROM public.booking_messages AS m
+JOIN public.reservation_holds AS r ON r.facility_id=m.facility_id AND r.reservation_id=m.reservation_id
+WHERE m.facility_id=sqlc.arg(facility_id) AND m.reservation_id=sqlc.arg(reservation_id) AND r.user_id=sqlc.arg(subject_id)
+  AND (sqlc.narg(before)::integer IS NULL OR m.number<sqlc.narg(before)::integer)
+  AND (sqlc.narg(after)::integer IS NULL OR m.number>sqlc.narg(after)::integer)
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ORDER BY CASE WHEN sqlc.narg(after)::integer IS NOT NULL THEN m.number END,m.number DESC LIMIT sqlc.arg('limit');
+
+-- name: StaffBookingMessages :many
+-- sqlc-swift-nullable: sender_id
+-- Names the colleague who answered, but not the customer.
+SELECT m.number,m.from_customer,m.body,m.sent_at,
+       (CASE WHEN NOT m.from_customer THEN m.sender_id END)::uuid AS sender_id,n.name AS sender_name
+FROM public.booking_messages AS m
+LEFT JOIN public.facility_staff_names AS n ON n.facility_id=m.facility_id AND n.user_id=m.sender_id AND NOT m.from_customer
+WHERE m.facility_id=sqlc.arg(facility_id) AND m.reservation_id=sqlc.arg(reservation_id)
+  AND (sqlc.narg(before)::integer IS NULL OR m.number<sqlc.narg(before)::integer)
+  AND (sqlc.narg(after)::integer IS NULL OR m.number>sqlc.narg(after)::integer)
+  AND EXISTS (SELECT 1 FROM public.facility_memberships AS viewer WHERE viewer.facility_id=m.facility_id
+    AND viewer.user_id=sqlc.arg(subject_id) AND viewer.status='active' AND viewer.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ORDER BY CASE WHEN sqlc.narg(after)::integer IS NOT NULL THEN m.number END,m.number DESC LIMIT sqlc.arg('limit');
+
+-- name: StaffConversations :many
+-- With reservation_id reads that booking even before its first message, otherwise the latest conversations.
+-- The page is chosen from the summary first, so its cost does not grow with the history.
+-- Once a checkout began, the deadline alone does not show that the booking expired.
+WITH latest AS (
+    SELECT c.facility_id,c.reservation_id
+    FROM public.booking_conversations AS c
+    WHERE sqlc.narg(reservation_id)::uuid IS NULL AND c.facility_id=sqlc.arg(facility_id)
+      AND (NOT sqlc.arg(only_waiting)::boolean OR c.last_customer_number>c.handled_number)
+      AND (sqlc.narg(after_id)::uuid IS NULL OR (c.last_message_at,c.reservation_id)<
+           ('epoch'::timestamptz+sqlc.narg(after_microseconds)::bigint*'1 microsecond'::interval,sqlc.narg(after_id)::uuid))
+    ORDER BY c.last_message_at DESC,c.reservation_id DESC LIMIT sqlc.arg('limit')
+), chosen AS (
+    SELECT latest.facility_id,latest.reservation_id FROM latest
+    UNION ALL
+    SELECT one.facility_id,one.reservation_id FROM public.reservation_holds AS one
+    WHERE one.facility_id=sqlc.arg(facility_id) AND one.reservation_id=sqlc.narg(reservation_id)::uuid
+)
+SELECT r.reservation_id,COALESCE(c.last_number,0)::integer AS last_number,
+       COALESCE(c.last_customer_number>c.handled_number,false)::boolean AS waiting,
+       COALESCE((extract(epoch FROM c.last_message_at)*1000000)::bigint,0)::bigint AS last_message_microseconds,
+       (CASE WHEN r.reservation_status='pending_payment' AND h.expires_at<=clock_timestamp()
+          AND NOT EXISTS (SELECT 1 FROM public.checkout_attempts AS a
+                          WHERE a.facility_id=r.facility_id AND a.reservation_id=r.reservation_id)
+        THEN 'expired' ELSE r.reservation_status END)::text AS status,
+       visit.starts_at::timestamptz AS starts_at,visit.ends_at::timestamptz AS ends_at,visit.products::text AS products
+FROM chosen
+JOIN public.reservation_holds AS r ON r.facility_id=chosen.facility_id AND r.reservation_id=chosen.reservation_id
+JOIN public.inventory_holds AS h ON h.facility_id=r.facility_id AND h.id=r.hold_id AND h.user_id=r.user_id
+CROSS JOIN LATERAL (
+    SELECT min(i.starts_at) AS starts_at,max(i.ends_at) AS ends_at,
+           json_agg(i.product_name_snapshot ORDER BY i.starts_at,i.id) AS products
+    FROM public.reservation_items AS i WHERE i.facility_id=r.facility_id AND i.reservation_id=r.reservation_id
+    HAVING count(*)>0
+) AS visit
+LEFT JOIN public.booking_conversations AS c ON c.facility_id=r.facility_id AND c.reservation_id=r.reservation_id
+WHERE EXISTS (SELECT 1 FROM public.facility_memberships AS viewer WHERE viewer.facility_id=r.facility_id
+    AND viewer.user_id=sqlc.arg(subject_id) AND viewer.status='active' AND viewer.role IN ('owner','manager','staff'))
+  AND EXISTS (SELECT 1 FROM public.auth_sessions AS s JOIN public.passkey_credentials AS key
+    ON key.id=s.credential_id AND key.user_id=s.user_id
+    WHERE s.token_hash=sqlc.arg(session_hash) AND s.user_id=sqlc.arg(subject_id) AND s.origin=sqlc.arg(origin)
+      AND s.revoked_at IS NULL AND key.revoked_at IS NULL
+      AND s.created_at<=clock_timestamp() AND s.expires_at>clock_timestamp())
+ORDER BY c.last_message_at DESC,r.reservation_id DESC;

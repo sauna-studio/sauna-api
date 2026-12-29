@@ -196,6 +196,12 @@ GRANT SELECT ON public.facility_staff_names, public.staff_shifts, public.staff_s
 GRANT INSERT (facility_id, user_id, name, updated_by), UPDATE (name, revision, updated_by, updated_at) ON public.facility_staff_names TO sauna_app;
 GRANT INSERT (facility_id, id, user_id, kind, starts_at, ends_at, leave_category), UPDATE (starts_at, ends_at, leave_category, cancelled_at) ON public.staff_shifts TO sauna_app;
 GRANT INSERT (facility_id, shift_id, revision, request_id, user_id, starts_at, ends_at, leave_category, cancelled) ON public.staff_shift_changes TO sauna_app;
+REVOKE ALL ON public.booking_conversations, public.booking_messages FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, last_number, last_customer_number, handled_number, last_message_at, dismissed_by, dismissed_at) ON public.booking_conversations FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, number, request_id, sender_id, from_customer, body, sent_at) ON public.booking_messages FROM PUBLIC, sauna_app;
+GRANT SELECT ON public.booking_conversations, public.booking_messages TO sauna_app;
+GRANT INSERT (facility_id, reservation_id), UPDATE (last_number, last_customer_number, handled_number, last_message_at, dismissed_by, dismissed_at) ON public.booking_conversations TO sauna_app;
+GRANT INSERT (facility_id, reservation_id, number, request_id, sender_id, from_customer, body, sent_at) ON public.booking_messages TO sauna_app;
 REVOKE ALL ON public.product_sales_rules, public.product_openings FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, product_id, kind, slot_minutes, check_in_minute, check_out_minute) ON public.product_sales_rules FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, product_id, opens_at, closes_at) ON public.product_openings FROM PUBLIC, sauna_app;
@@ -335,6 +341,7 @@ grep -Fq 'pg_hba.conf rejects connection' "$run_dir/confirmation-denial.log"
 [[ -s "$run_dir/db/tests/024_product_schedule.sql" ]]
 [[ -s "$run_dir/db/tests/025_product_settings_changes.sql" ]]
 [[ -s "$run_dir/db/tests/026_staff_shifts.sql" ]]
+[[ -s "$run_dir/db/tests/027_booking_messages.sql" ]]
 availability_tables='public.product_sales_rules, public.product_openings, public.inventory_blocks'
 restore_availability='
 GRANT INSERT, SELECT ON public.product_sales_rules, public.product_openings TO sauna_app;
