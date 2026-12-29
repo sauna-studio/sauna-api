@@ -77,14 +77,14 @@ BEGIN
     -- An unrelated receipt lookup must not hold up logout or key revocation.
     IF NOT EXISTS (SELECT FROM public.reservation_cancellations AS r
                    WHERE r.facility_id=requested AND r.reservation_id=booking AND r.request_id=application
-                     AND r.user_id=customer)
+                     AND r.user_id=customer AND r.decided_by IS NULL)
        OR NOT customer_cancellation.owns_booking(requested,booking,customer,proof,clock_timestamp()) THEN RETURN; END IF;
     IF NOT customer_cancellation.lock_customer(customer,proof) THEN RETURN; END IF;
     RETURN QUERY
     SELECT r.currency,r.fee_minor,r.refund_minor,r.accepted_at
     FROM public.reservation_cancellations AS r
     WHERE r.facility_id=customer_cancellation.require_facility(requested)
-      AND r.reservation_id=booking AND r.request_id=application AND r.user_id=customer
+      AND r.reservation_id=booking AND r.request_id=application AND r.user_id=customer AND r.decided_by IS NULL
       AND customer_cancellation.owns_booking(requested,booking,customer,proof,clock_timestamp());
 END;
 $receipt$;

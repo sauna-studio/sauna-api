@@ -39,14 +39,16 @@ verify_cancellation_owner() {
             ('auth_sessions','token_hash user_id credential_id origin created_at expires_at revoked_at','revoked_at',NULL),
             ('passkey_credentials','id user_id created_at revoked_at','revoked_at',NULL),
             ('inventory_claims','facility_id id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots created_at released_at','id',NULL),
-            ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id currency total_minor fee_minor refund_minor accepted_at',NULL,'facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor'),
+            ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id currency total_minor fee_minor refund_minor accepted_at first_use_at decided_by closure_reason',NULL,'facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor decided_by closure_reason'),
+            ('facility_memberships','facility_id user_id role status','created_at',NULL),
+            ('inventory_blocks','facility_id resource_id starts_at ends_at released_at',NULL,NULL),
             ('cancellation_claim_snapshots','facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor',NULL,'facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor')"
         ;;
     sauna_release_owner)
         specific="
             ('cancellation_release_roles','role_oid role_name facility_id enabled','role_oid',NULL),
             ('inventory_claims','facility_id id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots created_at released_at','released_at',NULL),
-            ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor',NULL,NULL),
+            ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor decided_by',NULL,NULL),
             ('cancellation_claim_snapshots','facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor',NULL,NULL),
             ('cancellation_refund_starts','facility_id reservation_id request_id refund_minor accepted_at refund_key started_at',NULL,NULL),
             ('cancellation_refund_targets','facility_id reservation_id request_id refund_key started_at refund_minor payment_id currency checkout_created_at expires_at paid_at','reservation_id',NULL),
@@ -60,7 +62,7 @@ verify_cancellation_owner() {
         specific="
             ('cancellation_refund_roles','role_oid role_name facility_id enabled','role_oid',NULL),
             ('inventory_claims','facility_id id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots created_at released_at','id',NULL),
-            ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor',NULL,NULL),
+            ('reservation_cancellations','facility_id reservation_id request_id user_id hold_id payment_id currency total_minor reservation_created_at checkout_created_at hold_expires_at confirmed_at policy_effective_at customer_rule first_item_id first_use_at accepted_at fee_minor refund_minor decided_by',NULL,NULL),
             ('cancellation_claim_snapshots','facility_id reservation_id request_id hold_id quote_id position item_id claim_id product_id product_kind resource_id resource_capacity starts_at ends_at seat_slots claim_created_at people tents unit_price_minor quantity total_minor',NULL,NULL),
             ('checkout_attempts','create_key session_id',NULL,NULL),
             ('cancellation_refund_starts','facility_id reservation_id request_id refund_minor accepted_at refund_key started_at','reservation_id','facility_id reservation_id request_id refund_minor accepted_at refund_key started_at'),
@@ -132,6 +134,9 @@ preview_signature="customer_cancellation.preview(uuid,uuid,uuid,bytea)"
 accept_signature="customer_cancellation.accept($cancel_target,text,bigint,bigint)"
 receipt_signature="customer_cancellation.outcome($cancel_target)"
 history_signature="customer_cancellation.reservations(uuid,uuid,bytea,uuid,uuid,integer)"
+look_signature="customer_cancellation.facility_preview(uuid,uuid,uuid,bytea)"
+decide_signature="customer_cancellation.facility_accept($cancel_target,text,text,bigint)"
+decided_signature="customer_cancellation.facility_outcome($cancel_target)"
 install_cancellation() {
     query sauna_cancel_install -c "BEGIN;
         SET LOCAL ROLE sauna_cancellation_owner;
@@ -139,12 +144,14 @@ install_cancellation() {
         $(cat "$run_dir/db/cancellation/002_allocations.sql")
         $(cat "$run_dir/db/cancellation/002_accept.sql")
         $(cat "$run_dir/db/cancellation/006_reservations.sql")
+        $(cat "$run_dir/db/cancellation/007_facility.sql")
         GRANT EXECUTE ON FUNCTION customer_cancellation.lock_booking(uuid,uuid,uuid),
             customer_cancellation.payment_clear(uuid,uuid,text,boolean),
             customer_cancellation.booking_basis(uuid,uuid,uuid,boolean),
             customer_cancellation.current_claims(uuid,uuid,uuid,uuid),
             customer_cancellation.claims_match(uuid,uuid,uuid,uuid) TO sauna_release_owner,sauna_dispatch_owner;
-        GRANT EXECUTE ON FUNCTION $preview_signature,$accept_signature,$receipt_signature,$history_signature
+        GRANT EXECUTE ON FUNCTION $preview_signature,$accept_signature,$receipt_signature,$history_signature,
+            $look_signature,$decide_signature,$decided_signature
             TO sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused;
         COMMIT;"
 }
@@ -163,7 +170,7 @@ verify_cancellation_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=17 AND count(*)=17 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=22 AND count(*)=22 AND bool_and((
             p.proowner='sauna_cancellation_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND a.restricted AND NOT p.proleakproof
@@ -214,6 +221,17 @@ verify_cancellation_functions() {
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
                         ORDER BY oid)
+                WHEN p.oid IN ('$look_signature'::regprocedure,'$decide_signature'::regprocedure,'$decided_signature'::regprocedure) THEN
+                    p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=CASE p.proname
+                        WHEN 'facility_preview' THEN ARRAY['requested','booking','staff','proof','state','currency','total_minor',
+                            'refund_minor','first_use','accepted_at','by_facility','unblocked_claims']
+                        ELSE ARRAY['requested','booking','application','staff','proof'] ||
+                            (CASE WHEN p.proname='facility_accept' THEN ARRAY['cause','expected_currency','expected_refund']
+                                 ELSE ARRAY[]::text[] END) || ARRAY['currency','refund_minor','reason','accepted_at'] END
+                    AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
+                        ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
+                        ORDER BY oid)
                 WHEN p.oid='customer_cancellation.offer(uuid,uuid,uuid,bytea)'::regprocedure THEN
                     NOT p.prosecdef AND p.provolatile='v' AND p.proretset AND a.grantees=ARRAY[p.proowner]
                     AND p.prorettype='record'::regtype
@@ -245,7 +263,9 @@ verify_cancellation_functions() {
                 WHEN p.oid IN ('customer_cancellation.require_facility(uuid)'::regprocedure,
                                'customer_cancellation.lock_scope(uuid)'::regprocedure,
                                'customer_cancellation.owns_booking(uuid,uuid,uuid,bytea,timestamptz)'::regprocedure,
-                               'customer_cancellation.lock_customer(uuid,bytea)'::regprocedure)
+                               'customer_cancellation.lock_customer(uuid,bytea)'::regprocedure,
+                               'customer_cancellation.staff_allows(uuid,uuid,bytea,boolean,timestamptz)'::regprocedure,
+                               'customer_cancellation.lock_staff(uuid,uuid,bytea)'::regprocedure)
                     THEN NOT p.prosecdef AND NOT p.proretset AND a.grantees=ARRAY[p.proowner]
                 ELSE false END) IS TRUE)
         FROM functions p JOIN access a ON a.oid=p.oid")
@@ -271,7 +291,7 @@ cancellation_case() {
     local suffix
     suffix=$(printf '%012d' "$1")
     site=$cancel_east
-    case "$1" in 18|20|22|36|38) site=$cancel_west ;; esac
+    case "$1" in 18|20|22|36|38|60) site=$cancel_west ;; esac
     booking="02000001-0000-4000-8000-$suffix"
     customer="02000002-0000-4000-8000-$suffix"
     request="02000003-0000-4000-8000-$suffix"
@@ -776,9 +796,9 @@ assert_result sauna_admin "SELECT count(*) FROM public.reservations r
     JOIN public.inventory_holds h ON h.facility_id=l.facility_id AND h.id=l.hold_id
     JOIN public.checkout_attempts a ON a.facility_id=r.facility_id AND a.reservation_id=r.id
     WHERE r.facility_id IN ('$cancel_east','$cancel_west') AND r.status='confirmed' AND l.payment_status='paid'
-      AND h.state='confirmed' AND a.state='paid_on_time'" 44
+      AND h.state='confirmed' AND a.state='paid_on_time'" 60
 assert_result sauna_admin "SELECT count(*) FROM public.inventory_claims
-    WHERE facility_id IN ('$cancel_east','$cancel_west') AND released_at IS NULL" 91
+    WHERE facility_id IN ('$cancel_east','$cancel_west') AND released_at IS NULL" 123
 for relation in cancellation_refund_starts cancellation_refund_results cancellation_inventory_releases; do
     assert_result sauna_admin "SELECT count(*) FROM public.$relation WHERE facility_id IN ('$cancel_east','$cancel_west')" 0
 done

@@ -804,6 +804,9 @@ CREATE TABLE public.reservation_cancellations (
     accepted_at timestamptz NOT NULL,
     fee_minor bigint NOT NULL,
     refund_minor bigint NOT NULL,
+    -- Both are set when the facility cancels. user_id is always the person who booked.
+    decided_by uuid REFERENCES public.users (id),
+    closure_reason text,
     PRIMARY KEY (facility_id, reservation_id),
     UNIQUE (facility_id, reservation_id, request_id, hold_id),
     UNIQUE (facility_id, reservation_id, request_id, refund_minor, accepted_at),
@@ -832,10 +835,16 @@ CREATE TABLE public.reservation_cancellations (
     ),
     CONSTRAINT cancellation_price_valid CHECK (
         total_minor > 0 AND CASE
-            WHEN customer_rule = 'before_start' OR first_use_at - accepted_at >= interval '24 hours'
+            WHEN decided_by IS NOT NULL OR customer_rule = 'before_start'
+                OR first_use_at - accepted_at >= interval '24 hours'
                 THEN fee_minor = 0 AND refund_minor = total_minor
             ELSE fee_minor = total_minor AND refund_minor = 0
         END
+    ),
+    CONSTRAINT cancellation_decision_valid CHECK (
+        (decided_by IS NULL) = (closure_reason IS NULL)
+        AND (decided_by IS NULL OR decided_by <> user_id)
+        AND (closure_reason IS NULL OR closure_reason IN ('maintenance', 'flood', 'weather', 'other'))
     )
 );
 

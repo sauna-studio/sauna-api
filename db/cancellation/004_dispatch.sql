@@ -85,7 +85,8 @@ SET search_path = pg_catalog, pg_temp AS $eligible$
       AND b.customer_rule=r.customer_rule AND b.first_item=r.first_item_id AND b.first_use=r.first_use_at
     WHERE r.facility_id=requested AND r.reservation_id=booking AND r.request_id=application
       AND r.refund_minor=r.total_minor AND r.fee_minor=0 AND r.total_minor>0 AND r.accepted_at<r.first_use_at
-      AND (r.customer_rule='before_start' OR (r.customer_rule='at_least_24_hours_before'
+      -- A decision by the facility refunds everything at any time before the visit.
+      AND (r.decided_by IS NOT NULL OR r.customer_rule='before_start' OR (r.customer_rule='at_least_24_hours_before'
            AND r.first_use_at-r.accepted_at>=interval '24 hours'))
       AND customer_cancellation.claims_match(requested,booking,application,r.hold_id)
       AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops x WHERE x.facility_id=requested AND x.reservation_id=booking)

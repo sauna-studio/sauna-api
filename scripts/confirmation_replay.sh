@@ -568,6 +568,9 @@ race() {
         sleep 0.05
     done
     if [[ ${8:-} == cancellation_expiry ]]; then wait_for_cancellation_expiry; fi
+    if [[ ${8:-} == staff_order ]]; then
+        assert_result sauna_admin "${membership_key:?Expected membership} FOR UPDATE NOWAIT" 1
+    fi
     if [[ ${8:-} == dispatch_membership ]]; then
         [[ $database == sauna_atlas_replay && $4 == sauna_dispatch_west ]]
         query postgres -c 'GRANT sauna_dispatch_extra TO sauna_dispatch_west'
@@ -762,6 +765,10 @@ source "$run_dir/scripts/dispatch_replay.sh"
 source "$run_dir/scripts/receipt_replay.sh"
 # shellcheck source=scripts/refunded_release_replay.sh
 source "$run_dir/scripts/refunded_release_replay.sh"
+(
+    # shellcheck source=scripts/facility_cancellation_replay.sh
+    source "$run_dir/scripts/facility_cancellation_replay.sh"
+)
 (
     # shellcheck source=scripts/reservation_history_replay.sh
     source "$run_dir/scripts/reservation_history_replay.sh"

@@ -41,11 +41,14 @@ GRANT SELECT (facility_id,reservation_id,user_id,reservation_created_at,policy_e
     ON public.reservation_cancellation_terms TO sauna_cancellation_owner;
 GRANT SELECT (facility_id,effective_at,customer_rule,closure_rule)
     ON public.facility_cancellation_policies TO sauna_cancellation_owner;
-GRANT SELECT (facility_id,reservation_id,request_id,user_id,hold_id,currency,total_minor,fee_minor,refund_minor,accepted_at),
+GRANT SELECT (facility_id,reservation_id,request_id,user_id,hold_id,currency,total_minor,fee_minor,refund_minor,accepted_at,
+              first_use_at,decided_by,closure_reason),
       INSERT (facility_id,reservation_id,request_id,user_id,hold_id,payment_id,currency,total_minor,
               reservation_created_at,checkout_created_at,hold_expires_at,confirmed_at,policy_effective_at,
-              customer_rule,first_item_id,first_use_at,accepted_at,fee_minor,refund_minor)
+              customer_rule,first_item_id,first_use_at,accepted_at,fee_minor,refund_minor,decided_by,closure_reason)
     ON public.reservation_cancellations TO sauna_cancellation_owner;
+GRANT SELECT (facility_id,user_id,role,status), UPDATE (created_at) ON public.facility_memberships TO sauna_cancellation_owner;
+GRANT SELECT (facility_id,resource_id,starts_at,ends_at,released_at) ON public.inventory_blocks TO sauna_cancellation_owner;
 GRANT SELECT (facility_id,reservation_id,request_id,hold_id,quote_id,position,item_id,claim_id,product_id,
               product_kind,resource_id,resource_capacity,starts_at,ends_at,seat_slots,claim_created_at,
               people,tents,unit_price_minor,quantity,total_minor),
