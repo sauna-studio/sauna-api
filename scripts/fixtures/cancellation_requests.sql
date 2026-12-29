@@ -40,10 +40,11 @@ BEGIN
     INSERT INTO public.cancellation_request_roles(role_oid,role_name,facility_id,enabled)
         SELECT oid,rolname,CASE WHEN rolname='sauna_cancel_west' THEN west ELSE east END,true
         FROM pg_roles WHERE rolname IN ('sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused');
-    -- Cases 29 and 30 are changed by the socket-only allocation replay.
+    -- Cases 29 and 30 start within a day. The socket-only allocation replay changes them,
+    -- and the worker tests cancel them over HTTP.
     -- Cases 31-44 exercise the receipt writer across two facilities.
     -- Cases 45-60 are for decisions by the facility, 49-56 and 60 within a day.
-    FOR i IN 1..(CASE current_database() WHEN 'sauna_atlas_replay' THEN 60 ELSE 28 END) LOOP
+    FOR i IN 1..(CASE current_database() WHEN 'sauna_atlas_replay' THEN 60 ELSE 30 END) LOOP
         n := lpad(i::text,12,'0');
         site := CASE WHEN i IN (18,20,22,36,38,60) THEN west ELSE east END;
         booking := ('02000001-0000-4000-8000-'||n)::uuid;

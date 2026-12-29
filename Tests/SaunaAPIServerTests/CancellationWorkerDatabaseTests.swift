@@ -64,8 +64,8 @@ struct CancellationWorkerDatabaseTests {
                 group.addTask {
                     let scenarios = CancellationScenarios(app: app, writer: writer, peer: peer,
                         sender: sender, observer: observer, release: release, concurrent: concurrent,
-                        receiver: receiver, run: run, sessions: Array(sessions.prefix(28)),
-                        staffSessions: Array(sessions.dropFirst(28)))
+                        receiver: receiver, run: run, sessions: Array(sessions.prefix(30)),
+                        staffSessions: Array(sessions.dropFirst(30)))
                     try await scenarios.verifyHistoryExecutable(customerFile: customerPath, historyFile: workerPath)
                     try await scenarios.verify()
                     return true
