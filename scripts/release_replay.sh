@@ -43,12 +43,13 @@ release_signature='cancellation_release.complete_without_refund(uuid,uuid,uuid)'
 release_result='cancellation_release.outcome(uuid,uuid,uuid)'
 refund_release_signature='cancellation_release.complete_after_refund(uuid,uuid,uuid)'
 refund_release_result='cancellation_release.refunded_outcome(uuid,uuid,uuid)'
+pending_release='cancellation_release.pending(uuid,uuid,integer)'
 query sauna_admin -c 'GRANT USAGE ON SCHEMA cancellation_release TO sauna_release_east,sauna_release_west,sauna_release_unused'
 install_release() {
     query sauna_release_install -c "BEGIN;
         SET LOCAL ROLE sauna_release_owner;
         $(cat "$run_dir/db/cancellation/003_release.sql")
-        GRANT EXECUTE ON FUNCTION $release_signature,$release_result,$refund_release_signature,$refund_release_result
+        GRANT EXECUTE ON FUNCTION $release_signature,$release_result,$refund_release_signature,$refund_release_result,$pending_release
             TO sauna_release_east,sauna_release_west,sauna_release_unused;
         COMMIT;"
 }
@@ -66,7 +67,7 @@ verify_release_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=8 AND count(*)=8 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=9 AND count(*)=9 AND bool_and((
             p.proowner='sauna_release_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND p.prolang=(SELECT oid FROM pg_language WHERE lanname=CASE
@@ -79,6 +80,14 @@ verify_release_functions() {
                     AND p.proargnames=ARRAY['requested','booking','application','resolved_at','released_at']
                     AND p.proallargtypes=ARRAY['uuid','uuid','uuid','timestamptz','timestamptz']::regtype[]::oid[]
                     AND p.proargmodes::text='{i,i,i,t,t}'
+                    AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
+                        ('sauna_release_owner','sauna_release_east','sauna_release_west','sauna_release_unused')
+                        ORDER BY oid)
+                WHEN p.oid='$pending_release'::regprocedure THEN
+                    p.prosecdef AND p.provolatile='s' AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','after_booking','page_size','reservation_id','request_id','refunded']
+                    AND p.proallargtypes=ARRAY['uuid','uuid','integer','uuid','uuid','boolean']::regtype[]::oid[]
+                    AND p.proargmodes::text='{i,i,i,t,t,t}'
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_release_owner','sauna_release_east','sauna_release_west','sauna_release_unused')
                         ORDER BY oid)
@@ -134,6 +143,7 @@ release_case() {
     release_args="'$site','$booking','$request'"
     complete="SELECT resolved_at=released_at FROM cancellation_release.complete_without_refund($release_args)"
     completed="SELECT resolved_at,released_at FROM cancellation_release.outcome($release_args)"
+    listed="SELECT refunded FROM cancellation_release.pending('$site',NULL,100) WHERE reservation_id='$booking'"
     for_booking="facility_id='$site' AND reservation_id='$booking'"
     results="SELECT count(*) FROM public.cancellation_refund_results WHERE $for_booking"
     releases="SELECT count(*) FROM public.cancellation_inventory_releases WHERE $for_booking"
@@ -157,6 +167,7 @@ release_case 29
 for actor in sauna_app sauna_cancel_east sauna_cancel_west sauna_checkout_east sauna_checkout_west; do
     expect_denial "$actor" "$complete"
     expect_denial "$actor" "$completed"
+    expect_denial "$actor" "$listed"
     expect_denial "$actor" 'SET ROLE sauna_release_east'
 done
 for actor in sauna_release_east sauna_release_west sauna_release_unused; do
@@ -180,10 +191,15 @@ done
 for actor in sauna_release_west sauna_release_unused; do
     assert_release_denied "$actor" "$complete"
     assert_release_denied "$actor" "$completed"
+    assert_release_denied "$actor" "$listed"
+done
+for size in 0 101 NULL; do
+    expect_denial sauna_release_east "SELECT * FROM cancellation_release.pending('$site',NULL,$size)" 22023
 done
 for level in 'REPEATABLE READ' 'SERIALIZABLE'; do
     assert_release_denied sauna_release_east "BEGIN ISOLATION LEVEL $level; $complete"
     assert_release_denied sauna_release_east "BEGIN ISOLATION LEVEL $level; $completed"
+    assert_release_denied sauna_release_east "BEGIN ISOLATION LEVEL $level; $listed"
 done
 query postgres -c 'CREATE ROLE sauna_release_extra NOLOGIN NOINHERIT; GRANT sauna_release_extra TO sauna_release_east'
 assert_release_denied sauna_release_east "$complete"
@@ -197,6 +213,7 @@ race sauna_admin "$disable_release" '' sauna_release_east "$complete" release_re
 assert_release_denied sauna_release_east "$completed"
 query sauna_admin -c "$enable_release"
 assert_unfinished 6
+assert_result sauna_release_east "$listed" f
 assert_result sauna_release_east "SELECT * FROM cancellation_release.complete_without_refund(
     '$site','$booking',gen_random_uuid())" ''
 assert_unfinished 6
@@ -290,6 +307,7 @@ race sauna_release_east "$complete" t sauna_release_east "$complete" t rollback
 check_release 6
 recorded=$(query sauna_release_east -c "$completed")
 [[ -n $recorded ]]
+assert_result sauna_release_east "$listed" ''
 resale=$(query sauna_admin -c "INSERT INTO public.inventory_claims
     SELECT facility_id,gen_random_uuid(),product_id,product_kind,resource_id,resource_capacity,
            starts_at,ends_at,seat_slots,clock_timestamp(),NULL FROM public.inventory_claims WHERE $one_seat RETURNING id")

@@ -160,7 +160,8 @@ query sauna_release_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_release_
     GRANT EXECUTE ON FUNCTION cancellation_release.complete_without_refund(uuid,uuid,uuid),
         cancellation_release.outcome(uuid,uuid,uuid),
         cancellation_release.complete_after_refund(uuid,uuid,uuid),
-        cancellation_release.refunded_outcome(uuid,uuid,uuid) TO sauna_release_east;
+        cancellation_release.refunded_outcome(uuid,uuid,uuid),
+        cancellation_release.pending(uuid,uuid,integer) TO sauna_release_east;
     COMMIT;" > "$run_dir/release.log" 2>&1
 cd "$run_dir"
 query sauna_admin "$database" <<'SQL' > /dev/null 2>&1
@@ -329,7 +330,7 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
             SELECT p.*,p.proname IN ('prepare','authorize_once','stop','receipt','record_verified') AS entry
             FROM pg_proc p WHERE pronamespace='cancellation_refund'::regnamespace
         ), releases AS (
-            SELECT p.*,p.proname IN ('complete_without_refund','outcome','complete_after_refund','refunded_outcome') AS entry
+            SELECT p.*,p.proname IN ('complete_without_refund','outcome','complete_after_refund','refunded_outcome','pending') AS entry
             FROM pg_proc p WHERE pronamespace='cancellation_release'::regnamespace
         )
         SELECT current_user=session_user AND current_user='$role' AND inet_client_addr() IS NULL
@@ -357,7 +358,7 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
               AND prosecdef=entry AND has_function_privilege(oid,'EXECUTE')=(entry AND current_user='sauna_dispatch_east')
               AND NOT has_function_privilege('sauna_release_owner',oid,'EXECUTE')
               AND NOT has_function_privilege(oid,'EXECUTE WITH GRANT OPTION')) FROM dispatch)
-          AND (SELECT count(*)=8 AND count(*) FILTER (WHERE entry)=4
+          AND (SELECT count(*)=9 AND count(*) FILTER (WHERE entry)=5
               AND bool_and(proowner='sauna_release_owner'::regrole
               AND proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
               AND prosecdef=entry AND has_function_privilege(oid,'EXECUTE')=(entry AND current_user='sauna_release_east')

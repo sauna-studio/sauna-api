@@ -42,7 +42,7 @@ public struct LocalDatabaseConfiguration: Sendable, CustomStringConvertible, Cus
               ["sauna_local", "sauna_atlas_replay", "sauna_employment_worker_test",
                CustomerHistoryClient.database].contains(database),
               let path = environment["PGPASSWORD_FILE"], path.hasPrefix("/"), !path.contains("\0"),
-              !["assertion-password", CustomerHistoryClient.passwordFile].contains(
+              !["assertion-password", CustomerHistoryClient.passwordFile, CancellationReleaseClient.passwordFile].contains(
                   URL(fileURLWithPath: path).lastPathComponent.lowercased()) else {
             throw LocalDatabaseError.invalidConfiguration
         }
@@ -134,6 +134,29 @@ public struct LocalDatabaseConfiguration: Sendable, CustomStringConvertible, Cus
             guard secret != password else { throw LocalDatabaseError.invalidConfiguration }
             let pool = connection(username: CustomerHistoryClient.login, password: secret, timeout: .seconds(2))
             return CustomerHistoryClient(application: application, pool: pool, facilityID: facilityID, runID: runID)
+        } catch {
+            throw LocalDatabaseError.invalidConfiguration
+        }
+    }
+
+    /// The release login lives next to the history login in the same disposable database.
+    package func makeReleaseClient(environment: [String: String]) throws -> CancellationReleaseClient? {
+        typealias History = CustomerHistoryClient.Setting
+        guard let path = environment[CancellationReleaseClient.setting] else { return nil }
+        guard host == "127.0.0.1", port == 55433, database == CustomerHistoryClient.database,
+              let history = environment[History.passwordFile.rawValue],
+              history.hasSuffix("/" + CustomerHistoryClient.passwordFile),
+              path == history.dropLast(CustomerHistoryClient.passwordFile.count) + CancellationReleaseClient.passwordFile,
+              let facility = environment[History.facilityID.rawValue], let facilityID = UUID(uuidString: facility),
+              let runID = environment[History.runID.rawValue] else { throw LocalDatabaseError.invalidConfiguration }
+        do {
+            let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+            let secret = try Self.dedicatedPassword(CancellationReleaseClient.passwordFile, in: directory)
+            guard secret != password, try secret != Self.dedicatedPassword(CustomerHistoryClient.passwordFile, in: directory) else {
+                throw LocalDatabaseError.invalidConfiguration
+            }
+            let pool = connection(username: CancellationReleaseClient.login, password: secret, timeout: .seconds(2))
+            return CancellationReleaseClient(pool: pool, facilityID: facilityID, runID: runID)
         } catch {
             throw LocalDatabaseError.invalidConfiguration
         }

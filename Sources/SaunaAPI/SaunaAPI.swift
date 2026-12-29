@@ -39,6 +39,9 @@ struct SaunaAPICommand {
             guard cancellation == nil || (cancellation == "1" && CustomerHistoryClient.isRequested(environment)) else {
                 throw AuthenticationError.invalidInput
             }
+            guard environment[CancellationReleaseClient.setting] == nil || cancellation == "1" else {
+                throw AuthenticationError.invalidInput
+            }
             if enabled == "1" {
                 guard configuration.bindHost == "127.0.0.1" || configuration.bindHost == "::1" else { throw AuthenticationError.invalidInput }
                 let database = try LocalDatabaseConfiguration(environment: environment)
@@ -48,6 +51,7 @@ struct SaunaAPICommand {
                     runID: environment["SAUNA_ASSERTION_RUN_ID"]
                 )
                 let history = try database.makeHistoryClient(for: client, environment: environment)
+                let release = try database.makeReleaseClient(environment: environment)
                 let dedicated = assertions != nil || history != nil
                 var localServices: [any Service] = []
                 if !dedicated { localServices.append(client) }
@@ -56,6 +60,7 @@ struct SaunaAPICommand {
                         store: InventoryExpiryStore(client: client, facilityID: expiryFacilityID)
                     ))
                 }
+                if let release { localServices.append(CancellationReleaseScheduler(runner: release.runner)) }
                 if employmentMode != nil {
                     // Limit synthetic outcomes before leasing; choosing an outcome
                     // after a global claim could delay checks for other enrollments.
@@ -83,9 +88,11 @@ struct SaunaAPICommand {
                         group.addTask { await client.run() }
                         if let assertions { group.addTask { await assertions.pool.run() } }
                         if let history { group.addTask { await history.pool.run() } }
+                        if let release { group.addTask { await release.pool.run() } }
                         defer { group.cancelAll() }
                         try await assertions?.verifyConnections()
                         try await history?.verifyConnections(acceptingCancellations: cancellation != nil)
+                        try await release?.verifyConnection()
                         try await app.runService()
                     }
                 } else {

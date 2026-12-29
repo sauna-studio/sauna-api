@@ -256,3 +256,31 @@ BEGIN
 END;
 $complete$;
 REVOKE ALL ON FUNCTION cancellation_release.complete_after_refund(uuid,uuid,uuid) FROM PUBLIC;
+
+-- Finds work for the scheduler and permits nothing. Each completion checks
+-- the locked booking again, so a stale or blocked row here releases no seat.
+CREATE OR REPLACE FUNCTION cancellation_release.pending(requested uuid, after_booking uuid, page_size integer)
+RETURNS TABLE (reservation_id uuid, request_id uuid, refunded boolean)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $pending$
+BEGIN
+    PERFORM cancellation_release.require_facility(requested);
+    IF page_size IS NULL OR page_size NOT BETWEEN 1 AND 100 THEN
+        RAISE invalid_parameter_value USING MESSAGE='Invalid release page';
+    END IF;
+    RETURN QUERY
+    SELECT r.reservation_id,r.request_id,r.refund_minor>0
+    FROM public.reservation_cancellations AS r
+    WHERE r.facility_id=requested AND (after_booking IS NULL OR r.reservation_id>after_booking)
+      AND NOT EXISTS (SELECT FROM public.cancellation_inventory_releases AS l
+                      WHERE l.facility_id=r.facility_id AND l.reservation_id=r.reservation_id)
+      AND (r.refund_minor=0 OR (
+          EXISTS (SELECT FROM public.cancellation_refund_results AS z
+                  WHERE z.facility_id=r.facility_id AND z.reservation_id=r.reservation_id
+                    AND z.request_id=r.request_id AND z.result='succeeded')
+          AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops AS x
+                          WHERE x.facility_id=r.facility_id AND x.reservation_id=r.reservation_id)))
+    ORDER BY r.reservation_id LIMIT page_size;
+END;
+$pending$;
+REVOKE ALL ON FUNCTION cancellation_release.pending(uuid,uuid,integer) FROM PUBLIC;

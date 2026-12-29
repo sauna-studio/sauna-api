@@ -165,6 +165,50 @@ extension CancellationScenarios {
         }
     }
 
+    /// Runs last. The customer won the race for booking 29, which returns nothing within a day of the visit.
+    /// The facility decided on the others, and nobody sent their refunds.
+    func verifyReleaseExecutable(customerFile: String, historyFile: String, releaseFile: String) async throws {
+        let store = CancellationReleaseStore(client: release, facilityID: east)
+        func request(_ number: Int, _ path: CancellationReleaseRequest.Path) -> CancellationReleaseRequest {
+            .init(facilityID: east, reservationID: id(1, number), requestID: id(3, number), path: path)
+        }
+        let listed = try await store.pending(after: nil, limit: 100)
+        guard let ready = listed.first(where: { $0.reservationID == id(1, 29) }), ready.path == .withoutRefund,
+              ![10, 13, 30, 19].contains(where: { number in listed.contains { $0.reservationID == id(1, number) } }),
+              try await store.outcome(for: ready) == nil else { throw LocalDatabaseError.unavailable }
+
+        let settings = ["SAUNA_LOCAL_CANCELLATION": "1", "SAUNA_RELEASE_PASSWORD_FILE": releaseFile]
+        let output = Pipe()
+        let process = try start(environment(port: Int.random(in: 49152...65535), customerFile: customerFile,
+                                            historyFile: historyFile, changes: settings), output: output)
+        defer { stop(process) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        var receipt: CancellationReleaseReceipt?
+        while receipt == nil {
+            guard process.isRunning, ContinuousClock.now < deadline else { throw LocalDatabaseError.unavailable }
+            try await Task.sleep(for: .milliseconds(50))
+            receipt = try await store.outcome(for: ready)
+        }
+        for number in [10, 13, 30, 19] {
+            guard try await store.outcome(for: request(number, .afterRefund)) == nil else { throw LocalDatabaseError.unavailable }
+        }
+        process.terminate()
+        try await waitForExit(process)
+        let printed = String(decoding: try output.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self).lowercased()
+        // Every synthetic facility, booking, person and application starts like this.
+        guard process.terminationReason == .exit, process.terminationStatus == 0, !printed.contains("0200000"),
+              try await store.pending(after: nil, limit: 100).contains(where: { $0.reservationID == id(1, 29) }) == false else {
+            throw LocalDatabaseError.unavailable
+        }
+
+        let missing = releaseFile.replacingOccurrences(of: "/release-password", with: "/dispatch-password")
+        for changes in [["SAUNA_RELEASE_PASSWORD_FILE": releaseFile],
+                        settings.merging(["SAUNA_RELEASE_PASSWORD_FILE": missing]) { $1 },
+                        settings.merging(["SAUNA_RELEASE_PASSWORD_FILE": "release-password"]) { $1 }] {
+            try await verifyRefusedStart(changes, customerFile: customerFile, historyFile: historyFile)
+        }
+    }
+
     // The unchanged settings start in verifyRunning, so only the change can stop this process.
     private func verifyRefusedStart(_ changes: [String: String], customerFile: String, historyFile: String) async throws {
         let port = Int.random(in: 49152...65535)

@@ -69,6 +69,7 @@ struct CancellationWorkerDatabaseTests {
                     try await scenarios.verifyHistoryExecutable(customerFile: customerPath, historyFile: workerPath)
                     try await scenarios.verifyCancellationExecutable(customerFile: customerPath, historyFile: workerPath)
                     try await scenarios.verify()
+                    try await scenarios.verifyReleaseExecutable(customerFile: customerPath, historyFile: workerPath, releaseFile: releasePath)
                     return true
                 }
                 group.addTask {
