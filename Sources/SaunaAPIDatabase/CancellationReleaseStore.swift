@@ -59,6 +59,25 @@ struct CancellationReleaseStore: Sendable, CustomStringConvertible, CustomDebugS
         }
     }
 
+    /// Cancellations that may be ready, in booking order. Being listed permits nothing.
+    func pending(after reservationID: UUID?, limit: Int) async throws -> [CancellationReleaseRequest] {
+        do {
+            return try await authenticationDeadline {
+                try await authenticationConnection(client) { connection in
+                    try await CheckoutTransaction.query(InventoryQueries.pendingReleases(facilityID: facilityID,
+                        afterReservation: reservationID, pageSize: limit), on: connection).map { source in
+                        let row = try InventoryQueries.PendingReleasesRow(row: source)
+                        return CancellationReleaseRequest(facilityID: facilityID, reservationID: row.reservationID,
+                                                          requestID: row.requestID, path: row.refunded ? .afterRefund : .withoutRefund)
+                    }
+                }
+            }
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw InventoryError.unavailable
+        }
+    }
+
     private enum Action { case complete, lookup }
 
     private static func read(_ request: CancellationReleaseRequest, action: Action,

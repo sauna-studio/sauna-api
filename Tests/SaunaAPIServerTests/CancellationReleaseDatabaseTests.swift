@@ -21,6 +21,7 @@ extension CancellationScenarios {
                     reservationID: id(1, 1), requestID: id(3, 1)), on: connection)
                 try await denied(InventoryQueries.completeWithoutRefund(facilityID: east,
                     reservationID: id(1, 6), requestID: id(3, 6)), on: connection)
+                try await denied(InventoryQueries.pendingReleases(facilityID: east, afterReservation: nil, pageSize: 1), on: connection)
             }
         }
         for client in [release, concurrent] {
@@ -38,6 +39,7 @@ extension CancellationScenarios {
                     reservationID: id(1, 1), requestID: id(3, 1)), on: connection)
                 try await denied(InventoryQueries.completeAfterRefund(facilityID: west,
                     reservationID: id(1, 18), requestID: id(3, 18)), on: connection)
+                try await denied(InventoryQueries.pendingReleases(facilityID: west, afterReservation: nil, pageSize: 1), on: connection)
             }
         }
         let mismatch = CancellationReleaseStore(client: release, facilityID: west)
@@ -138,6 +140,17 @@ extension CancellationScenarios {
         for number in [2, 3, 16, 19, 21, 23, 24] { try await verifyNoRelease(number) }
         let kept = request(6, .withoutRefund)
         let paid = request(17, .afterRefund)
+        // Refunds that are pending, failed or stopped are not listed. One booking per page still reaches the end.
+        guard try await releases.pending(after: nil, limit: 100) == [kept, paid],
+              try await releases.pending(after: nil, limit: 1) == [kept],
+              try await releases.pending(after: kept.reservationID, limit: 1) == [paid],
+              try await releases.pending(after: paid.reservationID, limit: 1).isEmpty else { throw LocalDatabaseError.unavailable }
+        for size in [0, 101] {
+            do {
+                _ = try await releases.pending(after: nil, limit: size)
+                throw LocalDatabaseError.unavailable
+            } catch InventoryError.unavailable {}
+        }
         let wrong = [request(6, .afterRefund), request(17, .withoutRefund),
                      request(6, .withoutRefund, requestID: 17), request(17, .afterRefund, requestID: 6)]
         for check in wrong {

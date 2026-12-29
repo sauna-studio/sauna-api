@@ -901,6 +901,34 @@ FROM cancellation_release.refunded_outcome(
     sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid
 ) AS result;
 
+-- name: PendingReleases :many
+SELECT result.reservation_id::uuid AS reservation_id, result.request_id::uuid AS request_id, result.refunded::boolean AS refunded
+FROM cancellation_release.pending(
+    sqlc.arg(facility_id)::uuid, sqlc.narg(after_reservation)::uuid, sqlc.arg(page_size)::integer
+) AS result
+ORDER BY result.reservation_id;
+
+-- name: CheckReleaseConnection :many
+-- The login reaches seats through functions only. Reading one page also checks its facility.
+SELECT 1::integer AS allowed
+WHERE current_user=session_user AND current_user=sqlc.arg(login)::text
+  AND current_setting('is_superuser')='off'
+  AND current_setting('server_version_num')::integer BETWEEN 180000 AND 189999
+  AND current_setting('transaction_isolation')='read committed'
+  AND current_setting('transaction_read_only')='off'
+  AND current_database()=sqlc.arg(database_name)::text
+  AND current_setting('sauna.disposable_cancellation',true)='on'
+  AND sqlc.arg(run_id)::text<>'' AND current_setting('sauna.cancellation_run',true)=sqlc.arg(run_id)::text
+  AND NOT has_schema_privilege('sauna_app','cancellation_release','USAGE')
+  AND has_schema_privilege('cancellation_release','USAGE')
+  AND NOT has_schema_privilege('customer_cancellation','USAGE')
+  AND NOT has_schema_privilege('cancellation_refund','USAGE')
+  AND has_function_privilege('cancellation_release.pending(uuid,uuid,integer)','EXECUTE')
+  AND has_function_privilege('cancellation_release.complete_without_refund(uuid,uuid,uuid)','EXECUTE')
+  AND has_function_privilege('cancellation_release.complete_after_refund(uuid,uuid,uuid)','EXECUTE')
+  AND NOT has_any_column_privilege('public.inventory_claims','SELECT,INSERT,UPDATE')
+  AND NOT has_any_column_privilege('public.reservation_cancellations','SELECT,INSERT,UPDATE');
+
 -- name: CustomerCancellationBasis :many
 -- One statement keeps the validated lines, original rule and payment in the
 -- same snapshot. A second successful event must not duplicate the booking.
