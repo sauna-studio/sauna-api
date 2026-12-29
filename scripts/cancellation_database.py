@@ -201,7 +201,7 @@ DO $body$
 BEGIN
     UPDATE public.auth_sessions s SET token_hash=decode(f.digest,'hex')
         FROM fixture_sessions f WHERE f.user_id=s.user_id AND f.origin=s.origin;
-    IF (SELECT count(*) FROM fixture_sessions)<>56 OR EXISTS (
+    IF (SELECT count(*) FROM fixture_sessions)<>60 OR EXISTS (
         SELECT FROM fixture_sessions f FULL JOIN
             (SELECT user_id,origin,token_hash FROM public.auth_sessions) s
             ON s.user_id=f.user_id AND s.origin=f.origin AND s.token_hash=decode(f.digest,'hex')
@@ -443,7 +443,7 @@ def create_sessions(directory, private):
     with new_file(sessions) as host, new_file(digests) as guest:
         # The customer sessions come first, then the staff sessions of the same people.
         for origin in ('http://localhost:5173', 'http://localhost:5174'):
-            for number in range(1, 29):
+            for number in range(1, 31):
                 token = secrets.token_bytes(32)
                 host.write(token)
                 person = f'02000002-0000-4000-8000-{number:012d}'

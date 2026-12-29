@@ -116,6 +116,46 @@ private struct FacilityCancellationHTTP {
         try await send("/receipt", headers(Self.manager), lookup(booking), .notFound)
     }
 
+    /// Asks as the customer of the booking, whose terms return nothing within a day of the visit.
+    private func customer(_ number: Int, _ suffix: String, _ payload: String) async throws -> (status: HTTPResponse.Status, body: [String: String]) {
+        let session = try fixture.token(number), count = check.requests
+        var fields: HTTPFields = [
+            .origin: "http://localhost:5173", .cookie: "__Host-sauna-customer-session=" + session.encoded,
+            cartCSRF: session.csrfToken, .contentType: "application/json",
+        ]
+        if suffix.isEmpty { fields[applicationKey] = UUID().uuidString }
+        let result = try await client.execute(uri: "/facilities/\(fixture.east)/reservation-cancellations" + suffix,
+                                              method: .post, headers: fields, body: ByteBuffer(string: payload))
+        guard check.requests > count, !check.detected else { throw LocalDatabaseError.unavailable }
+        let values = try JSONSerialization.jsonObject(with: Data(result.body.readableBytesView)) as? [String: Any] ?? [:]
+        return (result.status, values.mapValues { "\($0)" })
+    }
+
+    /// Both amounts are right for the side that asks, so only the other acceptance can refuse one.
+    func cancel(_ booking: Int, byFacility: Bool) async throws -> HTTPResponse.Status {
+        guard byFacility else {
+            let terms = #"{"reservationID":"\#(fixture.id(1, booking))","currency":"JPY","feeMinor":"1000","refundMinor":"0"}"#
+            return try await customer(booking, "", terms).status
+        }
+        return try await client.execute(uri: "/staff/facilities/\(fixture.east)/reservation-cancellations", method: .post,
+            headers: headers(Self.manager, key: fixture.id(3, booking)), body: ByteBuffer(string: request(booking))).status
+    }
+
+    func expectOpen(_ booking: Int) async throws {
+        let offered = try await customer(booking, "/preview", preview(booking))
+        let found = try await send("/preview", headers(Self.manager), preview(booking))
+        guard offered.status == .ok, offered.body["refundMinor"] == "0", offered.body["feeMinor"] == "1000",
+              found["state"] == "available", found["refundMinor"] == "1000" else { throw LocalDatabaseError.unavailable }
+    }
+
+    func expectAccepted(_ booking: Int, byFacility: Bool) async throws {
+        let found = try await send("/preview", headers(Self.manager), preview(booking))
+        guard found["state"] == "accepted", found["acceptedBy"] == (byFacility ? "facility" : "customer"),
+              found["refundMinor"] == (byFacility ? "1000" : "0"),
+              // The customer's lookup never returns a decision by the facility.
+              try await customer(booking, "/receipt", lookup(booking)).status == .notFound else { throw LocalDatabaseError.unavailable }
+    }
+
     func cancelAndReadBack() async throws {
         let booking = Self.owner, key = fixture.id(3, booking)
         for person in [Self.staff, Self.manager] {
@@ -254,19 +294,68 @@ extension CancellationScenarios {
         }
     }
 
-    func verifyFacilityCancellationHTTP() async throws {
-        try await verifyFacilityRevocation(9)
+    private func facilityHTTP(_ client: PostgresClient,
+                              _ body: @escaping @Sendable (FacilityCancellationHTTP) async throws -> Void) async throws {
         let api = ServiceAPI(authenticationClient: app, checkoutGateway: nil,
-                             cancellationConnection: .init(client: writer, facilityID: east))
+                             cancellationConnection: .init(client: client, facilityID: east))
         let application = try makeApplication(configuration: .init(), api: api, traceHTTP: true)
         let check = DisclosureCheck((sessions + staffSessions).flatMap { [$0.encoded, $0.csrfToken] } +
             ["private-test-marker", "pi_accepted_", "cs_test_accepted_", "re_accepted_", "evt_accepted_", "refundMinor"])
-        try await InspectedApplication(app: application, logger: check.logger).test(.live) { client in
-            let http = FacilityCancellationHTTP(fixture: self, client: client, check: check)
+        try await InspectedApplication(app: application, logger: check.logger).test(.live) { http in
+            try await body(FacilityCancellationHTTP(fixture: self, client: http, check: check))
+        }
+        guard !check.detected, check.requests > 0 else { throw LocalDatabaseError.unavailable }
+    }
+
+    /// Two servers with their own database connections. Both requests wait for the same booking
+    /// before either can continue, so the one that came first must win.
+    private func verifyFacilityRace(_ number: Int, facilityFirst: Bool) async throws {
+        let earlier = try await writer.withConnection { try await backend($0) }
+        let later = try await peer.withConnection { try await backend($0) }
+        try await facilityHTTP(writer) { first in
+            try await facilityHTTP(peer) { second in
+                try await first.expectOpen(number)
+                let statuses = try await receiver.withConnection { connection in
+                    _ = try await CheckoutTransaction.query("BEGIN", on: connection)
+                    do {
+                        let held = try await CheckoutTransaction.query("""
+                            SELECT 1 FROM public.reservations WHERE facility_id=\(east) AND id=\(id(1, number)) FOR UPDATE
+                            """, on: connection)
+                        guard held.count == 1 else { throw LocalDatabaseError.unavailable }
+                        func waiting(_ pid: Int32, for blockers: [Int32]) async throws {
+                            let end = ContinuousClock.now.advanced(by: .seconds(4))
+                            while try await CheckoutTransaction.query("SELECT 1 WHERE pg_blocking_pids(\(pid)) && \(blockers)",
+                                                                      on: connection).isEmpty {
+                                guard ContinuousClock.now < end else { throw LocalDatabaseError.unavailable }
+                                try await Task.sleep(for: .milliseconds(20))
+                            }
+                        }
+                        let own = try await CheckoutTransaction.query("SELECT pg_backend_pid()", on: connection)[0].decode(Int32.self)
+                        async let winner = first.cancel(number, byFacility: facilityFirst)
+                        try await waiting(earlier, for: [own])
+                        async let loser = second.cancel(number, byFacility: !facilityFirst)
+                        try await waiting(later, for: [own, earlier])
+                        _ = try await CheckoutTransaction.query("COMMIT", on: connection)
+                        return try await [winner, loser]
+                    } catch {
+                        _ = try? await connection.close()
+                        throw error
+                    }
+                }
+                guard statuses == [.ok, .conflict] else { throw LocalDatabaseError.unavailable }
+                try await second.expectAccepted(number, byFacility: facilityFirst)
+            }
+        }
+    }
+
+    func verifyFacilityCancellationHTTP() async throws {
+        try await verifyFacilityRevocation(9)
+        try await facilityHTTP(writer) { http in
             try await http.rejectOthers()
             try await http.cancelAndReadBack()
         }
-        guard !check.detected, check.requests > 0 else { throw LocalDatabaseError.unavailable }
+        try await verifyFacilityRace(29, facilityFirst: false)
+        try await verifyFacilityRace(30, facilityFirst: true)
         try await verifyFacilityLoss(9, at: .apply)
         try await verifyFacilityLoss(9, at: .commit)
     }
