@@ -30,6 +30,8 @@ tags:
   description: Work and leave of facility staff. Personal data for members of the facility only.
 - name: Reservations
   description: Customer reservations for all items in a hold.
+- name: BookingMessages
+  description: Messages between a customer and a facility about one booking. Personal data.
 - name: Checkout
   description: Hosted checkout for the customer's own pending reservation.
 paths:
@@ -1517,6 +1519,151 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/conversations:
+    get:
+      operationId: staffListConversations
+      tags: [BookingMessages]
+      summary: List conversations about bookings, latest first
+      description: >-
+        Owners, managers and staff may read. With waiting=true only conversations whose last customer message was
+        neither answered nor dismissed. Pass both values of next to continue. A conversation moves to the top when
+        a message arrives, so pages do not show one single moment. The customer, amounts and payment details are
+        never included. Unknown and foreign facilities share a fixed 404. Unknown and duplicate query parameters
+        and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: waiting, in: query, required: false, schema: {type: boolean, default: false}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 50, default: 50}}
+      - {name: after, in: query, required: false, schema: {type: string, format: uuid}}
+      - {name: afterMessageAt, in: query, required: false, schema: {$ref: '#/components/schemas/RecordedInstant'}}
+      responses:
+        '200':
+          description: One page of conversations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffConversationPage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/reservations/{reservationID}/messages:
+    get:
+      operationId: staffListBookingMessages
+      tags: [BookingMessages]
+      summary: Read the conversation about a booking
+      description: >-
+        Owners, managers and staff may read, even before the first message. Without before or after the newest
+        messages come first. Names the colleague who answered, but not the customer. The text is personal data.
+        Show it as plain text without links and never log it. Unknown and foreign bookings share a fixed 404.
+        Unknown and duplicate query parameters and an Idempotency-Key are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: reservationID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 50, default: 50}}
+      - name: before
+        in: query
+        required: false
+        description: Older messages than this number, newest first. Not together with after.
+        schema: {type: integer, minimum: 0, maximum: 2147483647}
+      - name: after
+        in: query
+        required: false
+        description: Newer messages than this number, oldest first.
+        schema: {type: integer, minimum: 0, maximum: 2147483647}
+      responses:
+        '200':
+          description: The booking and one page of messages.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffBookingMessagePage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+    post:
+      operationId: staffSendBookingMessage
+      tags: [BookingMessages]
+      summary: Write to the customer for the facility
+      description: >-
+        Owners, managers and staff may write, also first. The customer sees only that the facility wrote.
+        seenNumber is the last number on the screen, or 0. Customer messages up to it stop waiting for a reply and
+        later ones keep waiting. Keep one Idempotency-Key per message. A retry by the same person with the same
+        text returns the number of the saved message. Messages cannot be changed or deleted. Query parameters and
+        unknown or duplicate JSON keys are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: reservationID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StaffBookingMessageRequest'}
+      responses:
+        '200':
+          description: The number of the saved message.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingMessageReceipt'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: The key was already used in this conversation by another person or with another text. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/reservations/{reservationID}/messages/dismiss:
+    post:
+      operationId: staffDismissBookingMessages
+      tags: [BookingMessages]
+      summary: Mark messages as needing no reply
+      description: >-
+        Owners, managers and staff. Customer messages up to seenNumber stop waiting for a reply. A later customer
+        message waits again. The mark never moves back, so repeating the request is safe. The customer does not
+        see it. A number beyond the last message, or any number before the first message, is rejected with 400. Query parameters, an Idempotency-Key and
+        unknown or duplicate JSON keys are rejected.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: reservationID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StaffBookingDismissal'}
+      responses:
+        '200':
+          description: The conversation after the mark.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffConversation'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /staff/facilities/{facilityID}/shifts:
     get:
       operationId: staffListShifts
@@ -2281,6 +2428,85 @@ paths:
         '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
         '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
         '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /facilities/{facilityID}/reservations/{reservationID}/messages:
+    get:
+      operationId: listBookingMessages
+      tags: [BookingMessages]
+      summary: Read the conversation about an own booking
+      description: >-
+        Any booking with a hold is in scope, whatever its payment or status. Without before or after the newest
+        messages come first. Never says who answered for the facility. Show the text as plain text without links
+        and never log it. Missing and foreign bookings share a fixed 404. Unknown and duplicate query parameters
+        and an Idempotency-Key are rejected.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: reservationID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 50, default: 50}}
+      - name: before
+        in: query
+        required: false
+        description: Older messages than this number, newest first. Not together with after.
+        schema: {type: integer, minimum: 0, maximum: 2147483647}
+      - name: after
+        in: query
+        required: false
+        description: Newer messages than this number, oldest first.
+        schema: {type: integer, minimum: 0, maximum: 2147483647}
+      responses:
+        '200':
+          description: One page of messages.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingMessagePage'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+    post:
+      operationId: sendBookingMessage
+      tags: [BookingMessages]
+      summary: Write to the facility about an own booking
+      description: >-
+        Allowed whatever the status of the booking, and without an end date. At most 30 messages per hour to one
+        facility. A 429 means this limit or the short limit that all requests share. Wait and retry with the same
+        key in both cases. Keep one Idempotency-Key per message. A retry with the same text returns
+        the number of the saved message and does not count again. Messages cannot be changed or deleted. Query
+        parameters and unknown or duplicate JSON keys are rejected.
+      security: [{CustomerSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: reservationID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5173']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BookingMessageRequest'}
+      responses:
+        '200':
+          description: The number of the saved message.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingMessageReceipt'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: The key was already used in this conversation by another person or with another text. Nothing changed.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
@@ -3315,6 +3541,107 @@ components:
       properties:
         expectedRevision: {type: integer, minimum: 0, maximum: 2147483646}
         name: {type: string, minLength: 1, maxLength: 200}
+    BookingMessageText:
+      type: string
+      description: >-
+        Trimmed plain text of 1 to 1000 Unicode code points with line feeds for line breaks. Requests may add
+        surrounding space or use CRLF. Other control characters, characters that change the direction of text
+        and text that shows nothing are rejected with 400.
+      minLength: 1
+      maxLength: 4000
+    BookingMessage:
+      type: object
+      additionalProperties: false
+      required: [number, from, text, sentAt]
+      properties:
+        number: {type: integer, minimum: 1, maximum: 2147483647}
+        from: {type: string, enum: [customer, facility]}
+        text: {$ref: '#/components/schemas/BookingMessageText'}
+        sentAt: {$ref: '#/components/schemas/RecordedInstant'}
+    BookingMessagePage:
+      type: object
+      additionalProperties: false
+      required: [messages, more]
+      properties:
+        messages: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/BookingMessage'}}
+        more: {type: boolean, description: Further messages exist in the direction of this page.}
+    BookingMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: {$ref: '#/components/schemas/BookingMessageText'}
+    BookingMessageReceipt:
+      type: object
+      additionalProperties: false
+      required: [number]
+      properties:
+        number: {type: integer, minimum: 1, maximum: 2147483647}
+    StaffBookingMessage:
+      type: object
+      additionalProperties: false
+      description: senderID and senderName only appear on messages from the facility.
+      required: [number, from, text, sentAt]
+      properties:
+        number: {type: integer, minimum: 1, maximum: 2147483647}
+        from: {type: string, enum: [customer, facility]}
+        text: {$ref: '#/components/schemas/BookingMessageText'}
+        sentAt: {$ref: '#/components/schemas/RecordedInstant'}
+        senderID: {type: string, format: uuid}
+        senderName: {type: string, minLength: 1, maxLength: 40}
+    StaffBookingMessagePage:
+      type: object
+      additionalProperties: false
+      required: [conversation, messages, more]
+      properties:
+        conversation: {$ref: '#/components/schemas/StaffConversation'}
+        messages: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/StaffBookingMessage'}}
+        more: {type: boolean, description: Further messages exist in the direction of this page.}
+    StaffBookingMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [seenNumber, text]
+      properties:
+        seenNumber: {type: integer, minimum: 0, maximum: 2147483647}
+        text: {$ref: '#/components/schemas/BookingMessageText'}
+    StaffBookingDismissal:
+      type: object
+      additionalProperties: false
+      required: [seenNumber]
+      properties:
+        seenNumber: {type: integer, minimum: 1, maximum: 2147483647}
+    StaffConversation:
+      type: object
+      additionalProperties: false
+      required: [reservationID, status, products, startsAt, endsAt, lastNumber, waiting]
+      properties:
+        reservationID: {type: string, format: uuid}
+        status:
+          type: string
+          description: >-
+            confirmed includes bookings whose accepted cancellation is still being processed, so do not tell
+            customers to come because of it. pending_payment remains after the deadline once a checkout began.
+          enum: [pending_payment, confirmed, cancelled, expired]
+        products: {type: array, minItems: 1, items: {type: string, minLength: 1}}
+        startsAt: {$ref: '#/components/schemas/RecordedInstant'}
+        endsAt: {$ref: '#/components/schemas/RecordedInstant'}
+        lastNumber: {type: integer, minimum: 0, maximum: 2147483647}
+        lastMessageAt: {$ref: '#/components/schemas/RecordedInstant'}
+        waiting: {type: boolean}
+    StaffConversationPosition:
+      type: object
+      additionalProperties: false
+      required: [after, afterMessageAt]
+      properties:
+        after: {type: string, format: uuid}
+        afterMessageAt: {$ref: '#/components/schemas/RecordedInstant'}
+    StaffConversationPage:
+      type: object
+      additionalProperties: false
+      required: [conversations]
+      properties:
+        conversations: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/StaffConversation'}}
+        next: {$ref: '#/components/schemas/StaffConversationPosition'}
     StaffFacilityPage:
       type: object
       additionalProperties: false

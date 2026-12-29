@@ -45,6 +45,8 @@ public struct StaffConversation: Sendable, Equatable {
     /// 0 before the first message.
     public let lastNumber: Int
     public let isWaiting: Bool
+    /// Missing before the first message.
+    public let lastMessage: StaffConversationCursor?
 }
 
 /// The position after a conversation, with the microseconds that a `Date` could lose.
@@ -174,7 +176,7 @@ struct BookingMessageStore: Sendable {
         guard try await !query(InventoryQueries.readableFacility(facilityID: facilityID, subjectID: subjectID, sessionHash: sessionHash,
                                                                  origin: origin)).isEmpty else { throw InventoryError.notAvailable }
         let listed = Array(found.prefix(limit))
-        return (listed.map(\.conversation), found.count > limit ? listed.last?.cursor : nil)
+        return (listed, found.count > limit ? listed.last?.lastMessage : nil)
     }
 
     func send(_ text: BookingMessageText, to booking: Booking, seen: Int, requestID: UUID, asCustomer: Bool) async throws -> Int {
@@ -183,7 +185,7 @@ struct BookingMessageStore: Sendable {
         if asCustomer { _ = try await query(FacilityQueries.lockBookingSender(facilityID: booking.facilityID, subjectID: subjectID)) }
         _ = try await query(FacilityQueries.openConversation(facilityID: booking.facilityID, reservationID: booking.reservationID,
             asCustomer: asCustomer, subjectID: subjectID, sessionHash: sessionHash, origin: origin))
-        let current = try await lock(booking, asCustomer: asCustomer)
+        guard let current = try await lock(booking, asCustomer: asCustomer) else { throw InventoryError.notAvailable }
 
         // A retry may arrive after the limit was reached, so look for it first.
         if let source = try await query(FacilityQueries.bookingMessageRequest(facilityID: booking.facilityID, reservationID: booking.reservationID,
@@ -213,8 +215,8 @@ struct BookingMessageStore: Sendable {
     func dismiss(_ booking: Booking, seen: Int) async throws -> StaffConversation {
         guard (1...Int(Int32.max)).contains(seen) else { throw InventoryError.invalidInput }
         try await requireAccess(booking, asCustomer: false)
-        let current = try await lock(booking, asCustomer: false)
-        guard seen <= current.lastNumber else { throw InventoryError.invalidInput }
+        // Without a message there is no number to mark.
+        guard let current = try await lock(booking, asCustomer: false), seen <= current.lastNumber else { throw InventoryError.invalidInput }
         if seen > current.handledNumber {
             let marked = try await query(FacilityQueries.dismissBookingMessages(seenNumber: seen, subjectID: subjectID,
                 facilityID: booking.facilityID, reservationID: booking.reservationID, sessionHash: sessionHash, origin: origin))
@@ -225,12 +227,11 @@ struct BookingMessageStore: Sendable {
     }
 
     /// Access may end during the wait, so check it again with the row held.
-    private func lock(_ booking: Booking, asCustomer: Bool) async throws -> FacilityQueries.LockConversationRow {
+    private func lock(_ booking: Booking, asCustomer: Bool) async throws -> FacilityQueries.LockConversationRow? {
         let locked = try await query(FacilityQueries.lockConversation(facilityID: booking.facilityID, reservationID: booking.reservationID,
             asCustomer: asCustomer, subjectID: subjectID, sessionHash: sessionHash, origin: origin))
         try await requireAccess(booking, asCustomer: asCustomer)
-        guard let source = locked.first else { throw InventoryError.notAvailable }
-        return try .init(row: source)
+        return try locked.first.map { try .init(row: $0) }
     }
 
     private func requireAccess(_ booking: Booking, asCustomer: Bool) async throws {
@@ -255,20 +256,20 @@ struct BookingMessageStore: Sendable {
         guard let found = try await readConversations(facilityID: booking.facilityID, reservationID: booking.reservationID, limit: 1).first else {
             throw InventoryError.notAvailable
         }
-        return found.conversation
+        return found
     }
 
     private func readConversations(facilityID: UUID, reservationID: UUID? = nil, onlyWaiting: Bool = false, after: StaffConversationCursor? = nil,
-                                   limit: Int) async throws -> [(conversation: StaffConversation, cursor: StaffConversationCursor?)] {
+                                   limit: Int) async throws -> [StaffConversation] {
         try await query(FacilityQueries.staffConversations(subjectID: subjectID, sessionHash: sessionHash, origin: origin,
             reservationID: reservationID, facilityID: facilityID, onlyWaiting: onlyWaiting, afterID: after?.id,
             afterMicroseconds: after?.microseconds, limit: limit)).map { source in
             let row = try FacilityQueries.StaffConversationsRow(row: source)
             guard let status = StaffConversation.Status(rawValue: row.status) else { throw InventoryError.unavailable }
             let products = try JSONDecoder().decode([String].self, from: Data(row.products.utf8))
-            return (.init(reservationID: row.reservationID, status: status, visit: try .init(startsAt: row.startsAt, endsAt: row.endsAt),
-                          products: products, lastNumber: row.lastNumber, isWaiting: row.waiting),
-                    row.lastNumber > 0 ? try .init(microseconds: row.lastMessageMicroseconds, id: row.reservationID) : nil)
+            return .init(reservationID: row.reservationID, status: status, visit: try .init(startsAt: row.startsAt, endsAt: row.endsAt),
+                          products: products, lastNumber: row.lastNumber, isWaiting: row.waiting,
+                         lastMessage: row.lastNumber > 0 ? try .init(microseconds: row.lastMessageMicroseconds, id: row.reservationID) : nil)
         }
     }
 
