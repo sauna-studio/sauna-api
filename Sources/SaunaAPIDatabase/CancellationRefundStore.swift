@@ -10,19 +10,50 @@ struct CancellationRefundStore: CancellationRefundRecording, CustomStringConvert
 
     /// Refunds without a recorded success or stop, in booking order. Being listed permits nothing.
     func pending(after reservationID: UUID?, limit: Int) async throws -> [CancellationRefundRequest] {
+        try await list {
+            try InventoryQueries.pendingRefunds(facilityID: facilityID, afterReservation: reservationID, pageSize: limit)
+        } decode: { source in
+            let row = try InventoryQueries.PendingRefundsRow(row: source)
+            return (row.reservationID, row.requestID)
+        }
+    }
+
+    /// Recorded successes whose next lookup is due, in booking order.
+    func dueChecks(after reservationID: UUID?, limit: Int) async throws -> [CancellationRefundRequest] {
+        try await list {
+            try InventoryQueries.dueRefundChecks(facilityID: facilityID, afterReservation: reservationID, pageSize: limit)
+        } decode: { source in
+            let row = try InventoryQueries.DueRefundChecksRow(row: source)
+            return (row.reservationID, row.requestID)
+        }
+    }
+
+    private func list(_ query: @escaping @Sendable () throws -> PostgresQuery,
+                      decode: @escaping @Sendable (PostgresRow) throws -> (UUID, UUID)) async throws -> [CancellationRefundRequest] {
         do {
             return try await authenticationDeadline {
                 try await authenticationConnection(client) { connection in
-                    try await CheckoutTransaction.query(InventoryQueries.pendingRefunds(facilityID: facilityID,
-                        afterReservation: reservationID, pageSize: limit), on: connection).map { source in
-                        let row = try InventoryQueries.PendingRefundsRow(row: source)
-                        return CancellationRefundRequest(facilityID: facilityID, reservationID: row.reservationID, requestID: row.requestID)
+                    try await CheckoutTransaction.query(query(), on: connection).map { source in
+                        let (reservationID, requestID) = try decode(source)
+                        return CancellationRefundRequest(facilityID: facilityID, reservationID: reservationID, requestID: requestID)
                     }
                 }
             }
         } catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             throw InventoryError.unavailable
+        }
+    }
+
+    func markChecked(_ plan: CancellationRefundPlan) async throws {
+        let request = plan.request
+        try await execute(request, query: {
+            try InventoryQueries.recordRefundCheck(facilityID: request.facilityID,
+                reservationID: request.reservationID, requestID: request.requestID, refundKey: plan.key)
+        }) { row in
+            guard let row, try InventoryQueries.RecordRefundCheckRow(row: row).recorded else {
+                throw InventoryError.unavailable
+            }
         }
     }
 

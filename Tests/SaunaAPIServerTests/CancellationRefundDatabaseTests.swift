@@ -256,6 +256,16 @@ extension CancellationScenarios {
               await transport.requests.filter({ $0.method == .post }).count == 1 else {
             throw LocalDatabaseError.unavailable
         }
+        // A later look reads the same refund again, saves the time and sends nothing.
+        let checks = try fixture(plan, success)
+        let checker = CancellationRefundRunner(pending: { _, _ in [plan.request] },
+            process: { [checking = try coordinator(plan, checks, using: dispatch)] in try await checking.check($0) })
+        guard try await store.dueChecks(after: nil, limit: 100).isEmpty,
+              try await checker.processNext(after: nil) == CancellationBatch(finished: 1),
+              await checks.requests.count == success.count, await checks.requests.allSatisfy({ $0.method == .get }),
+              try await store.dueChecks(after: nil, limit: 100).isEmpty else {
+            throw LocalDatabaseError.unavailable
+        }
         return plan
     }
 
@@ -264,6 +274,10 @@ extension CancellationScenarios {
         for size in [0, 101] {
             do {
                 _ = try await dispatch.pending(after: nil, limit: size)
+                throw LocalDatabaseError.unavailable
+            } catch InventoryError.unavailable {}
+            do {
+                _ = try await dispatch.dueChecks(after: nil, limit: size)
                 throw LocalDatabaseError.unavailable
             } catch InventoryError.unavailable {}
         }

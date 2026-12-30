@@ -1,0 +1,2 @@
+-- Create "cancellation_refund_checks" table
+CREATE TABLE "cancellation_refund_checks" ("facility_id" uuid NOT NULL, "reservation_id" uuid NOT NULL, "checked_at" timestamptz NOT NULL, PRIMARY KEY ("facility_id", "reservation_id"), CONSTRAINT "refund_check_result_fk" FOREIGN KEY ("facility_id", "reservation_id") REFERENCES "cancellation_refund_results" ("facility_id", "reservation_id") ON UPDATE NO ACTION ON DELETE NO ACTION, CONSTRAINT "refund_check_valid" CHECK (isfinite(checked_at)));

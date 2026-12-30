@@ -114,3 +114,55 @@ $record$;
 REVOKE ALL ON FUNCTION cancellation_refund.record_verified(
     uuid,uuid,uuid,uuid,text,bytea,text,bigint,text,text
 ) FROM PUBLIC;
+
+-- A refund can still fail after its success, and a dispute can follow months later. Lists the recorded
+-- successes whose next lookup is due. Being listed permits nothing, and a stop ends the lookups.
+CREATE OR REPLACE FUNCTION cancellation_refund.due_checks(requested uuid, after_booking uuid, page_size integer)
+RETURNS TABLE (reservation_id uuid, request_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $due$
+DECLARE instant timestamptz := clock_timestamp();
+BEGIN
+    PERFORM cancellation_refund.require_facility(requested);
+    IF page_size IS NULL OR page_size NOT BETWEEN 1 AND 100 THEN
+        RAISE invalid_parameter_value USING MESSAGE='Invalid refund page';
+    END IF;
+    RETURN QUERY
+    SELECT z.reservation_id,z.request_id
+    FROM public.cancellation_refund_results AS z
+    JOIN public.reservation_cancellations AS r ON r.facility_id=z.facility_id
+      AND r.reservation_id=z.reservation_id AND r.request_id=z.request_id
+    LEFT JOIN public.cancellation_refund_checks AS c ON c.facility_id=z.facility_id AND c.reservation_id=z.reservation_id
+    WHERE z.facility_id=requested AND (after_booking IS NULL OR z.reservation_id>after_booking) AND z.result='succeeded'
+      -- Card networks count from the payment or from the planned visit, usually for 120 days.
+      AND instant<greatest(z.resolved_at,r.first_use_at)+interval '180 days'
+      -- A failed refund comes back within about 30 days.
+      AND instant>=coalesce(c.checked_at,z.resolved_at)
+          +CASE WHEN instant<z.resolved_at+interval '35 days' THEN interval '1 day' ELSE interval '7 days' END
+      AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops AS x
+                      WHERE x.facility_id=z.facility_id AND x.reservation_id=z.reservation_id)
+    ORDER BY z.reservation_id LIMIT page_size;
+END;
+$due$;
+REVOKE ALL ON FUNCTION cancellation_refund.due_checks(uuid,uuid,integer) FROM PUBLIC;
+
+-- Only a complete lookup may call this. It never changes the recorded result.
+CREATE OR REPLACE FUNCTION cancellation_refund.record_check(
+    requested uuid, booking uuid, application uuid, expected_key uuid
+)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $check$
+BEGIN
+    PERFORM cancellation_refund.lock_scope(requested);
+    PERFORM cancellation_refund.lock_start(requested,booking,application);
+    INSERT INTO public.cancellation_refund_checks AS c(facility_id,reservation_id,checked_at)
+    SELECT z.facility_id,z.reservation_id,clock_timestamp() FROM public.cancellation_refund_results AS z
+    WHERE z.facility_id=requested AND z.reservation_id=booking AND z.request_id=application
+      AND z.refund_key=expected_key AND z.result='succeeded'
+    ON CONFLICT (facility_id,reservation_id) DO UPDATE SET checked_at=greatest(c.checked_at,excluded.checked_at);
+    IF NOT FOUND THEN RETURN false; END IF;
+    PERFORM cancellation_refund.require_facility(requested);
+    RETURN true;
+END;
+$check$;
+REVOKE ALL ON FUNCTION cancellation_refund.record_check(uuid,uuid,uuid,uuid) FROM PUBLIC;

@@ -3092,9 +3092,9 @@ components:
         refundStatus:
           type: string
           description: >-
-            What was recorded about the refund, which is not checked again after a success. A later
-            failure or dispute may stay unknown. succeeded remains even if one is recorded, so
-            never show it without attention. Only succeeded has refundedAt.
+            What was recorded about the refund. It is looked up again for some months after a success, so
+            a later failure or dispute can take days to appear or stay unknown. succeeded remains even
+            if one is recorded, so never show it without attention. Only succeeded has refundedAt.
           enum: [not_required, pending, succeeded, failed]
         attention:
           type: string
@@ -3275,7 +3275,7 @@ components:
           enum: [none, not_required, pending, succeeded, failed]
         needsReview:
           type: boolean
-          description: Staff must check the records. A verified refund can still be shown as succeeded.
+          description: Staff must check the records. A verified refund can still be shown as succeeded, unless it failed afterwards.
         cancelledBy:
           type: string
           description: >-

@@ -900,6 +900,17 @@ CREATE TABLE public.cancellation_refund_results (
     )
 );
 
+-- The last complete lookup of a refund after its recorded success. It only spaces the next one.
+CREATE TABLE public.cancellation_refund_checks (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    checked_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id),
+    CONSTRAINT refund_check_result_fk FOREIGN KEY (facility_id, reservation_id)
+        REFERENCES public.cancellation_refund_results (facility_id, reservation_id),
+    CONSTRAINT refund_check_valid CHECK (isfinite(checked_at))
+);
+
 CREATE TABLE public.cancellation_inventory_releases (
     facility_id uuid NOT NULL,
     reservation_id uuid NOT NULL,

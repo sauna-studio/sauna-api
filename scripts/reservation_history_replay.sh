@@ -51,9 +51,11 @@ history_state 16 'cancelled|paid|pending|t|none|none'
 history_state 32 'cancelled|paid|failed|t|none|none'
 history_state 34 'cancelled|paid|pending|t|none|none'
 history_state 37 'cancelled|paid|succeeded|f|none|none'
-for index in 31 33 38 44; do
+for index in 31 38 44; do
     history_state "$index" 'cancelled|paid|succeeded|t|none|none'
 done
+# The refund failed after its recorded success, so the customer must not read it as finished.
+history_state 33 'cancelled|paid|failed|t|none|none'
 history_state 42 'cancelled|paid|pending|t|none|none'
 history_case 26
 expect_denial "$reader" "SELECT count(*) FROM $listings" 28000

@@ -565,6 +565,9 @@ assert_result sauna_dispatch_east "$(observation re_facility_54 succeeded)" succ
 assert_result sauna_admin "$stops" 0
 handled '{duplicate}|1|refunded_otherwise|f' 1
 assert_result sauna_release_east "$listed" ''
+# The automatic refund can still fail after that. Then it was not paid twice, but the failure is news.
+assert_result sauna_dispatch_east "$(observation re_facility_54 failed)" stopped
+handled '{failed}|1|refunded_otherwise|f' 1
 
 # Seats that a changed allocation kept although the refund was settled.
 facility_case 50
@@ -598,6 +601,9 @@ assert_result "$login" "$(resolve "1,ARRAY['dispute'],'reopened'")" 2
 told 47 'pending|t|-'
 facility_case 49
 told 49 'succeeded|f|-'
+# A refund that failed after its recorded success.
+facility_case 54
+told 54 'failed|t|-'
 facility_case 50
 told 50 'not_required|f|-'
 

@@ -1,4 +1,4 @@
-h1:FBOrbIlyfgQCs0a0y3omN3I8zfvMbeYPH3+v9nffuHc=
+h1:RCIAUho3uAXsesm4QCIq/58qGV8VjqGxwyDuhMacJuQ=
 20261031164426_initial_schema.sql h1:kvYqCyuGIeSIYr8Wjr+8TSWn0VwZKj0zd2LmDSGm55I=
 20261031165105_webauthn_challenge_lifecycle.sql h1:WtYCDOsmvFEUnDnzmcYD68Dw9PKXwIrgpV4pRZ8sois=
 20261031172216_passkey_accounts_sessions.sql h1:uOMkwI/MT8Yae4wHCzEX1UUwSsvzTsB1dSDhncA3KQk=
@@ -38,3 +38,4 @@ h1:FBOrbIlyfgQCs0a0y3omN3I8zfvMbeYPH3+v9nffuHc=
 20261229092941_booking_messages.sql h1:QPTHXB+C/kGwZeaOLfhN6q7kgGP0+nLRqb3GQJZVR+I=
 20261230142855_refund_resolutions.sql h1:qrR9blBZUGxbKTlgvCE0oVqjcPd9X+HyJ6WNnVbNnyY=
 20261230151757_decided_seat_release.sql h1:yqIk4WOoX3Chhp7ZilHMv7buSWIdux9E8QT4hg+shYY=
+20261230155330_refund_checks.sql h1:IB0gr+2SF9jw1BoG46ZpqwsR5o2c9VWG4EUhKgvaot0=

@@ -29,35 +29,54 @@ struct CancellationRefundCoordinator: Sendable, CustomStringConvertible, CustomD
     }
 
     func process(_ request: CancellationRefundRequest) async throws -> Outcome {
+        try await run(request) { prepared, target, refunds in
+            let plan = prepared.plan
+            if let digest = prepared.chargeDigest {
+                let receipt = try await receipt(for: plan)
+                // A stored success also makes the request ineligible for
+                // submission. Read the independent stop flag first.
+                if receipt.stopped { return .recorded(.stopped) }
+                if receipt.resolvedMicroseconds != nil { return .recorded(.succeeded) }
+                if prepared.stopped { return .recorded(.stopped) }
+                return try await reconcile(plan, target, refunds, digest: digest, known: receipt.refundID)
+            }
+            if prepared.stopped { return .recorded(.stopped) }
+            return try await submit(plan, target, refunds)
+        }
+    }
+
+    /// Looks up a refund again after its recorded success. This never sends a refund.
+    func check(_ request: CancellationRefundRequest) async throws -> Outcome {
+        try await run(request) { prepared, target, refunds in
+            guard let digest = prepared.chargeDigest else { return .noTarget }
+            let receipt = try await receipt(for: prepared.plan)
+            guard receipt.resolvedMicroseconds != nil else { return .noTarget }
+            // Another problem that is already known must not hide a later failure, so the stop flag does not matter here.
+            let outcome = try await reconcile(prepared.plan, target, refunds, digest: digest, known: receipt.refundID, rechecking: true)
+            switch outcome {
+            case .recorded(.succeeded): try await store.markChecked(prepared.plan)
+            // A recorded stop ends the lookups by itself. Its only report must not get lost here.
+            case .recorded(.stopped): try? await store.markChecked(prepared.plan)
+            default: break
+            }
+            return outcome
+        }
+    }
+
+    private func run(_ request: CancellationRefundRequest,
+                     _ work: (CancellationRefundPreparation, CheckoutRefundTarget, StripeRefunds) async throws -> Outcome) async throws -> Outcome {
         do {
             try Task.checkCancellation()
             guard let prepared = try await store.prepare(request) else { return .noTarget }
             let plan = prepared.plan
-            guard request == plan.request else { throw InventoryError.unavailable }
+            guard request == plan.request, prepared.chargeDigest.map({ $0.count == 32 }) != false else {
+                throw InventoryError.unavailable
+            }
             let target = try plan.target(at: microseconds())
             let refunds = try StripeRefunds(transport: transport, target: target,
                 orderReference: gateway.reference(for: target.order), cancellation: request.requestID)
             do {
-                if let digest = prepared.chargeDigest {
-                    guard digest.count == 32 else { throw InventoryError.unavailable }
-                    let receipt = try await store.receipt(for: plan)
-                    guard receipt.request == request, receipt.key == plan.key,
-                          receipt.refundID.map({ CheckoutAttempt.validID($0, prefix: "re_") }) != false else {
-                        throw InventoryError.unavailable
-                    }
-                    // A stored success also makes the request ineligible for
-                    // submission. Read the independent stop flag first.
-                    if receipt.stopped { return .recorded(.stopped) }
-                    if let resolved = receipt.resolvedMicroseconds {
-                        guard receipt.refundID != nil, resolved >= plan.startedMicroseconds,
-                              resolved <= (try microseconds()) else { throw InventoryError.unavailable }
-                        return .recorded(.succeeded)
-                    }
-                    if prepared.stopped { return .recorded(.stopped) }
-                    return try await reconcile(plan, target, refunds, digest: digest, known: receipt.refundID)
-                }
-                if prepared.stopped { return .recorded(.stopped) }
-                return try await submit(plan, target, refunds)
+                return try await work(prepared, target, refunds)
             } catch let reason as CancellationRefundStop {
                 try await store.stop(plan, reason: reason)
                 return .recorded(.stopped)
@@ -66,6 +85,19 @@ struct CancellationRefundCoordinator: Sendable, CustomStringConvertible, CustomD
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             throw InventoryError.unavailable
         }
+    }
+
+    private func receipt(for plan: CancellationRefundPlan) async throws -> CancellationRefundReceipt {
+        let receipt = try await store.receipt(for: plan)
+        guard receipt.request == plan.request, receipt.key == plan.key,
+              receipt.refundID.map({ CheckoutAttempt.validID($0, prefix: "re_") }) != false else {
+            throw InventoryError.unavailable
+        }
+        if !receipt.stopped, let resolved = receipt.resolvedMicroseconds {
+            guard receipt.refundID != nil, resolved >= plan.startedMicroseconds,
+                  resolved <= (try microseconds()) else { throw InventoryError.unavailable }
+        }
+        return receipt
     }
 
     private func payment(_ plan: CancellationRefundPlan, _ order: CheckoutOrder) async throws -> StripePaymentIntent {
@@ -142,6 +174,7 @@ struct CancellationRefundCoordinator: Sendable, CustomStringConvertible, CustomD
             let id = try verifiedID(posted, digest: digest)
             let saved = try await store.record(plan, chargeDigest: digest, refundID: id,
                 observation: posted.state == .failed ? .failed : .identified)
+            if posted.disputed { try? await store.stop(plan, reason: .dispute) }
             return (id, saved, posted.state == .succeeded)
         }.value
         guard let sent else { return .awaitingEvidence }
@@ -156,16 +189,21 @@ struct CancellationRefundCoordinator: Sendable, CustomStringConvertible, CustomD
         return id
     }
 
+    private func failed(_ refund: CheckoutRefund, id: String, _ plan: CancellationRefundPlan, digest: Data) async throws -> Outcome {
+        // The failure comes first, because any stop ends the lookups. Losing the second one must not hide it.
+        let result = try await store.record(plan, chargeDigest: digest, refundID: id, observation: .failed)
+        if refund.disputed { try? await store.stop(plan, reason: .dispute) }
+        return .recorded(result)
+    }
+
     private func reconcile(_ plan: CancellationRefundPlan, _ target: CheckoutRefundTarget, _ refunds: StripeRefunds,
-                           digest: Data, known: String?) async throws -> Outcome {
+                           digest: Data, known: String?, rechecking: Bool = false) async throws -> Outcome {
         let detail: CheckoutRefund
         let listed: StripeRefunds.Listed?
         if let known {
             detail = try await refunds.retrieve(id: known)
             _ = try verifiedID(detail, digest: digest)
-            if detail.state == .failed {
-                return .recorded(try await store.record(plan, chargeDigest: digest, refundID: known, observation: .failed))
-            }
+            if detail.state == .failed { return try await failed(detail, id: known, plan, digest: digest) }
             listed = try await refunds.listedCancellation()
         } else {
             listed = try await refunds.listedCancellation()
@@ -186,9 +224,7 @@ struct CancellationRefundCoordinator: Sendable, CustomStringConvertible, CustomD
             detail = try await refunds.retrieve(id: listed.id, expectedCharge: listed.chargeID)
         }
         let id = try verifiedID(detail, digest: digest)
-        if detail.state == .failed {
-            return .recorded(try await store.record(plan, chargeDigest: digest, refundID: id, observation: .failed))
-        }
+        if detail.state == .failed { return try await failed(detail, id: id, plan, digest: digest) }
         if let listed {
             guard listed.id.utf8.elementsEqual(id.utf8), listed.chargeID.utf8.elementsEqual(detail.chargeID.utf8) else {
                 throw CancellationRefundStop.otherRefund
@@ -202,6 +238,8 @@ struct CancellationRefundCoordinator: Sendable, CustomStringConvertible, CustomD
         try await checkDisputes(plan)
         guard agrees, let listed else { return .awaitingEvidence }
         if known != nil && listed.state != detail.state { return .awaitingEvidence }
+        // The stored success would answer for a refund that is under way again.
+        if rechecking && detail.state != .succeeded { return .awaitingEvidence }
         let result = try await store.record(plan, chargeDigest: digest, refundID: id,
             observation: detail.state == .succeeded ? .succeeded : .identified)
         return .recorded(result)

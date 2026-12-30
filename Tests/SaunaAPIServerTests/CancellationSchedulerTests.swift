@@ -68,6 +68,18 @@ struct CancellationSchedulerTests {
         #expect(skipped == .init(finished: 1))
     }
 
+    @Test func aCheckOfAnOldRefundWaitsLongerThanANewRefund() async throws {
+        let requests = (1...4).map { CancellationRefundRequest(facilityID: Self.booking(0), reservationID: Self.booking($0), requestID: Self.booking($0)) }
+        let outcomes: [CancellationRefundCoordinator.Outcome?] = [.recorded(.succeeded), .awaitingEvidence, .recorded(.stopped), nil]
+        let runner = CancellationRefundRunner(checks: { _, _ in requests }, check: { request in
+            guard let index = requests.firstIndex(of: request), let outcome = outcomes[index] else { throw InventoryError.unavailable }
+            return outcome
+        })
+        #expect(try await runner.processNext(after: nil) == .init(finished: 1, needsPerson: 2, failed: 1, waits: [
+            Self.booking(2): .seconds(3600), Self.booking(3): .seconds(3600), Self.booking(4): .seconds(600),
+        ]))
+    }
+
     @Test func aShutdownStartsNoOtherRefundButKeepsTheReportOfTheCurrentOne() async throws {
         let requests = (1...2).map { CancellationRefundRequest(facilityID: Self.booking(0), reservationID: Self.booking($0), requestID: Self.booking($0)) }
         let started = Mutex(0)

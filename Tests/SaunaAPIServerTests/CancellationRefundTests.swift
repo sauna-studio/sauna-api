@@ -15,20 +15,32 @@ private actor RefundLedger: CancellationRefundRecording {
     private(set) var charge: Data?
     private(set) var id: String?
     private(set) var successes = 0
+    private(set) var checks = 0
+    private(set) var disputed = false
+    private var losesChecks = false
+    private var losesStops = false
     private(set) var observations: [CancellationRefundObservation] = []
     private var receiptOverride: CancellationRefundReceipt?
     private var concurrentPermit: Data?
     private var loseRecordReply = false
     private var missing = false
 
-    init(_ plan: CancellationRefundPlan, permit: Permit = .issue, digest: Data? = nil, id: String? = nil) {
+    init(_ plan: CancellationRefundPlan, permit: Permit = .issue, digest: Data? = nil, id: String? = nil, succeeded: Bool = false) {
         self.plan = plan
         self.permit = permit
         self.charge = digest
         self.id = id
+        successes = succeeded ? 1 : 0
+    }
+
+    func markChecked(_ plan: CancellationRefundPlan) throws {
+        guard plan.matches(self.plan), successes > 0, !losesChecks else { throw InventoryError.unavailable }
+        checks += 1
     }
 
     func loseNextReply() { loseRecordReply = true }
+    func loseChecks() { losesChecks = true }
+    func loseStops() { losesStops = true }
     func reject() { missing = true }
     func permitAfterFirstRead(_ digest: Data) { concurrentPermit = digest }
     func substitute(_ receipt: CancellationRefundReceipt) { receiptOverride = receipt }
@@ -73,6 +85,8 @@ private actor RefundLedger: CancellationRefundRecording {
 
     func stop(_ plan: CancellationRefundPlan, reason: CancellationRefundStop) throws {
         guard plan.matches(self.plan) else { throw InventoryError.unavailable }
+        if losesStops { throw StripeRefundFixture.Failure.disconnected }
+        if reason == .dispute { disputed = true }
         self.reason = self.reason ?? reason
     }
 
@@ -641,6 +655,99 @@ extension CancellationRefundTests {
         #expect(await existing.reason == .conflict)
         let preserved = await existing.id == "re_other"
         #expect(preserved)
+    }
+
+    @Test func aRecordedSuccessIsLookedUpAgainWithoutSendingAnything() async throws {
+        let store = RefundLedger(plan(), digest: try digest(), id: "re_Ksample", succeeded: true)
+        let transport = fixture(knownSuccess)
+        let worker = try coordinator(store, transport)
+        // The schedule for new refunds leaves it alone.
+        #expect(try await worker.process(plan().request) == .recorded(.succeeded))
+        #expect(await transport.requests.isEmpty)
+        #expect(try await worker.check(plan().request) == .recorded(.succeeded))
+        #expect(await transport.requests.map(\.path) == [detail, list, session, intent, disputes])
+        #expect(await transport.requests.allSatisfy { $0.method == .get })
+        #expect(await store.reason == nil)
+        #expect(await store.checks == 1)
+        #expect(await store.attempts == 0)
+    }
+
+    @Test func aLaterFailureDisputeOrOtherRefundEndsARecordedSuccess() async throws {
+        let unsettled = Array(knownSuccess.dropLast())
+        let cases: [([Reply], CancellationRefundStop)] = [
+            ([.body(.refund("failed"))], .failed),
+            // Neither a dispute nor a second refund of the same charge may hide the failure.
+            ([.body(.refund("failed"), disputed: true)], .failed),
+            ([.body(.refund("failed"), replacing: #""amount_refunded":0,"refunded":false"#, with: #""amount_refunded":3200,"refunded":true"#)], .failed),
+            ([.body(.refund("canceled"))], .failed),
+            ([.body(.refund("succeeded"), disputed: true)], .dispute),
+            (unsettled + [.body(.disputes(true))], .dispute),
+            ([.body(.refund("succeeded")), .body(.list("succeeded"), replacing: "\"has_more\":false", with: "\"has_more\":true")], .otherRefund),
+        ]
+        for (replies, reason) in cases {
+            let store = RefundLedger(plan(), digest: try digest(), id: "re_Ksample", succeeded: true)
+            // Not even a lost reply about the time of the lookup may hide the only report.
+            await store.loseChecks()
+            let transport = fixture(replies)
+            #expect(try await coordinator(store, transport).check(plan().request) == .recorded(.stopped))
+            #expect(await store.reason == reason)
+            if case .body(_, _, _, disputed: true) = replies[0] { #expect(await store.disputed) }
+            #expect(await transport.requests.count == replies.count)
+            #expect(await transport.requests.allSatisfy { $0.method == .get })
+        }
+    }
+
+    @Test func aFailedReplyToTheSendKeepsItsDispute() async throws {
+        let store = RefundLedger(plan())
+        let transport = fixture(preflight + [.body(.refund("failed"), disputed: true)])
+        #expect(try await coordinator(store, transport).process(plan().request) == .recorded(.stopped))
+        #expect(await store.reason == .failed)
+        #expect(await store.disputed)
+    }
+
+    @Test func aLostDisputeDoesNotHideTheFailure() async throws {
+        let store = RefundLedger(plan(), digest: try digest(), id: "re_Ksample", succeeded: true)
+        await store.loseStops()
+        let transport = fixture([.body(.refund("failed"), disputed: true)])
+        #expect(try await coordinator(store, transport).check(plan().request) == .recorded(.stopped))
+        #expect(await store.reason == .failed)
+        #expect(await store.disputed == false)
+    }
+
+    @Test func anIncompleteLookupIsNotACheck() async throws {
+        for replies: [Reply] in [[.lost], [.error(500)], Array(knownSuccess.dropLast()) + [.lost]] {
+            let store = RefundLedger(plan(), digest: try digest(), id: "re_Ksample", succeeded: true)
+            let worker = try coordinator(store, fixture(replies))
+            await #expect(throws: InventoryError.unavailable) { try await worker.check(plan().request) }
+            #expect(await store.checks == 0)
+            #expect(await store.reason == nil)
+        }
+        for detail in ["succeeded", "pending"] {
+            let store = RefundLedger(plan(), digest: try digest(), id: "re_Ksample", succeeded: true)
+            let transport = fixture([.body(.refund(detail)), .body(.list("pending")), .body(.session), .body(.refundedIntent), .body(.disputes(false))])
+            #expect(try await coordinator(store, transport).check(plan().request) == .awaitingEvidence)
+            #expect(await store.checks == 0)
+        }
+    }
+
+    @Test func aMovedReservationPageDoesNotStopAnOldRefund() async throws {
+        let store = RefundLedger(plan(), digest: try digest(), id: "re_Ksample", succeeded: true)
+        let page = try #require(URL(string: "https://moved.sauna.test/reservations"))
+        let worker = try Coordinator(store: store, transport: fixture(knownSuccess), reservationPage: page,
+                                     microseconds: { 2_000_002_000_000_000 })
+        #expect(try await worker.check(plan().request) == .recorded(.succeeded))
+        #expect(await store.checks == 1)
+        #expect(await store.reason == nil)
+    }
+
+    @Test func aRefundWithoutARecordedSuccessIsNeverChecked() async throws {
+        for store in [RefundLedger(plan()), RefundLedger(plan(), digest: try digest(), id: "re_Ksample")] {
+            let transport = fixture([])
+            #expect(try await coordinator(store, transport).check(plan().request) == .noTarget)
+            #expect(await transport.requests.isEmpty)
+            #expect(await store.attempts == 0)
+            #expect(await store.checks == 0)
+        }
     }
 
     @Test func aNewerPendingListDoesNotConfirmAnEarlierSuccess() async throws {

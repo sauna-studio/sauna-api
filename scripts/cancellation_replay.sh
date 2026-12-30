@@ -79,6 +79,7 @@ verify_cancellation_owner() {
             ('cancellation_refund_stops','facility_id reservation_id reason',NULL,'facility_id reservation_id request_id refund_key started_at reason'),
             ('cancellation_refund_resolutions','facility_id reservation_id number outcome',NULL,NULL),
             ('cancellation_release_decisions','facility_id reservation_id',NULL,NULL),
+            ('cancellation_refund_checks','facility_id reservation_id checked_at','checked_at','facility_id reservation_id checked_at'),
             ('cancellation_refund_results','facility_id reservation_id request_id refund_minor result refund_key started_at refund_id resolved_at',NULL,'facility_id reservation_id request_id refund_minor accepted_at result refund_key started_at refund_id resolved_at'),
             ('cancellation_inventory_releases','facility_id reservation_id',NULL,NULL),
             ('refund_bindings','refund_id facility_id reservation_id payment_id paid_at expires_at request_id',NULL,'refund_id facility_id reservation_id payment_id paid_at expires_at request_id')"

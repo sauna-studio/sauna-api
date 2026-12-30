@@ -56,8 +56,8 @@ SET search_path = pg_catalog, pg_temp AS $status$
                 AND (NOT s.clear OR s.accepted_at>instant OR (s.state='pending' AND (s.result IS NOT NULL OR s.authorized_at>instant))))
                 THEN 'conflict' END,
             CASE WHEN s.disputed THEN 'dispute' END,
-            -- A later record may cover this, but nothing makes it disappear.
-            CASE WHEN s.state='succeeded' AND s.paid_by_hand THEN 'duplicate' END,
+            -- A later record may cover this. Only a failure of the automatic refund makes it disappear.
+            CASE WHEN s.state='succeeded' AND s.paid_by_hand AND NOT 'failed'=ANY(s.stops) THEN 'duplicate' END,
             CASE WHEN 'failed'=ANY(s.stops) THEN 'failed' END,
             CASE WHEN s.paid_elsewhere THEN 'other_payment' END,
             CASE WHEN s.other_refund THEN 'other_refund' END],NULL) AS found

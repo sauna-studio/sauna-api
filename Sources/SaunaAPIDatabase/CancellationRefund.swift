@@ -80,4 +80,6 @@ protocol CancellationRefundRecording: Sendable {
     func stop(_ plan: CancellationRefundPlan, reason: CancellationRefundStop) async throws
     func record(_ plan: CancellationRefundPlan, chargeDigest: Data, refundID: String,
                 observation: CancellationRefundObservation) async throws -> CancellationRefundResult
+    /// Only after a complete lookup of a recorded success. Otherwise a gap in the lookups would go unnoticed.
+    func markChecked(_ plan: CancellationRefundPlan) async throws
 }
