@@ -96,14 +96,14 @@ package enum AuthenticationTransportBody {
     case cancellationPreview, cancellationRequest, cancellationReceipt, facilityCancellation, inventoryBlock, productPrice, productSchedule, productSettings
     case shiftRegistration, shiftChange, shiftCancellation, memberName
     case bookingMessage, bookingReply, bookingDismissal
-    case refundResolution
+    case refundResolution, seatRelease
 }
 
 private let conditionFields = ["capacity", "minimumDurationMinutes", "maximumDurationMinutes", "minimumNights", "maximumNights"]
 
 package func validateAuthenticationTransportJSON(_ data: Data, shape: AuthenticationTransportBody) throws {
     let integers: [[String]] = switch shape {
-    case .productPrice, .shiftChange, .shiftCancellation, .memberName, .refundResolution: [["expectedRevision"]]
+    case .productPrice, .shiftChange, .shiftCancellation, .memberName, .refundResolution, .seatRelease: [["expectedRevision"]]
     case .bookingReply, .bookingDismissal: [["seenNumber"]]
     case .productSchedule: [["expectedRevision"], ["rule", "slotMinutes"], ["rule", "checkInMinute"], ["rule", "checkOutMinute"],
                             ["days", "opensMinute"], ["days", "closesMinute"]]
@@ -150,6 +150,7 @@ package func validateAuthenticationTransportJSON(_ data: Data, shape: Authentica
     case .bookingMessage: allowed = ["text"]
     case .bookingReply: allowed = ["seenNumber", "text"]
     case .bookingDismissal: allowed = ["seenNumber"]
+    case .seatRelease: allowed = ["reservationID", "expectedRevision"]
     case .refundResolution: allowed = ["reservationID", "expectedRevision", "problems", "outcome"]
     case .checkout: allowed = ["reservationID"]
     case .reservation: allowed = ["holdID"]

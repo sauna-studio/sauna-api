@@ -99,7 +99,7 @@ class FacilityCancellationContractTests(unittest.TestCase):
 
     def test_a_listed_refund_names_its_problem_but_no_person_or_payment(self):
         entry = {**self.booking, 'acceptedAt': self.accepted, 'acceptedBy': 'facility', 'firstUseAt': self.accepted,
-                 'paidAt': self.accepted, 'problems': [], 'revision': 0, 'currency': 'JPY', 'totalMinor': '1000', 'refundMinor': '1000', 'refundStatus': 'pending'}
+                 'paidAt': self.accepted, 'problems': [], 'revision': 0, 'seats': 'held', 'currency': 'JPY', 'totalMinor': '1000', 'refundMinor': '1000', 'refundStatus': 'pending'}
         resolution = {'outcome': 'not_needed', 'covered': True, 'recordedAt': self.accepted, 'recordedBy': self.key}
         validator = self.validator({'$ref': '#/components/schemas/StaffCancellation'})
         validator.validate(entry)
@@ -127,6 +127,22 @@ class FacilityCancellationContractTests(unittest.TestCase):
         validator.validate({**request, 'problems': []})
         for change in [dict(problems=['unknown']), dict(outcome='done'), dict(note='text'), dict(recordedBy=self.key),
                        dict(expectedRevision=-1), dict(expectedRevision=1000)]:
+            self.assertFalse(validator.is_valid({**request, **change}), change)
+
+
+    def test_giving_up_seats_names_the_resolution_and_claims_no_release(self):
+        operation = self.document['paths']['/staff/facilities/{facilityID}/reservation-cancellations/seat-release']['post']
+        self.assertEqual(operation['security'], [{'StaffSession': []}])
+        self.assertEqual({p['name'] for p in operation['parameters']}, {'facilityID', 'Origin', 'X-Sauna-CSRF'})
+        self.assertIn('409', operation['responses'])
+        self.assertIn('not free yet', operation['responses']['200']['description'])
+        request = {**self.booking, 'expectedRevision': 1}
+        validator = self.validator({'$ref': '#/components/schemas/StaffSeatReleaseRequest'})
+        validator.validate(request)
+        for name in request:
+            self.assertFalse(validator.is_valid({k: v for k, v in request.items() if k != name}))
+        validator.validate({**request, 'expectedRevision': 0})
+        for change in [dict(expectedRevision=-1), dict(expectedRevision=1001), dict(note='text')]:
             self.assertFalse(validator.is_valid({**request, **change}), change)
 
 

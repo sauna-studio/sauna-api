@@ -86,6 +86,18 @@ extension ServiceAPI {
         } catch { throw inventoryHTTPError(error) }
     }
 
+    public func staffReleaseSeats(_ input: Operations.StaffReleaseSeats.Input) async throws -> Operations.StaffReleaseSeats.Output {
+        do {
+            let body: Components.Schemas.StaffSeatReleaseRequest
+            switch input.body { case .json(let value): body = value }
+            let (service, csrf) = try staffCancellation()
+            let decided = try await service.releaseSeats(facilityID: CancellationWire.identifier(input.path.facilityID),
+                reservationID: CancellationWire.identifier(body.reservationID), revision: body.expectedRevision, csrfToken: csrf,
+                using: cancellationConnection)
+            return .ok(.init(body: .json(.init(decidedAt: try recordedInstant(decided)))))
+        } catch { throw inventoryHTTPError(error) }
+    }
+
     private func refundResolution(_ resolution: FacilityRefund.Resolution) throws -> Components.Schemas.StaffRefundResolution {
         guard let outcome = Components.Schemas.StaffRefundResolution.OutcomePayload(rawValue: resolution.outcome.rawValue) else {
             throw InventoryError.unavailable
@@ -106,7 +118,12 @@ extension ServiceAPI {
             problems: try refund.problems.map {
                 guard let problem = Components.Schemas.RefundProblem(rawValue: $0.rawValue) else { throw InventoryError.unavailable }
                 return problem
-            }, revision: refund.revision, resolution: try refund.resolution.map(refundResolution))
+            }, revision: refund.revision, resolution: try refund.resolution.map(refundResolution), seats: .held)
+        switch refund.seats {
+        case .held: break
+        case .releasing: result.seats = .releasing
+        case .released: result.seats = .released
+        }
         switch refund.state {
         case .notRequired: result.refundStatus = .notRequired
         case .pending: break

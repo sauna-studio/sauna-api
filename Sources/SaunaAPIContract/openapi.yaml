@@ -1561,6 +1561,49 @@ paths:
         '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
         '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
         '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/reservation-cancellations/seat-release:
+    post:
+      operationId: staffReleaseSeats
+      tags: [Reservations]
+      summary: Give up the seats of a cancellation that was handled by hand
+      description: >-
+        Owners and managers only. Needs seats that the cancelled booking still keeps, and either a resolution
+        that covers every known problem or a refund that is settled without a problem. The second case is
+        rare, because such seats normally become free by themselves. Records a decision that nobody can take back. The seats become free
+        within seconds, and anybody can then book the time unless a stop covers it. The automatic refund
+        never starts afterwards, even if the resolution is reopened. Changes no refund. 409 means that the
+        resolution changed, that a new problem is known, or that the seats were already given up, so read the
+        list again, also after a lost reply. Unknown and foreign bookings share the 409. Missing roles and
+        facilities share a fixed 404. Query parameters, an Idempotency-Key and unknown or duplicate JSON keys
+        are rejected. The executable returns 503 without a configured cancellation connection.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StaffSeatReleaseRequest'}
+      responses:
+        '200':
+          description: The decision was recorded. The seats are not free yet.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffSeatReleaseReceipt'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: Nothing was recorded for this request.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
   /staff/facilities/{facilityID}/reservation-cancellations/receipt:
     post:
       operationId: staffGetCancellationReceipt
@@ -3036,7 +3079,7 @@ components:
       description: >-
         paidAt and totalMinor help to find the payment at the provider. They do not identify it, because
         another payment can have the same amount and time.
-      required: [reservationID, acceptedAt, acceptedBy, firstUseAt, paidAt, currency, totalMinor, refundMinor, refundStatus, problems, revision]
+      required: [reservationID, acceptedAt, acceptedBy, firstUseAt, paidAt, currency, totalMinor, refundMinor, refundStatus, problems, revision, seats]
       properties:
         reservationID: {type: string, format: uuid}
         acceptedAt: {$ref: '#/components/schemas/RecordedInstant'}
@@ -3069,6 +3112,12 @@ components:
           items: {$ref: '#/components/schemas/RefundProblem'}
         revision: {type: integer, minimum: 0, maximum: 1000, description: Number of the latest resolution or 0.}
         resolution: {$ref: '#/components/schemas/StaffRefundResolution'}
+        seats:
+          type: string
+          description: >-
+            Whether the cancelled booking still keeps its seats from others. releasing means that the facility
+            decided to give them up and that the seats become free within seconds.
+          enum: [held, releasing, released]
         refundedAt: {$ref: '#/components/schemas/RecordedInstant'}
     RefundProblem:
       type: string
@@ -3105,6 +3154,19 @@ components:
             reopened takes back the latest resolution. Record refunded_otherwise before paying, because only
             the record keeps the automatic refund from starting.
           enum: [refunded_in_stripe, refunded_otherwise, not_needed, reopened]
+    StaffSeatReleaseRequest:
+      type: object
+      additionalProperties: false
+      required: [reservationID, expectedRevision]
+      properties:
+        reservationID: {type: string, format: uuid}
+        expectedRevision: {type: integer, minimum: 0, maximum: 1000}
+    StaffSeatReleaseReceipt:
+      type: object
+      additionalProperties: false
+      required: [decidedAt]
+      properties:
+        decidedAt: {$ref: '#/components/schemas/RecordedInstant'}
     StaffRefundResolutionReceipt:
       type: object
       additionalProperties: false
@@ -3221,6 +3283,14 @@ components:
             amount is then due to the customer, and refundStatus reports the progress.
             Its absence does not show who cancelled the booking.
           enum: [facility]
+        refundHandling:
+          type: string
+          description: >-
+            Present only for a cancelled booking whose refund is not confirmed and that the facility handles by
+            hand. facility_refund means that the facility refunds or has refunded by itself. facility_checked
+            means that it looked at the payment and sees nothing left to refund. Both are statements by the
+            facility, so never present them as a completed refund. refundStatus and needsReview stay unchanged.
+          enum: [facility_refund, facility_checked]
         actions:
           type: array
           description: >-

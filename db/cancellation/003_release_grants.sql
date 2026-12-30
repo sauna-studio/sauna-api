@@ -63,3 +63,8 @@ GRANT SELECT (facility_id,reservation_id,request_id,refund_minor,accepted_at,res
 GRANT SELECT (facility_id,reservation_id,request_id,hold_id,resolved_at,released_at),
       INSERT (facility_id,reservation_id,request_id,hold_id,resolved_at,released_at)
     ON public.cancellation_inventory_releases TO sauna_release_owner;
+GRANT SELECT (facility_id,reservation_id,request_id,hold_id,decided_at)
+    ON public.cancellation_release_decisions TO sauna_release_owner;
+GRANT SELECT (facility_id,reservation_id,decided_at,released_at),
+      INSERT (facility_id,reservation_id,decided_at,released_at)
+    ON public.cancellation_decided_releases TO sauna_release_owner;

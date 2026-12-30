@@ -4,7 +4,7 @@ import SaunaAPIIdentity
 import Synchronization
 
 struct CancellationReleaseRequest: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
-    enum Path: Sendable { case withoutRefund, afterRefund }
+    enum Path: String, Sendable { case withoutRefund = "without_refund", afterRefund = "after_refund", decision }
     let facilityID, reservationID, requestID: UUID
     let path: Path
     var description: String { "CancellationReleaseRequest(<redacted>)" }
@@ -67,8 +67,9 @@ struct CancellationReleaseStore: Sendable, CustomStringConvertible, CustomDebugS
                     try await CheckoutTransaction.query(InventoryQueries.pendingReleases(facilityID: facilityID,
                         afterReservation: reservationID, pageSize: limit), on: connection).map { source in
                         let row = try InventoryQueries.PendingReleasesRow(row: source)
+                        guard let path = CancellationReleaseRequest.Path(rawValue: row.path) else { throw InventoryError.unavailable }
                         return CancellationReleaseRequest(facilityID: facilityID, reservationID: row.reservationID,
-                                                          requestID: row.requestID, path: row.refunded ? .afterRefund : .withoutRefund)
+                                                          requestID: row.requestID, path: path)
                     }
                 }
             }
@@ -97,6 +98,12 @@ struct CancellationReleaseStore: Sendable, CustomStringConvertible, CustomDebugS
         case (.afterRefund, .lookup):
             query = InventoryQueries.refundedReleaseOutcome
             type = InventoryQueries.RefundedReleaseOutcomeRow.self
+        case (.decision, .complete):
+            query = InventoryQueries.completeByDecision
+            type = InventoryQueries.CompleteByDecisionRow.self
+        case (.decision, .lookup):
+            query = InventoryQueries.decidedReleaseOutcome
+            type = InventoryQueries.DecidedReleaseOutcomeRow.self
         }
         let sql = try query(request.facilityID, request.reservationID, request.requestID)
         let rows = try await CheckoutTransaction.query(sql, on: connection)
@@ -104,7 +111,7 @@ struct CancellationReleaseStore: Sendable, CustomStringConvertible, CustomDebugS
         guard rows.count == 1 else { throw InventoryError.unavailable }
         let result = try type.init(row: row)
         guard result.resolvedMicroseconds > 0, result.resolvedMicroseconds <= result.releasedMicroseconds,
-              request.path == .afterRefund || result.resolvedMicroseconds == result.releasedMicroseconds else {
+              request.path != .withoutRefund || result.resolvedMicroseconds == result.releasedMicroseconds else {
             throw InventoryError.unavailable
         }
         return CancellationReleaseReceipt(request: request, resolvedMicroseconds: result.resolvedMicroseconds,

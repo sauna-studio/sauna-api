@@ -12,6 +12,7 @@ package struct CustomerReservationRecord: Sendable, CustomStringConvertible, Cus
         case notStarted = "not_started", checkoutStarted = "checkout_started", processing, paid, expired, unknown
     }
     package enum Refund: String, Sendable { case none, notRequired = "not_required", pending, succeeded, failed }
+    package enum Handling: String, Sendable { case facilityRefund = "facility_refund", facilityChecked = "facility_checked" }
     package enum Action: Sendable { case startCheckout, resumeCheckout, cancelHold, previewCancellation }
 
     package let reservationID, holdID: UUID
@@ -21,6 +22,8 @@ package struct CustomerReservationRecord: Sendable, CustomStringConvertible, Cus
     package let payment: Payment
     package let refund: Refund
     package let needsReview: Bool
+    /// What the facility states about a refund that it handles by hand. It confirms nothing.
+    package let handling: Handling?
     package let cancelledByFacility: Bool
     private let candidates: [Action]
 
@@ -29,13 +32,20 @@ package struct CustomerReservationRecord: Sendable, CustomStringConvertible, Cus
 
     init(reservationID: UUID, holdID: UUID, createdAt: Date, terms: CheckoutTerms, status: String, payment: String,
          refund: String, needsReview: Bool, checkoutAction: String, cancellationAction: String,
-         byFacility: Bool) throws {
+         byFacility: Bool, handling: String? = nil) throws {
         guard let status = Status(rawValue: status), let payment = Payment(rawValue: payment),
               let refund = Refund(rawValue: refund), terms.totalMinor >= 0 else { throw FacilityStoreError.unavailable }
         guard (status == .underReview) == (payment == .unknown),
               needsReview || (status != .underReview && refund != .failed),
               // The facility always returns the whole amount of a paid booking.
               !byFacility || (status == .cancelled && payment == .paid && refund != .none && refund != .notRequired) else { throw FacilityStoreError.unavailable }
+        self.handling = try handling.map {
+            // A confirmed refund says more than a statement, and a kept booking has nothing to handle.
+            guard let handling = Handling(rawValue: $0), status == .cancelled, refund == .pending || refund == .failed else {
+                throw FacilityStoreError.unavailable
+            }
+            return handling
+        }
         // The database selects the candidates. An unexpected pair means that
         // the installed functions differ from this build, so offer nothing.
         let checkout: Action? = switch (checkoutAction, status, payment) {
@@ -68,7 +78,7 @@ package struct CustomerReservationRecord: Sendable, CustomStringConvertible, Cus
             terms: CheckoutTerms(currency: row.currency, totalMinor: row.totalMinor, expiresAt: row.expiresAt),
             status: row.reservationState, payment: row.paymentState, refund: row.refundState,
             needsReview: row.needsReview, checkoutAction: row.checkoutAction, cancellationAction: row.cancellationAction,
-            byFacility: row.byFacility)
+            byFacility: row.byFacility, handling: row.refundHandling)
     }
 
     /// Resuming also depends on the terms: the gateway validates them before

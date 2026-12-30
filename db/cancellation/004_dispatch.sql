@@ -77,22 +77,32 @@ SET search_path = pg_catalog, pg_temp AS $eligible$
            a.currency,a.created_at,a.expires_at,a.paid_at
     FROM public.reservation_cancellations AS r
     JOIN public.checkout_attempts AS a ON a.facility_id=r.facility_id AND a.reservation_id=r.reservation_id
-    JOIN LATERAL customer_cancellation.booking_basis(
+    LEFT JOIN LATERAL customer_cancellation.booking_basis(
         cancellation_refund.require_facility(requested),booking,r.user_id,dispatched
     ) AS b ON b.hold_id=r.hold_id AND b.payment_id=r.payment_id AND b.currency=r.currency
       AND b.total_minor=r.total_minor AND b.booked=r.reservation_created_at AND b.attempted=r.checkout_created_at
       AND b.expires_at=r.hold_expires_at AND b.confirmed=r.confirmed_at AND b.policy_effective_at=r.policy_effective_at
       AND b.customer_rule=r.customer_rule AND b.first_item=r.first_item_id AND b.first_use=r.first_use_at
-    WHERE r.facility_id=requested AND r.reservation_id=booking AND r.request_id=application
+    WHERE r.facility_id=cancellation_refund.require_facility(requested) AND r.reservation_id=booking AND r.request_id=application
       AND r.refund_minor=r.total_minor AND r.fee_minor=0 AND r.total_minor>0 AND r.accepted_at<r.first_use_at
       -- A decision by the facility refunds everything at any time before the visit.
       AND (r.decided_by IS NOT NULL OR r.customer_rule='before_start' OR (r.customer_rule='at_least_24_hours_before'
            AND r.first_use_at-r.accepted_at>=interval '24 hours'))
-      AND customer_cancellation.claims_match(requested,booking,application,r.hold_id)
+      AND ((b.hold_id IS NOT NULL AND customer_cancellation.claims_match(requested,booking,application,r.hold_id))
+        -- The facility gave up the seats. The result of a refund that was sent before still has to be
+        -- recorded, or nobody would notice that the customer was paid twice.
+        OR (dispatched AND EXISTS (SELECT FROM public.cancellation_release_decisions x
+                                   WHERE x.facility_id=requested AND x.reservation_id=booking)
+            AND a.state='paid_on_time' AND a.payment_id=r.payment_id AND a.currency=r.currency
+            AND a.total_minor=r.total_minor AND a.created_at=r.checkout_created_at AND a.expires_at=r.hold_expires_at
+            AND customer_cancellation.payment_clear(requested,booking,r.payment_id,true)))
       AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops x WHERE x.facility_id=requested AND x.reservation_id=booking)
       -- Somebody already handled it by hand. A refund that was sent before may still be recorded.
       AND (dispatched OR coalesce((SELECT x.outcome='reopened' FROM public.cancellation_refund_resolutions x
                                    WHERE x.facility_id=requested AND x.reservation_id=booking ORDER BY x.number DESC LIMIT 1),true))
+      -- The seats may already belong to somebody else, so taking back a record cannot restart the refund.
+      AND (dispatched OR NOT EXISTS (SELECT FROM public.cancellation_release_decisions x
+                                     WHERE x.facility_id=requested AND x.reservation_id=booking))
       AND EXISTS (SELECT FROM public.cancellation_refund_dispatches x
                   WHERE x.facility_id=requested AND x.reservation_id=booking)=dispatched
       -- Only a dispatched refund can already have its own pending ID.
@@ -257,8 +267,10 @@ BEGIN
       -- Handled by hand before any permit. After a permit the result still has to be looked up.
       AND (EXISTS (SELECT FROM public.cancellation_refund_dispatches AS d
                    WHERE d.facility_id=r.facility_id AND d.reservation_id=r.reservation_id)
-        OR coalesce((SELECT l.outcome='reopened' FROM public.cancellation_refund_resolutions AS l
-                     WHERE l.facility_id=r.facility_id AND l.reservation_id=r.reservation_id ORDER BY l.number DESC LIMIT 1),true))
+        OR (coalesce((SELECT l.outcome='reopened' FROM public.cancellation_refund_resolutions AS l
+                      WHERE l.facility_id=r.facility_id AND l.reservation_id=r.reservation_id ORDER BY l.number DESC LIMIT 1),true)
+            AND NOT EXISTS (SELECT FROM public.cancellation_release_decisions AS d
+                            WHERE d.facility_id=r.facility_id AND d.reservation_id=r.reservation_id)))
     ORDER BY r.reservation_id LIMIT page_size;
 END;
 $pending$;

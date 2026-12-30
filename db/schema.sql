@@ -1142,6 +1142,38 @@ CREATE TABLE public.cancellation_refund_resolutions (
     )
 );
 
+-- The facility gives up the seats of a cancellation whose refund was handled
+-- by hand. The release login acts on it, because deciding must not write seats.
+CREATE TABLE public.cancellation_release_decisions (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    hold_id uuid NOT NULL,
+    -- The resolution that the person relied on. Missing when the refund was already settled.
+    resolution integer,
+    decided_by uuid NOT NULL REFERENCES public.users (id),
+    decided_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id),
+    UNIQUE (facility_id, reservation_id, decided_at),
+    CONSTRAINT release_decision_cancellation_fk FOREIGN KEY (facility_id, reservation_id, request_id, hold_id)
+        REFERENCES public.reservation_cancellations (facility_id, reservation_id, request_id, hold_id),
+    CONSTRAINT release_decision_resolution_fk FOREIGN KEY (facility_id, reservation_id, resolution)
+        REFERENCES public.cancellation_refund_resolutions (facility_id, reservation_id, number),
+    CONSTRAINT release_decision_time_valid CHECK (isfinite(decided_at))
+);
+
+-- Apart from the releases that a verified refund result proves.
+CREATE TABLE public.cancellation_decided_releases (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    decided_at timestamptz NOT NULL,
+    released_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id),
+    CONSTRAINT decided_release_decision_fk FOREIGN KEY (facility_id, reservation_id, decided_at)
+        REFERENCES public.cancellation_release_decisions (facility_id, reservation_id, decided_at),
+    CONSTRAINT decided_release_time_valid CHECK (isfinite(released_at) AND decided_at <= released_at)
+);
+
 CREATE UNIQUE INDEX workspace_link_session_idx ON public.auth_sessions (user_id, token_hash, origin);
 
 CREATE TABLE public.workspace_link_intents (

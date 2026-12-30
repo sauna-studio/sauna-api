@@ -35,6 +35,12 @@ struct CancellationSchedulerTests {
         #expect(skipped == .init(finished: 29, failed: 1, next: Self.booking(32)))
     }
 
+    @Test func aDecisionDoesNotWaitForAnEarlierRefusal() async throws {
+        let request = CancellationReleaseRequest(facilityID: Self.booking(0), reservationID: Self.booking(1), requestID: Self.booking(1), path: .decision)
+        let runner = CancellationReleaseRunner(pending: { _, _ in [request] + Self.requests(2...2) }, complete: { $0 == request })
+        #expect(try await runner.releaseNext(after: nil, skipping: [Self.booking(1), Self.booking(2)]) == .init(finished: 1))
+    }
+
     @Test func cancellationStopsWithinAPage() async throws {
         let tried = Mutex(0)
         let runner = CancellationReleaseRunner(pending: { _, _ in Self.requests(1...5) }, complete: { _ in

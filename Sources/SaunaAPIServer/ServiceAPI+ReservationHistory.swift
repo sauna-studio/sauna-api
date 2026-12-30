@@ -65,6 +65,11 @@ extension ServiceAPI {
         case .succeeded: .succeeded
         case .failed: .failed
         }
+        let handling: Components.Schemas.ReservationHistoryEntry.RefundHandlingPayload? = switch value.handling {
+        case .facilityRefund: .facilityRefund
+        case .facilityChecked: .facilityChecked
+        case nil: nil
+        }
         let cancellation = cancellationConnection?.serves(facility) == true
         let actions = value.actions(checkout: checkoutGateway, holds: offersHoldCancellation,
                                     cancellation: cancellation).map {
@@ -80,7 +85,7 @@ extension ServiceAPI {
         return .init(reservationID: value.reservationID.uuidString, facilityID: facility.uuidString,
             holdID: value.holdID.uuidString, status: status, paymentStatus: payment, refundStatus: refund,
             needsReview: value.needsReview,
-            cancelledBy: value.cancelledByFacility ? .facility : nil, actions: actions, createdAt: format.format(value.createdAt),
+            cancelledBy: value.cancelledByFacility ? .facility : nil, refundHandling: handling, actions: actions, createdAt: format.format(value.createdAt),
             expiresAt: format.format(value.terms.expiresAt), currency: value.terms.currency,
             totalMinor: String(value.terms.totalMinor))
     }

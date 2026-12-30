@@ -67,7 +67,7 @@ CREATE OR REPLACE FUNCTION customer_cancellation.history_rows(
 RETURNS TABLE (
     booking_id uuid, hold_id uuid, booked_at timestamptz, expires_at timestamptz, currency text, total_minor bigint,
     reservation_state text, payment_state text, refund_state text, needs_review boolean,
-    checkout_action text, cancellation_action text, by_facility boolean, has_more boolean,
+    checkout_action text, cancellation_action text, by_facility boolean, refund_handling text, has_more boolean,
     item_position integer, product_id uuid, product_name text, starts_at timestamptz,
     ends_at timestamptz, quantity integer, unit_price_minor bigint
 )
@@ -164,6 +164,7 @@ BEGIN
         checkout_action := 'none';
         cancellation_action := 'none';
         by_facility := false;
+        refund_handling := NULL;
 
         active := r.status='pending_payment' AND instant<r.expires_at;
         needs_inventory := active OR (r.status='pending_payment' AND r.attempt IS NOT NULL)
@@ -268,6 +269,16 @@ BEGIN
                         needs_review := needs_review OR r.result IS NOT NULL
                             OR (r.authorized_at IS NOT NULL AND r.authorized_at>instant);
                     END IF;
+                    -- Only what the facility states to the customer. It confirms no refund, so the state above stays.
+                    IF refund_state IN ('pending','failed') THEN
+                        SELECT CASE WHEN l.outcome='not_needed' THEN 'facility_checked' ELSE 'facility_refund' END
+                        INTO refund_handling
+                        FROM (
+                            SELECT x.outcome,x.problems FROM public.cancellation_refund_resolutions AS x
+                            WHERE x.facility_id=requested AND x.reservation_id=r.id ORDER BY x.number DESC LIMIT 1
+                        ) AS l CROSS JOIN LATERAL customer_cancellation.refund_status(requested,r.id,instant) AS s
+                        WHERE customer_cancellation.resolution_covers(l.outcome,l.problems,s.problems);
+                    END IF;
                 END IF;
             ELSIF r.attempt IN ('refunding','refund_pending','refund_failed','refunded') THEN
                 -- The late-payment path can observe a refund before verifying its
@@ -325,7 +336,7 @@ CREATE OR REPLACE FUNCTION customer_cancellation.reservations(
 RETURNS TABLE (
     booking_id uuid, hold_id uuid, booked_at timestamptz, expires_at timestamptz, currency text, total_minor bigint,
     reservation_state text, payment_state text, refund_state text, needs_review boolean,
-    checkout_action text, cancellation_action text, by_facility boolean, has_more boolean,
+    checkout_action text, cancellation_action text, by_facility boolean, refund_handling text, has_more boolean,
     item_position integer, product_id uuid, product_name text, starts_at timestamptz,
     ends_at timestamptz, quantity integer, unit_price_minor bigint
 )
