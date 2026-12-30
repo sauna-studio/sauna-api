@@ -5,6 +5,9 @@ struct CancellationRefundCoordinator: Sendable, CustomStringConvertible, CustomD
         case noTarget, awaitingEvidence, recorded(CancellationRefundResult)
     }
 
+    /// A person may pay in another way once the permit is a day old. A process that was paused must not send after that.
+    static let permitLifetime = Duration.seconds(60)
+
     private let store: any CancellationRefundRecording
     private let transport: any StripeTransport
     private let gateway: StripeCheckoutGateway
@@ -127,7 +130,11 @@ struct CancellationRefundCoordinator: Sendable, CustomStringConvertible, CustomD
         // Not a child task. A shutdown between the only permit and its send
         // would leave the refund to a person. It may stop anything else.
         let sent = try await Task { () async throws -> (id: String, saved: CancellationRefundResult, succeeded: Bool)? in
+            let requested = ContinuousClock.now, requestedMicroseconds = try microseconds()
             guard try await store.authorizeOnce(plan, chargeDigest: digest) else { return nil }
+            // Two clocks, because one of them may stand still while the machine is suspended.
+            let limit = Self.permitLifetime, elapsed = try microseconds() - requestedMicroseconds
+            guard ContinuousClock.now - requested <= limit, (0...limit.components.seconds * 1_000_000).contains(elapsed) else { return nil }
             let posted = try await refunds.submitCancellation(chargeID: charge)
 
             // Bind the ID before a second network request. A successful
