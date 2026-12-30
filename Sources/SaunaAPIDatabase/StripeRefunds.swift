@@ -168,6 +168,15 @@ struct StripeRefunds: Sendable, CustomStringConvertible {
         try validate(result, chargeID: charge.id)
         try charge.verifyIdentity(paymentID: target.paymentID)
         guard var state = result.state else { throw InventoryError.unavailable }
+        if application != nil, state == .failed {
+            // A dispute or a second refund can change the charge after the failure. Neither may hide it.
+            guard expectedID == nil || expectedID == result.id,
+                  expectedCharge == nil || expectedCharge == charge.id else { throw InventoryError.unavailable }
+            return CheckoutRefund(refundID: result.id, chargeID: charge.id,
+                                  paymentID: result.payment_intent, currency: target.order.currency,
+                                  amountMinor: result.amount, liveMode: charge.livemode, state: .failed,
+                                  disputed: charge.disputed)
+        }
         if application != nil {
             try charge.verifyCancellationRefund(state: state)
             let observed = try response.decode(Expanded.self).charge

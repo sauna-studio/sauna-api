@@ -701,7 +701,7 @@ class MigrationPolicyTests(unittest.TestCase):
                   'cancellation_claim_snapshots', 'cancellation_release_roles',
                   'cancellation_refund_roles', 'cancellation_refund_targets',
                   'cancellation_refund_dispatches', 'cancellation_refund_stops', 'cancellation_refund_resolutions',
-                        'cancellation_release_decisions', 'cancellation_decided_releases')
+                        'cancellation_release_decisions', 'cancellation_decided_releases', 'cancellation_refund_checks')
         with patch.object(db, 'configure_role'), patch.object(db, 'query') as query:
             migrations.grant_app()
         replay = (migrations.ROOT / 'scripts/migration_replay.sh').read_text()

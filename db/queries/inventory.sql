@@ -944,6 +944,18 @@ FROM cancellation_refund.pending(
 ) AS result
 ORDER BY result.reservation_id;
 
+-- name: DueRefundChecks :many
+SELECT result.reservation_id::uuid AS reservation_id, result.request_id::uuid AS request_id
+FROM cancellation_refund.due_checks(
+    sqlc.arg(facility_id)::uuid, sqlc.narg(after_reservation)::uuid, sqlc.arg(page_size)::integer
+) AS result
+ORDER BY result.reservation_id;
+
+-- name: RecordRefundCheck :one
+SELECT cancellation_refund.record_check(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid, sqlc.arg(refund_key)::uuid
+)::boolean AS recorded;
+
 -- name: CompleteByDecision :many
 SELECT (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
        (extract(epoch FROM result.released_at::timestamptz)*1000000)::bigint AS released_microseconds

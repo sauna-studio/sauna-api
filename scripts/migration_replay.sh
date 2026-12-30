@@ -300,6 +300,8 @@ REVOKE ALL ON public.cancellation_release_decisions FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, request_id, hold_id, resolution, decided_by, decided_at) ON public.cancellation_release_decisions FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.cancellation_decided_releases FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, decided_at, released_at) ON public.cancellation_decided_releases FROM PUBLIC, sauna_app;
+REVOKE ALL ON public.cancellation_refund_checks FROM PUBLIC, sauna_app;
+REVOKE ALL (facility_id, reservation_id, checked_at) ON public.cancellation_refund_checks FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL (facility_id, reservation_id, kind, event_id, session_id, payment_id, paid, currency, total_minor, created_at, expires_at, paid_at, reservation_status, recorded_at) ON public.checkout_confirmation_history FROM PUBLIC, sauna_app;
 REVOKE ALL ON public.reservation_cancellations FROM PUBLIC, sauna_app;

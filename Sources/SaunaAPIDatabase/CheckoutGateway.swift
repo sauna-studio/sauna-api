@@ -75,6 +75,8 @@ package struct CheckoutRefund: Sendable, CustomStringConvertible {
     package let amountMinor: Int64
     package let liveMode: Bool
     package let state: State
+    /// Only reported together with a failure. Any other disputed refund is an error.
+    package var disputed = false
     package var description: String { "CheckoutRefund(<redacted>)" }
 }
 

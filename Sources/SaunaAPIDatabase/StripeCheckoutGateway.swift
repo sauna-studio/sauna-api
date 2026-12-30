@@ -98,8 +98,9 @@ struct StripeCheckoutGateway: CheckoutGateway {
         guard session.object == "checkout.session", !session.livemode, session.mode == "payment",
               session.ui_mode == "hosted_page", session.payment_method_types == ["card"],
               session.allowed_payment_method_types == ["card"], !session.adaptive_pricing.enabled,
-              session.success_url.utf8.elementsEqual(reservationPage.utf8),
-              session.cancel_url.utf8.elementsEqual(reservationPage.utf8),
+              // Our page may move while old refunds are still looked up. The reference and the IDs bind the order.
+              cancellationPayment != nil || (session.success_url.utf8.elementsEqual(reservationPage.utf8)
+                  && session.cancel_url.utf8.elementsEqual(reservationPage.utf8)),
               session.client_reference_id.utf8.elementsEqual(reference.utf8),
               CheckoutAttempt.validID(session.id, prefix: "cs_test_"),
               expectedID == nil || session.id == expectedID,

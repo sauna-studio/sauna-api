@@ -92,9 +92,79 @@ assert_result sauna_admin "SELECT count(*) FROM public.cancellation_refund_resul
     WHERE r.refund_id='$external' AND r.resolved_at>=d.authorized_at AND r.refund_minor=1000" 1
 check_kept 1 1
 
+# The success is looked up again every day at first, then every week, and at last not at all.
+due="SELECT request_id FROM cancellation_refund.due_checks('$site',NULL,100) WHERE reservation_id='$booking'"
+check="SELECT cancellation_refund.record_check($release_args,'$refund_key')"
+age_records() {
+    # Only the ages matter here, so the references to the other records stay behind.
+    query postgres --dbname="$database" -c "BEGIN; SET LOCAL session_replication_role=replica;
+        UPDATE public.cancellation_refund_results SET accepted_at=accepted_at-interval '$1',
+            started_at=started_at-interval '$1',resolved_at=resolved_at-interval '$1' WHERE $for_booking;
+        UPDATE public.cancellation_refund_checks SET checked_at=checked_at-interval '$2' WHERE $for_booking; COMMIT"
+}
+age_visit() {
+    query postgres --dbname="$database" -c "BEGIN; SET LOCAL session_replication_role=replica;
+        UPDATE public.reservation_cancellations SET reservation_created_at=reservation_created_at-interval '$1',
+            checkout_created_at=checkout_created_at-interval '$1',hold_expires_at=hold_expires_at-interval '$1',
+            confirmed_at=confirmed_at-interval '$1',policy_effective_at=policy_effective_at-interval '$1',
+            first_use_at=first_use_at-interval '$1',accepted_at=accepted_at-interval '$1' WHERE $for_booking; COMMIT"
+}
+for actor in sauna_app sauna_cancel_east sauna_release_east sauna_checkout_east; do
+    expect_denial "$actor" "$due"
+    expect_denial "$actor" "$check"
+done
+for actor in sauna_dispatch_east sauna_dispatch_west sauna_dispatch_unused; do
+    expect_denial "$actor" 'SELECT * FROM public.cancellation_refund_checks'
+    expect_denial "$actor" 'UPDATE public.cancellation_refund_checks SET checked_at=checked_at'
+done
+for actor in sauna_dispatch_west sauna_dispatch_unused; do
+    check_dispatch_denied "$actor" "$due"
+    check_dispatch_denied "$actor" "$check"
+done
+for size in NULL 0 101; do
+    expect_denial "$writer" "SELECT * FROM cancellation_refund.due_checks('$site',NULL,$size)" 22023
+done
+for identifier in "$refund_key" "$booking" "$request"; do
+    assert_result "$writer" "${check/$identifier/00000000-0000-4000-8000-000000000000}" f
+done
+checked="SELECT count(*) FROM public.cancellation_refund_checks WHERE $for_booking"
+assert_result "$writer" "$due" ''
+age_records '23 hours' 0
+assert_result "$writer" "$due" ''
+age_records '1 hour' 0
+assert_result "$writer" "$due" "$request"
+assert_result "$writer" "SELECT count(*) FROM cancellation_refund.due_checks('$site','$booking',100) WHERE reservation_id='$booking'" 0
+assert_result sauna_admin "$checked" 0
+race "$writer" "$check" t "$writer" "$check" t
+assert_result sauna_admin "$checked" 1
+assert_result "$writer" "$due" ''
+age_records '33 days' '1 day'
+assert_result "$writer" "$due" "$request"
+age_records '1 day' 0
+assert_result "$writer" "$due" ''
+age_records 0 '6 days'
+assert_result "$writer" "$due" "$request"
+# The visit is still ahead, so the time for a dispute has not even begun.
+age_records '165 days' '165 days'
+assert_result "$writer" "$due" "$request"
+visit=$(query sauna_admin -c "SELECT ceil(extract(epoch FROM first_use_at-clock_timestamp())/86400) FROM public.reservation_cancellations WHERE $for_booking")
+age_visit "$((visit+178)) days"
+assert_result "$writer" "$due" "$request"
+age_visit '3 days'
+assert_result "$writer" "$due" ''
+age_visit "-$((visit+181)) days"
+assert_result "$writer" "$due" "$request"
+age_records '-200 days' 0
+assert_result "$writer" "$receipt_query" "$known"
+
 query sauna_app -c "INSERT INTO public.checkout_refund_evidence(facility_id,reservation_id,kind)
     VALUES ('$site','$booking','observed')"
 assert_result "$writer" "$receipt_query" "${known%|f}|t"
+# Evidence of another refund is a problem already. The refund itself can still fail.
+age_records '1 day' '1 day'
+assert_result "$writer" "$due" "$request"
+assert_result "$writer" "BEGIN; $mark_stop; $due; ROLLBACK" t
+age_records '-1 day' '-1 day'
 assert_result "$writer" "$pending" stopped
 check_kept 1 1
 

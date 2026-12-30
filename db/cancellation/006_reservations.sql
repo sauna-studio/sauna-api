@@ -255,15 +255,16 @@ BEGIN
                     needs_review := needs_review OR r.accepted_at>instant;
                     IF r.refund_minor=0 THEN
                         refund_state := 'not_required';
+                    ELSIF r.failed THEN
+                        -- Also after a recorded success, because the money came back.
+                        refund_state := 'failed';
+                        needs_review := true;
                     ELSIF r.result='succeeded' AND r.refund_minor=r.total_minor AND r.fee_minor=0
                           AND r.accepted_at<=r.authorized_at AND r.authorized_at<=r.resolved_at
                           AND r.resolved_at<=instant THEN
                         -- The binding and dispatch FKs identify the same attempt and request.
-                        -- A later stop cannot erase that historical payment result.
+                        -- No other stop erases that historical payment result.
                         refund_state := 'succeeded';
-                    ELSIF r.failed THEN
-                        refund_state := 'failed';
-                        needs_review := true;
                     ELSE
                         refund_state := 'pending';
                         needs_review := needs_review OR r.result IS NOT NULL

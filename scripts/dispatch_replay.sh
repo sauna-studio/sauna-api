@@ -41,12 +41,14 @@ dispatch_authorize='cancellation_refund.authorize_once(uuid,uuid,uuid,uuid,bigin
 dispatch_receipt='cancellation_refund.receipt(uuid,uuid,uuid,uuid)'
 dispatch_record='cancellation_refund.record_verified(uuid,uuid,uuid,uuid,text,bytea,text,bigint,text,text)'
 dispatch_pending='cancellation_refund.pending(uuid,uuid,integer)'
+dispatch_due='cancellation_refund.due_checks(uuid,uuid,integer)'
+dispatch_check='cancellation_refund.record_check(uuid,uuid,uuid,uuid)'
 install_dispatch() {
     query sauna_dispatch_install -c "BEGIN;
         SET LOCAL ROLE sauna_dispatch_owner;
         $(cat "$run_dir/db/cancellation/004_dispatch.sql")
         $(cat "$run_dir/db/cancellation/005_receipt.sql")
-        GRANT EXECUTE ON FUNCTION $dispatch_prepare,$dispatch_stop,$dispatch_authorize,$dispatch_receipt,$dispatch_record,$dispatch_pending
+        GRANT EXECUTE ON FUNCTION $dispatch_prepare,$dispatch_stop,$dispatch_authorize,$dispatch_receipt,$dispatch_record,$dispatch_pending,$dispatch_due,$dispatch_check
             TO sauna_dispatch_east,sauna_dispatch_west,sauna_dispatch_unused;
         COMMIT;"
 }
@@ -64,14 +66,14 @@ verify_dispatch_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=11 AND count(*)=11 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=13 AND count(*)=13 AND bool_and((
             p.proowner='sauna_dispatch_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND a.restricted AND NOT p.proleakproof
             AND CASE
                 WHEN p.oid IN ('$dispatch_prepare'::regprocedure,'$dispatch_stop'::regprocedure,
                                '$dispatch_receipt'::regprocedure,'$dispatch_record'::regprocedure,
-                               '$dispatch_authorize'::regprocedure) THEN
+                               '$dispatch_authorize'::regprocedure,'$dispatch_check'::regprocedure) THEN
                     p.prosecdef AND p.provolatile='v' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
                     AND CASE WHEN p.oid='$dispatch_prepare'::regprocedure
                         THEN p.proretset AND p.prorettype='record'::regtype
@@ -93,7 +95,7 @@ verify_dispatch_functions() {
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_dispatch_owner','sauna_dispatch_east','sauna_dispatch_west','sauna_dispatch_unused')
                         ORDER BY oid)
-                WHEN p.oid='$dispatch_pending'::regprocedure THEN
+                WHEN p.oid IN ('$dispatch_pending'::regprocedure,'$dispatch_due'::regprocedure) THEN
                     p.prosecdef AND p.provolatile='s' AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
                     AND p.proretset AND p.prorettype='record'::regtype
                     AND p.proargnames=ARRAY['requested','after_booking','page_size','reservation_id','request_id']
@@ -114,7 +116,8 @@ verify_dispatch_privacy() {
         SELECT NOT EXISTS (
             SELECT FROM pg_roles u CROSS JOIN unnest(ARRAY[
                 'public.cancellation_refund_roles','public.cancellation_refund_targets',
-                'public.cancellation_refund_dispatches','public.cancellation_refund_stops'
+                'public.cancellation_refund_dispatches','public.cancellation_refund_stops',
+                'public.cancellation_refund_checks'
             ]::regclass[]) AS t(id)
             WHERE u.rolname LIKE 'sauna_%' AND u.rolname NOT IN
                 ('sauna_admin','sauna_dispatch_owner','sauna_confirmation_owner',
