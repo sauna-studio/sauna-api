@@ -66,7 +66,14 @@ private struct FacilityCancellationHTTP {
             throw LocalDatabaseError.unavailable
         }
         guard expected == .ok else { return ([:], [], nil) }
-        guard let entries = values["cancellations"] as? [[String: String]] else { throw LocalDatabaseError.unavailable }
+        // Flatten the resolution, so that every comparison can use plain text.
+        guard let entries = (values["cancellations"] as? [[String: Any]])?.map({ entry in
+            var fields = entry.mapValues { "\($0)" }
+            fields["problems"] = (entry["problems"] as? [String])?.joined(separator: ",")
+            fields["resolution"] = nil
+            for (name, value) in entry["resolution"] as? [String: Any] ?? [:] { fields["resolution." + name] = "\(value)" }
+            return fields
+        }) else { throw LocalDatabaseError.unavailable }
         let order = entries.compactMap { $0["reservationID"] }
         let next = (values["next"] as? [String: String]).map { "&after=\($0["after"] ?? "")&afterAcceptedAt=\($0["afterAcceptedAt"] ?? "")" }
         return (try Dictionary(entries.map { ($0["reservationID"] ?? "", $0) }, uniquingKeysWith: { _, _ in throw LocalDatabaseError.unavailable }), order, next)
@@ -85,7 +92,8 @@ private struct FacilityCancellationHTTP {
                   entry["acceptedBy"] == side, (entry["refundedAt"] != nil) == (status == "succeeded"), entry["totalMinor"] == "1000", entry["paidAt"]! < entry["acceptedAt"]!,
                   entry["refundMinor"] == (status == "not_required" ? "0" : "1000"),
                   Set(entry.keys).subtracting(["attention", "refundedAt"]) == ["reservationID", "acceptedAt", "acceptedBy", "firstUseAt",
-                                                                               "paidAt", "currency", "totalMinor", "refundMinor", "refundStatus"] else {
+                                                                               "paidAt", "currency", "totalMinor", "refundMinor", "refundStatus",
+                                                                               "problems", "revision"] else {
                 throw LocalDatabaseError.unavailable
             }
         }
@@ -103,6 +111,11 @@ private struct FacilityCancellationHTTP {
             guard paged == whole else { throw LocalDatabaseError.unavailable }
         }
 
+        for (number, problems) in [(17, ""), (16, "dispute"), (23, "failed"), (24, "other_refund"), (2, "conflict"), (21, "")] {
+            guard all.entries[fixture.id(1, number).uuidString]?["problems"] == problems, all.entries[fixture.id(1, number).uuidString]?["revision"] == "0" else {
+                throw LocalDatabaseError.unavailable
+            }
+        }
         var fields = try headers(Self.staff)
         fields[cartCSRF] = nil
         _ = try await list("", fields)
@@ -120,6 +133,47 @@ private struct FacilityCancellationHTTP {
             _ = try await list(query, headers(Self.staff), .badRequest)
         }
         _ = try await list("", headers(Self.staff, key: UUID()), .badRequest)
+    }
+
+    /// A manager records what they did. Everybody else only reads it.
+    func resolveRefunds() async throws {
+        let booking = 23, reference = fixture.id(1, booking).uuidString
+        func body(_ outcome: String = "refunded_in_stripe", revision: String = "0", problems: String = #""failed""#, booking: Int = 23, extra: String = "") -> String {
+            #"{"reservationID":"\#(fixture.id(1, booking))","expectedRevision":\#(revision),"problems":[\#(problems)],"outcome":"\#(outcome)"\#(extra)}"#
+        }
+        let path = "/resolution"
+        for outsider in [Self.staff, 2, Self.western] { try await send(path, headers(outsider), body(), .notFound) }
+        try await send(path, headers(Self.western), body(), .serviceUnavailable, site: fixture.west)
+        for field in [HTTPField.Name.cookie, cartCSRF] {
+            var missing = try headers(Self.manager)
+            missing[field] = nil
+            try await send(path, missing, body(), .unauthorized)
+        }
+        var customer = try headers(Self.manager)
+        customer[.origin] = "http://localhost:5173"
+        try await send(path, customer, body(), .forbidden)
+        try await send(path, headers(Self.manager, key: UUID()), body(), .badRequest)
+        try await send(path + "?extra=1", headers(Self.manager), body(), .badRequest)
+        for payload in ["{}", body("done"), body(revision: "-1"), body(revision: "1000"), body(revision: "0.0"), body(revision: #""0""#),
+                        body(problems: #""unknown""#), body(problems: #""failed","failed""#), body(extra: #","note":"private-test-marker""#),
+                        body(extra: #","outcom\u0065":"not_needed""#)] {
+            try await send(path, headers(Self.manager), payload, .badRequest)
+        }
+        // Other problems, another revision, nothing to take back, nothing wrong, and a booking that nobody cancelled.
+        for payload in [body(problems: ""), body(problems: "", booking: 17), body(problems: #""dispute""#), body(problems: #""delayed""#, booking: 21), body(revision: "1"), body("reopened"), body(booking: 21), body(booking: 18)] {
+            try await send(path, headers(Self.manager), payload, .conflict)
+        }
+        let receipt = try await send(path, headers(Self.manager), body())
+        guard Set(receipt.keys) == ["revision", "recordedAt"], receipt["revision"] == "1" else { throw LocalDatabaseError.unavailable }
+        try await send(path, headers(Self.owner), body("not_needed"), .conflict)
+        guard try await list("?attention=true", headers(Self.staff)).entries[reference] == nil,
+              let entry = try await list("", headers(Self.staff)).entries[reference], entry["attention"] == "failed", entry["revision"] == "1",
+              entry["resolution.outcome"] == "refunded_in_stripe", entry["resolution.covered"] == "1" || entry["resolution.covered"] == "true",
+              entry["resolution.recordedAt"] == receipt["recordedAt"], entry["resolution.recordedBy"] == fixture.id(2, Self.manager).uuidString,
+              entry["resolution.recordedByName"] == nil else { throw LocalDatabaseError.unavailable }
+        try await send(path, headers(Self.owner), body("reopened", revision: "1"))
+        guard let open = try await list("?attention=true", headers(Self.staff)).entries[reference], open["revision"] == "2",
+              open["resolution.outcome"] == nil else { throw LocalDatabaseError.unavailable }
     }
 
     func rejectOthers() async throws {
@@ -430,6 +484,9 @@ extension CancellationScenarios {
         try await verifyFacilityRace(30, facilityFirst: true)
         try await verifyFacilityLoss(9, at: .apply)
         try await verifyFacilityLoss(9, at: .commit)
-        try await facilityHTTP(writer) { try await $0.followRefunds() }
+        try await facilityHTTP(writer) { http in
+            try await http.followRefunds()
+            try await http.resolveRefunds()
+        }
     }
 }

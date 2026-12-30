@@ -328,4 +328,143 @@ query sauna_admin -c "UPDATE public.facility_memberships SET status='active' WHE
 assert_result "$login" "$shown" 'pending|needs_review|f|t'
 query sauna_admin -c "DELETE FROM public.checkout_confirmation_history WHERE $for_booking AND kind='refund_observed'"
 
+# What an owner or manager records about a refund that they handled by hand.
+resolve() {
+    printf "SELECT revision FROM customer_cancellation.facility_resolve_refund('%s','%s','%s',%s,%s)" \
+        "$site" "$booking" "$staff_id" "$staff_proof" "$1"
+}
+recorded="SELECT string_agg(number||outcome,',' ORDER BY number) FROM public.cancellation_refund_resolutions WHERE facility_id='$cancel_east'"
+handled() {
+    assert_result "$login" "SELECT problems,revision,coalesce(outcome,'-'),covered FROM $everything WHERE booking_id='$booking'" "$1"
+    assert_result "$login" "SELECT count(*) FROM $unsettled WHERE booking_id='$booking'" "$2"
+}
+facility_case 57
+assert_result "$login" "$(resolve "0,ARRAY[]::text[],'not_needed'")" ''
+facility_case 45 47
+handled '{failed}|0|-|f' 1
+for person_number in 47 48 50; do
+    acting "$person_number"
+    assert_result "$login" "$(resolve "0,ARRAY['failed'],'refunded_in_stripe'")" ''
+done
+acting 46
+for attempt in "1,ARRAY['failed'],'not_needed'" "0,ARRAY['dispute'],'not_needed'" "0,ARRAY['failed','dispute'],'not_needed'" \
+    "0,ARRAY['failed','failed'],'not_needed'" "0,ARRAY[]::text[],'not_needed'" "0,ARRAY['failed'],'reopened'" "0,ARRAY['failed'],'refunded'" \
+    "NULL,ARRAY['failed'],'not_needed'" "0,NULL,'not_needed'" "0,ARRAY['failed'],NULL" "-1,ARRAY['failed'],'not_needed'"; do
+    assert_result "$login" "$(resolve "$attempt")" ''
+done
+unknown=$(resolve "0,ARRAY['failed'],'not_needed'")
+assert_result "$login" "${unknown/$booking/00000000-0000-4000-8000-000000000000}" ''
+assert_result "$login" "${unknown/$staff_proof/sha256(convert_to(\'customer-46\',\'UTF8\'))}" ''
+for actor in sauna_app sauna_checkout_east sauna_dispatch_east sauna_release_east; do expect_denial "$actor" "$unknown"; done
+for actor in sauna_cancel_west sauna_cancel_unused; do expect_cancel_scope_denial "$actor" "$unknown"; done
+expect_cancel_scope_denial sauna_cancel_east "BEGIN ISOLATION LEVEL REPEATABLE READ; $unknown"
+assert_result sauna_admin "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'sauna_%' AND rolname NOT IN ('sauna_admin','sauna_cancellation_owner','sauna_dispatch_owner')
+    AND (has_table_privilege(oid,'public.cancellation_refund_resolutions','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+      OR has_any_column_privilege(oid,'public.cancellation_refund_resolutions','SELECT,INSERT,UPDATE,REFERENCES'))" 0
+assert_result sauna_admin "$recorded" ''
+# Losing the role while waiting, then two people who saw the same state.
+race sauna_admin "UPDATE public.facility_memberships SET role='staff' WHERE user_id='$staff_id'" '' "$login" "$unknown" ''
+query sauna_admin -c "UPDATE public.facility_memberships SET role='owner' WHERE user_id='$staff_id'"
+first_resolution=$(resolve "0,ARRAY['failed'],'refunded_in_stripe'")
+acting 45
+race "$login" "$first_resolution" 1 "$login" "BEGIN; $(resolve "0,ARRAY['failed'],'refunded_otherwise'"); ROLLBACK" 1 rollback
+assert_result sauna_admin "$recorded" ''
+race "$login" "$first_resolution" 1 "$login" "$(resolve "0,ARRAY['failed'],'refunded_otherwise'")" ''
+assert_result sauna_admin "$recorded" '1refunded_in_stripe'
+assert_result sauna_admin "SELECT recorded_by='$(person 46)' AND problems='{failed}' FROM public.cancellation_refund_resolutions" t
+handled '{failed}|1|refunded_in_stripe|t' 0
+# The headline stays the same, but the person did not know about the dispute.
+query sauna_admin -c "$(cancel_stop dispute_observed)"
+assert_result "$login" "$shown" 'failed|failed|f|t'
+handled '{dispute,failed}|1|refunded_in_stripe|f' 1
+assert_result "$login" "$(resolve "1,ARRAY['failed'],'not_needed'")" ''
+assert_result "$login" "$(resolve "1,ARRAY['failed','dispute'],'not_needed'")" 2
+handled '{dispute,failed}|2|not_needed|t' 0
+assert_result "$login" "$(resolve "2,ARRAY['failed','dispute'],'reopened'")" 3
+handled '{dispute,failed}|3|reopened|f' 1
+assert_result "$login" "$(resolve "3,ARRAY['failed','dispute'],'reopened'")" ''
+assert_result "$login" "$(resolve "3,ARRAY['dispute','failed'],'refunded_otherwise'")" 4
+# A statement changes neither the refund nor the seats.
+assert_result sauna_admin "$live" 2
+assert_result sauna_admin "$results" 0
+assert_result sauna_admin "$releases" 0
+assert_result sauna_admin "$stops" 1
+query sauna_admin -c "DELETE FROM public.checkout_confirmation_history WHERE $for_booking AND kind='dispute_observed'"
+handled '{failed}|4|refunded_otherwise|t' 0
+for row in "4,'not_needed','{failed}'" "1001,'not_needed','{failed}'" "0,'not_needed','{failed}'" "5,'done','{failed}'" \
+    "5,'not_needed','{failed,NULL}'" "5,'not_needed','{other}'" "5,'not_needed','{{failed},{dispute}}'"; do
+    if query sauna_admin -c "INSERT INTO public.cancellation_refund_resolutions(facility_id,reservation_id,number,outcome,problems,recorded_by,recorded_at)
+        SELECT '$site','$booking',v.*,'$staff_id',clock_timestamp() FROM (VALUES ($row::text[])) AS v" 2> "$run_dir/resolution-error.log"; then exit 1; fi
+    grep -Eq 'ERROR:  (23505|23514):' "$run_dir/resolution-error.log"
+done
+# A second payment, and no problem left after an earlier record.
+facility_case 59
+query sauna_admin -c "INSERT INTO public.checkout_event_receipts(event_id,facility_id,reservation_id,session_id,event_type,paid,payment_id)
+    VALUES ('evt_second_payment','$site','$booking','cs_test_accepted_59','checkout.session.completed',true,'pi_second_payment')"
+handled '{other_payment}|0|-|f' 1
+assert_result "$login" "$(resolve "0,ARRAY['other_payment'],'not_needed'")" 1
+query sauna_admin -c "DELETE FROM public.checkout_event_receipts WHERE event_id='evt_second_payment'"
+handled '{}|1|not_needed|t' 0
+# The record still blocks the automatic refund, so it must be possible to take it back.
+assert_result "$login" "$(resolve "1,ARRAY[]::text[],'not_needed'")" ''
+assert_result "$login" "$(resolve "1,ARRAY[]::text[],'reopened'")" 2
+
+# A record and the permit for the automatic refund exclude each other.
+facility_case 51
+waiting="SELECT count(*) FROM cancellation_refund.pending('$site',NULL,100) WHERE reservation_id='$booking'"
+handled '{}|0|-|f' 0
+query sauna_admin -c "UPDATE public.reservation_cancellations SET accepted_at=accepted_at-interval '24 hours' WHERE $for_booking"
+handled '{delayed}|0|-|f' 1
+read_dispatch sauna_dispatch_east "sha256(convert_to('facility-51','UTF8'))"
+by_hand=$(resolve "0,ARRAY['delayed'],'refunded_otherwise'")
+race "$login" "$by_hand" 1 sauna_dispatch_east "BEGIN; $authorize; ROLLBACK" t rollback
+assert_result sauna_dispatch_east "$waiting" 1
+race "$login" "$by_hand" 1 sauna_dispatch_east "$authorize" f
+assert_result sauna_admin "$sent" 0
+assert_result sauna_admin "$evidence" 0
+assert_result sauna_dispatch_east "$state_sql" 'f|t'
+assert_result sauna_dispatch_east "$waiting" 0
+assert_result sauna_admin "$stops" 0
+handled '{delayed}|1|refunded_otherwise|t' 0
+assert_result "$login" "$(resolve "1,ARRAY['delayed'],'reopened'")" 2
+assert_result sauna_dispatch_east "$waiting" 1
+assert_result sauna_dispatch_east "$state_sql" 'f|f'
+race sauna_dispatch_east "$authorize" t "$login" "$(resolve "2,ARRAY['delayed'],'refunded_otherwise'")" ''
+# The refund that was just sent can still arrive, so nobody can record yet.
+handled '{}|2|reopened|f' 0
+assert_result sauna_admin "$sent" 1
+# If a person paid as well, the success must not hide it.
+query sauna_admin -c "INSERT INTO public.cancellation_refund_resolutions(facility_id,reservation_id,number,outcome,problems,recorded_by,recorded_at)
+    VALUES ('$site','$booking',3,'refunded_otherwise','{delayed}','$staff_id',clock_timestamp())"
+handled '{}|3|refunded_otherwise|t' 0
+assert_result sauna_dispatch_east "$waiting" 1
+observation_args="$stop_args,sha256(convert_to('facility-51','UTF8')),'JPY',1000"
+assert_result sauna_dispatch_east "$(observation re_facility_51 succeeded)" succeeded
+assert_result "$login" "$shown" 'succeeded|needs_review|t|t'
+handled '{duplicate}|3|refunded_otherwise|f' 1
+assert_result "$login" "$(resolve "3,ARRAY['duplicate'],'not_needed'")" 4
+handled '{duplicate}|4|not_needed|t' 0
+assert_result "$login" "$(resolve "4,ARRAY['duplicate'],'reopened'")" 5
+handled '{duplicate}|5|reopened|f' 1
+
+# Somebody paid by hand and recorded it only after the automatic refund had arrived.
+facility_case 49
+handled '{}|0|-|f' 0
+for decision_name in refunded_in_stripe not_needed reopened; do
+    assert_result "$login" "$(resolve "0,ARRAY[]::text[],'$decision_name'")" ''
+done
+assert_result "$login" "$(resolve "0,ARRAY[]::text[],'refunded_otherwise'")" 1
+handled '{duplicate}|1|refunded_otherwise|f' 1
+assert_result "$login" "$(resolve "1,ARRAY['duplicate'],'refunded_otherwise'")" 2
+handled '{duplicate}|2|refunded_otherwise|t' 0
+
+# The lookup later finds the refund that somebody made in Stripe and recorded.
+facility_case 52
+query sauna_admin -c "UPDATE public.reservation_cancellations SET accepted_at=accepted_at-interval '24 hours' WHERE $for_booking"
+assert_result "$login" "$(resolve "0,ARRAY['delayed'],'refunded_in_stripe'")" 1
+query sauna_admin -c "$(cancel_stop refund_observed)"
+handled '{other_refund}|1|refunded_in_stripe|t' 0
+query sauna_admin -c "$(cancel_stop dispute_observed)"
+handled '{dispute,other_refund}|1|refunded_in_stripe|f' 1
+
 printf 'Facility cancellation verified: roles, full refunds, own bookings, races, stops and release\n'

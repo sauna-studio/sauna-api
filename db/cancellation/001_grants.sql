@@ -60,3 +60,7 @@ GRANT SELECT (facility_id,reservation_id,request_id,hold_id,quote_id,position,it
 GRANT SELECT (facility_id,reservation_id,request_id,authorized_at) ON public.cancellation_refund_dispatches TO sauna_cancellation_owner;
 GRANT SELECT (facility_id,reservation_id,request_id,result,resolved_at) ON public.cancellation_refund_results TO sauna_cancellation_owner;
 GRANT SELECT (facility_id,reservation_id,reason) ON public.cancellation_refund_stops TO sauna_cancellation_owner;
+GRANT SELECT (facility_id,reservation_id,number,outcome,problems,recorded_by,recorded_at),
+      INSERT (facility_id,reservation_id,number,outcome,problems,recorded_by,recorded_at)
+    ON public.cancellation_refund_resolutions TO sauna_cancellation_owner;
+GRANT SELECT (facility_id,user_id,name) ON public.facility_staff_names TO sauna_cancellation_owner;

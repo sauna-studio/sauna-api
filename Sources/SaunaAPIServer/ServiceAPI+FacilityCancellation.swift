@@ -69,6 +69,31 @@ extension ServiceAPI {
         } catch { throw inventoryHTTPError(error) }
     }
 
+    public func staffResolveRefund(_ input: Operations.StaffResolveRefund.Input) async throws -> Operations.StaffResolveRefund.Output {
+        do {
+            let body: Components.Schemas.StaffRefundResolutionRequest
+            switch input.body { case .json(let value): body = value }
+            let problems = try body.problems.map {
+                guard let problem = FacilityRefund.Problem(rawValue: $0.rawValue) else { throw InventoryError.invalidInput }
+                return problem
+            }
+            guard let outcome = FacilityRefund.Outcome(rawValue: body.outcome.rawValue) else { throw InventoryError.invalidInput }
+            let (service, csrf) = try staffCancellation()
+            let result = try await service.resolveRefund(facilityID: CancellationWire.identifier(input.path.facilityID),
+                reservationID: CancellationWire.identifier(body.reservationID), revision: body.expectedRevision, problems: problems,
+                outcome: outcome, csrfToken: csrf, using: cancellationConnection)
+            return .ok(.init(body: .json(.init(revision: result.revision, recordedAt: try recordedInstant(result.recordedAt)))))
+        } catch { throw inventoryHTTPError(error) }
+    }
+
+    private func refundResolution(_ resolution: FacilityRefund.Resolution) throws -> Components.Schemas.StaffRefundResolution {
+        guard let outcome = Components.Schemas.StaffRefundResolution.OutcomePayload(rawValue: resolution.outcome.rawValue) else {
+            throw InventoryError.unavailable
+        }
+        return .init(outcome: outcome, covered: resolution.covered, recordedAt: try recordedInstant(resolution.recordedAt),
+                     recordedBy: resolution.recordedBy.uuidString, recordedByName: resolution.name)
+    }
+
     private func facilityRefund(_ refund: FacilityRefund) throws -> Components.Schemas.StaffCancellation {
         let attention = try refund.attention.map {
             guard let reason = Components.Schemas.StaffCancellation.AttentionPayload(rawValue: $0.rawValue) else { throw InventoryError.unavailable }
@@ -77,7 +102,11 @@ extension ServiceAPI {
         var result = Components.Schemas.StaffCancellation(reservationID: refund.position.reservationID.uuidString,
             acceptedAt: try CancellationWire.acceptedAt(refund.position.microseconds), acceptedBy: refund.byFacility ? .facility : .customer,
             firstUseAt: try recordedInstant(refund.firstUse), paidAt: try recordedInstant(refund.paidAt), currency: refund.currency, totalMinor: String(refund.totalMinor),
-            refundMinor: String(refund.refundMinor), refundStatus: .pending, attention: attention)
+            refundMinor: String(refund.refundMinor), refundStatus: .pending, attention: attention,
+            problems: try refund.problems.map {
+                guard let problem = Components.Schemas.RefundProblem(rawValue: $0.rawValue) else { throw InventoryError.unavailable }
+                return problem
+            }, revision: refund.revision, resolution: try refund.resolution.map(refundResolution))
         switch refund.state {
         case .notRequired: result.refundStatus = .notRequired
         case .pending: break

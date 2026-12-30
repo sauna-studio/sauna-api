@@ -146,7 +146,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
       let changesRevision = operationID == Operations.StaffChangeProductPrice.id || operationID == Operations.StaffChangeProductSchedule.id
         || operationID == Operations.StaffChangeProductSettings.id || operationID == Operations.StaffChangeShift.id
         || operationID == Operations.StaffCancelShift.id || operationID == Operations.StaffSetMemberName.id
-        || operationID == Operations.StaffDismissBookingMessages.id
+        || operationID == Operations.StaffDismissBookingMessages.id || operationID == Operations.StaffResolveRefund.id
       let createsHold = operationID == "createInventoryHold"
       let changesHold = createsHold || operationID == "createReservation"
         || operationID == "cancelInventoryHold" || operationID == "createCheckoutSession"
@@ -263,6 +263,7 @@ struct AuthTransportMiddleware: ServerMiddleware {
             case Operations.SendBookingMessage.id: .bookingMessage
             case Operations.StaffSendBookingMessage.id: .bookingReply
             case Operations.StaffDismissBookingMessages.id: .bookingDismissal
+            case Operations.StaffResolveRefund.id: .refundResolution
             case Operations.StaffChangeProductPrice.id: .productPrice
             case Operations.StaffChangeProductSchedule.id: .productSchedule
             case Operations.StaffChangeProductSettings.id: .productSettings
