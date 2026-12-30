@@ -90,6 +90,9 @@ SET search_path = pg_catalog, pg_temp AS $eligible$
            AND r.first_use_at-r.accepted_at>=interval '24 hours'))
       AND customer_cancellation.claims_match(requested,booking,application,r.hold_id)
       AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops x WHERE x.facility_id=requested AND x.reservation_id=booking)
+      -- Somebody already handled it by hand. A refund that was sent before may still be recorded.
+      AND (dispatched OR coalesce((SELECT x.outcome='reopened' FROM public.cancellation_refund_resolutions x
+                                   WHERE x.facility_id=requested AND x.reservation_id=booking ORDER BY x.number DESC LIMIT 1),true))
       AND EXISTS (SELECT FROM public.cancellation_refund_dispatches x
                   WHERE x.facility_id=requested AND x.reservation_id=booking)=dispatched
       -- Only a dispatched refund can already have its own pending ID.
@@ -251,6 +254,11 @@ BEGIN
                       WHERE z.facility_id=r.facility_id AND z.reservation_id=r.reservation_id)
       AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops AS x
                       WHERE x.facility_id=r.facility_id AND x.reservation_id=r.reservation_id)
+      -- Handled by hand before any permit. After a permit the result still has to be looked up.
+      AND (EXISTS (SELECT FROM public.cancellation_refund_dispatches AS d
+                   WHERE d.facility_id=r.facility_id AND d.reservation_id=r.reservation_id)
+        OR coalesce((SELECT l.outcome='reopened' FROM public.cancellation_refund_resolutions AS l
+                     WHERE l.facility_id=r.facility_id AND l.reservation_id=r.reservation_id ORDER BY l.number DESC LIMIT 1),true))
     ORDER BY r.reservation_id LIMIT page_size;
 END;
 $pending$;

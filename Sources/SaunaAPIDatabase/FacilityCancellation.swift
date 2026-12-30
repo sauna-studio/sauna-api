@@ -66,8 +66,8 @@ struct FacilityCancellationRequest: Sendable, CustomStringConvertible, CustomDeb
         let refundMinor: Int64
     }
     let facilityID, reservationID: UUID
-    fileprivate let subjectID: UUID
-    fileprivate let proof: Data
+    let subjectID: UUID
+    let proof: Data
 
     var description: String { "FacilityCancellationRequest(<redacted>)" }
     var debugDescription: String { description }

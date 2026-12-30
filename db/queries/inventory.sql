@@ -757,7 +757,8 @@ WHERE current_user=session_user AND current_user=sqlc.arg(login)::text
           AND has_function_privilege('customer_cancellation.facility_preview(uuid,uuid,uuid,bytea)','EXECUTE')
           AND has_function_privilege('customer_cancellation.facility_accept(uuid,uuid,uuid,uuid,bytea,text,text,bigint)','EXECUTE')
           AND has_function_privilege('customer_cancellation.facility_outcome(uuid,uuid,uuid,uuid,bytea)','EXECUTE')
-          AND has_function_privilege('customer_cancellation.facility_refunds(uuid,uuid,bytea,boolean,timestamptz,uuid,integer)','EXECUTE') ELSE true END
+          AND has_function_privilege('customer_cancellation.facility_refunds(uuid,uuid,bytea,boolean,timestamptz,uuid,integer)','EXECUTE')
+          AND has_function_privilege('customer_cancellation.facility_resolve_refund(uuid,uuid,uuid,bytea,integer,text[],text)','EXECUTE') ELSE true END
       AND NOT has_any_column_privilege('public.auth_sessions','SELECT,INSERT,UPDATE')
       AND NOT has_any_column_privilege('public.reservations','SELECT,INSERT,UPDATE')
       AND NOT has_any_column_privilege('public.checkout_attempts','SELECT,INSERT,UPDATE')
@@ -831,20 +832,29 @@ FROM customer_cancellation.facility_outcome(
 ) AS result;
 
 -- name: FacilityRefunds :many
--- sqlc-swift-nullable: attention,resolved_microseconds
+-- sqlc-swift-nullable: attention,resolved_microseconds,outcome,recorded_at,recorded_by,recorded_name
 SELECT result.booking_id::uuid AS booking_id,
        (extract(epoch FROM result.accepted_at::timestamptz)*1000000)::bigint AS accepted_microseconds,
        result.by_facility::boolean AS by_facility, result.first_use::timestamptz AS first_use, result.currency::text AS currency,
        result.total_minor::bigint AS total_minor, result.refund_minor::bigint AS refund_minor,
        result.refund_state::text AS refund_state, result.attention::text AS attention,
        (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
-       result.paid_at::timestamptz AS paid_at
+       result.paid_at::timestamptz AS paid_at, array_to_string(result.problems, ',')::text AS problems,
+       result.revision::integer AS revision, result.outcome::text AS outcome, result.recorded_at::timestamptz AS recorded_at,
+       result.recorded_by::uuid AS recorded_by, result.recorded_name::text AS recorded_name, result.covered::boolean AS covered
 FROM customer_cancellation.facility_refunds(
     sqlc.arg(facility_id)::uuid, sqlc.arg(subject_id)::uuid, sqlc.arg(token_hash)::bytea, sqlc.arg(only_attention)::boolean,
     'epoch'::timestamptz+sqlc.narg(after_microseconds)::bigint*'1 microsecond'::interval,
     sqlc.narg(after_reservation)::uuid, sqlc.arg(page_size)::integer
 ) AS result
 ORDER BY accepted_microseconds DESC, booking_id DESC;
+
+-- name: ResolveFacilityRefund :many
+SELECT result.revision::integer AS revision, result.recorded_at::timestamptz AS recorded_at
+FROM customer_cancellation.facility_resolve_refund(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(subject_id)::uuid, sqlc.arg(token_hash)::bytea,
+    sqlc.arg(seen_revision)::integer, string_to_array(sqlc.arg(seen_problems)::text, ','), sqlc.arg(decision)::text
+) AS result;
 
 -- name: PrepareCancellationRefund :many
 -- sqlc-swift-nullable: charge_digest

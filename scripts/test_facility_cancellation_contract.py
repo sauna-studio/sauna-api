@@ -99,15 +99,35 @@ class FacilityCancellationContractTests(unittest.TestCase):
 
     def test_a_listed_refund_names_its_problem_but_no_person_or_payment(self):
         entry = {**self.booking, 'acceptedAt': self.accepted, 'acceptedBy': 'facility', 'firstUseAt': self.accepted,
-                 'paidAt': self.accepted, 'currency': 'JPY', 'totalMinor': '1000', 'refundMinor': '1000', 'refundStatus': 'pending'}
+                 'paidAt': self.accepted, 'problems': [], 'revision': 0, 'currency': 'JPY', 'totalMinor': '1000', 'refundMinor': '1000', 'refundStatus': 'pending'}
+        resolution = {'outcome': 'not_needed', 'covered': True, 'recordedAt': self.accepted, 'recordedBy': self.key}
         validator = self.validator({'$ref': '#/components/schemas/StaffCancellation'})
         validator.validate(entry)
-        validator.validate({**entry, 'refundStatus': 'succeeded', 'refundedAt': self.accepted, 'attention': 'dispute'})
+        validator.validate({**entry, 'refundStatus': 'succeeded', 'refundedAt': self.accepted, 'attention': 'dispute',
+                            'problems': ['dispute'], 'revision': 1, 'resolution': resolution})
         for name in entry:
             self.assertFalse(validator.is_valid({k: v for k, v in entry.items() if k != name}))
         for change in [dict(userID=self.key), dict(decidedBy=self.key), dict(refundID='re_test'), dict(paymentID='pi_test'),
-                       dict(requestID=self.key), dict(refundStatus='stopped'), dict(attention='other_refund'), dict(attention=None)]:
+                       dict(requestID=self.key), dict(refundStatus='stopped'), dict(attention='other_refund'), dict(attention=None),
+                       dict(problems=['unknown']), dict(problems=['failed', 'failed']), dict(resolution={**resolution, 'outcome': 'reopened'}),
+                       dict(resolution={**resolution, 'note': 'free text'})]:
             self.assertFalse(validator.is_valid({**entry, **change}), change)
+
+
+    def test_a_resolution_names_what_the_person_saw_and_has_no_free_text(self):
+        operation = self.document['paths']['/staff/facilities/{facilityID}/reservation-cancellations/resolution']['post']
+        self.assertEqual(operation['security'], [{'StaffSession': []}])
+        self.assertEqual({p['name'] for p in operation['parameters']}, {'facilityID', 'Origin', 'X-Sauna-CSRF'})
+        self.assertIn('409', operation['responses'])
+        request = {**self.booking, 'expectedRevision': 0, 'problems': ['failed'], 'outcome': 'refunded_in_stripe'}
+        validator = self.validator({'$ref': '#/components/schemas/StaffRefundResolutionRequest'})
+        validator.validate(request)
+        for name in request:
+            self.assertFalse(validator.is_valid({k: v for k, v in request.items() if k != name}))
+        validator.validate({**request, 'problems': []})
+        for change in [dict(problems=['unknown']), dict(outcome='done'), dict(note='text'), dict(recordedBy=self.key),
+                       dict(expectedRevision=-1), dict(expectedRevision=1000)]:
+            self.assertFalse(validator.is_valid({**request, **change}), change)
 
 
 if __name__ == '__main__':

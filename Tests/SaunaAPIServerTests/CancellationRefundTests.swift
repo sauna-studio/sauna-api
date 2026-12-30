@@ -1,5 +1,6 @@
 import Foundation
 @testable import SaunaAPIDatabase
+import Synchronization
 import Testing
 
 private actor RefundLedger: CancellationRefundRecording {
@@ -223,6 +224,27 @@ extension CancellationRefundTests {
         #expect(await store.issued == 1)
         #expect(await store.attempts == 1)
         #expect(await transport.requests.filter { $0.method == .post }.count == 1)
+    }
+
+    /// A process that was paused after the permit must not send when somebody may already have paid in another way.
+    @Test(arguments: [(60, true), (61, false), (86_400, false), (-1, false)])
+    func aPermitIsUsedAtOnceOrNever(paused seconds: Int64, sends: Bool) async throws {
+        let store = RefundLedger(plan())
+        let transport = fixture(preflight + (sends ? [.body(.refund("pending"))] : []) + (sends ? [] : preflight))
+        let reads = Mutex(0)
+        let page = try #require(URL(string: StripeSessionFixture.page))
+        let worker = try Coordinator(store: store, transport: transport, reservationPage: page, microseconds: {
+            // The third reading is the first one after the permit.
+            2_000_002_000_000_000 + (reads.withLock { $0 += 1; return $0 } >= 3 ? seconds * 1_000_000 : 0)
+        })
+        #expect(try await worker.process(plan().request) == (sends ? .recorded(.pending) : .awaitingEvidence))
+        #expect(await store.issued == 1)
+        #expect(await transport.requests.filter { $0.method == .post }.count == (sends ? 1 : 0))
+        guard !sends else { return }
+        // The permit is used up, so later attempts only look.
+        #expect(try await worker.process(plan().request) == .awaitingEvidence)
+        #expect(await store.attempts == 1)
+        #expect(await transport.requests.allSatisfy { $0.method == .get })
     }
 
     @Test(.timeLimit(.minutes(1)))

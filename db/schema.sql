@@ -1116,6 +1116,32 @@ CREATE TABLE public.cancellation_refund_stops (
     )
 );
 
+-- What an owner or manager did about a refund. It keeps the automatic refund
+-- from starting and does nothing else. Rows are only added, and the last one counts.
+CREATE TABLE public.cancellation_refund_resolutions (
+    facility_id uuid NOT NULL,
+    reservation_id uuid NOT NULL,
+    number integer NOT NULL,
+    outcome text NOT NULL,
+    -- Everything that was known, possibly nothing. A problem found later is not covered.
+    problems text[] NOT NULL,
+    recorded_by uuid NOT NULL REFERENCES public.users (id),
+    recorded_at timestamptz NOT NULL,
+    PRIMARY KEY (facility_id, reservation_id, number),
+    CONSTRAINT refund_resolution_cancellation_fk FOREIGN KEY (facility_id, reservation_id)
+        REFERENCES public.reservation_cancellations (facility_id, reservation_id),
+    CONSTRAINT refund_resolution_number_valid CHECK (number >= 1 AND number <= 1000 AND isfinite(recorded_at)),
+    CONSTRAINT refund_resolution_outcome_valid CHECK (
+        outcome IN ('refunded_in_stripe', 'refunded_otherwise', 'not_needed', 'reopened')
+        AND (outcome <> 'reopened' OR number > 1)
+    ),
+    CONSTRAINT refund_resolution_problems_valid CHECK (
+        cardinality(problems) <= 7 AND coalesce(array_ndims(problems), 1) = 1
+        AND array_position(problems, NULL) IS NULL
+        AND problems <@ ARRAY['conflict', 'delayed', 'dispute', 'duplicate', 'failed', 'other_payment', 'other_refund']
+    )
+);
+
 CREATE UNIQUE INDEX workspace_link_session_idx ON public.auth_sessions (user_id, token_hash, origin);
 
 CREATE TABLE public.workspace_link_intents (

@@ -35,6 +35,9 @@ verify_cancellation_owner() {
             ('cancellation_refund_dispatches','facility_id reservation_id request_id authorized_at',NULL,NULL),
             ('cancellation_refund_results','facility_id reservation_id request_id result resolved_at',NULL,NULL),
             ('cancellation_refund_stops','facility_id reservation_id reason',NULL,NULL),
+            ('cancellation_refund_resolutions','facility_id reservation_id number outcome problems recorded_by recorded_at',NULL,
+                'facility_id reservation_id number outcome problems recorded_by recorded_at'),
+            ('facility_staff_names','facility_id user_id name',NULL,NULL),
             ('cancellation_request_roles','role_oid role_name facility_id enabled','role_oid',NULL),
             ('auth_sessions','token_hash user_id credential_id origin created_at expires_at revoked_at','revoked_at',NULL),
             ('passkey_credentials','id user_id created_at revoked_at','revoked_at',NULL),
@@ -70,6 +73,7 @@ verify_cancellation_owner() {
             ('checkout_refund_evidence',NULL,NULL,'facility_id reservation_id kind charge_digest'),
             ('cancellation_refund_dispatches','facility_id reservation_id request_id refund_key started_at charge_digest authorized_at',NULL,'facility_id reservation_id request_id refund_key started_at charge_digest authorized_at'),
             ('cancellation_refund_stops','facility_id reservation_id reason',NULL,'facility_id reservation_id request_id refund_key started_at reason'),
+            ('cancellation_refund_resolutions','facility_id reservation_id number outcome',NULL,NULL),
             ('cancellation_refund_results','facility_id reservation_id request_id refund_minor result refund_key started_at refund_id resolved_at',NULL,'facility_id reservation_id request_id refund_minor accepted_at result refund_key started_at refund_id resolved_at'),
             ('cancellation_inventory_releases','facility_id reservation_id',NULL,NULL),
             ('refund_bindings','refund_id facility_id reservation_id payment_id paid_at expires_at request_id',NULL,'refund_id facility_id reservation_id payment_id paid_at expires_at request_id')"
@@ -138,6 +142,7 @@ look_signature="customer_cancellation.facility_preview(uuid,uuid,uuid,bytea)"
 decide_signature="customer_cancellation.facility_accept($cancel_target,text,text,bigint)"
 decided_signature="customer_cancellation.facility_outcome($cancel_target)"
 refunds_signature="customer_cancellation.facility_refunds(uuid,uuid,bytea,boolean,timestamptz,uuid,integer)"
+resolve_signature="customer_cancellation.facility_resolve_refund(uuid,uuid,uuid,bytea,integer,text[],text)"
 install_cancellation() {
     query sauna_cancel_install -c "BEGIN;
         SET LOCAL ROLE sauna_cancellation_owner;
@@ -153,7 +158,8 @@ install_cancellation() {
             customer_cancellation.current_claims(uuid,uuid,uuid,uuid),
             customer_cancellation.claims_match(uuid,uuid,uuid,uuid) TO sauna_release_owner,sauna_dispatch_owner;
         GRANT EXECUTE ON FUNCTION $preview_signature,$accept_signature,$receipt_signature,$history_signature,
-            $look_signature,$decide_signature,$decided_signature,$refunds_signature
+            $look_signature,$decide_signature,$decided_signature,$refunds_signature,
+            $resolve_signature
             TO sauna_cancel_east,sauna_cancel_west,sauna_cancel_unused;
         COMMIT;"
 }
@@ -172,7 +178,7 @@ verify_cancellation_functions() {
                    bool_and(a.privilege_type='EXECUTE' AND NOT a.is_grantable AND a.grantor=p.proowner) AS restricted
             FROM functions p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a GROUP BY p.oid
         )
-        SELECT (SELECT count(*) FROM functions)=23 AND count(*)=23 AND bool_and((
+        SELECT (SELECT count(*) FROM functions)=25 AND count(*)=25 AND bool_and((
             p.proowner='sauna_cancellation_owner'::regrole
             AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
             AND a.restricted AND NOT p.proleakproof
@@ -238,12 +244,23 @@ verify_cancellation_functions() {
                     p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
                     AND p.proargnames=ARRAY['requested','staff','proof','only_attention','after_accepted','after_booking','page_size',
                         'booking_id','accepted_at','by_facility','first_use','currency','total_minor','refund_minor',
-                        'refund_state','attention','resolved_at','paid_at']
+                        'refund_state','attention','resolved_at','paid_at',
+                        'problems','revision','outcome','recorded_at','recorded_by','recorded_name','covered']
                     AND p.proallargtypes=ARRAY(SELECT unnest(p.proargtypes)) ||
-                        ARRAY['uuid','timestamptz','boolean','timestamptz','text','bigint','bigint','text','text','timestamptz','timestamptz']::regtype[]::oid[]
+                        ARRAY['uuid','timestamptz','boolean','timestamptz','text','bigint','bigint','text','text','timestamptz','timestamptz',
+                              'text[]','integer','text','timestamptz','uuid','text','boolean']::regtype[]::oid[]
                     AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
                         ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
                         ORDER BY oid)
+                WHEN p.oid='$resolve_signature'::regprocedure THEN
+                    p.prosecdef AND p.provolatile='v' AND p.proretset AND p.prorettype='record'::regtype
+                    AND p.proargnames=ARRAY['requested','booking','staff','proof','seen_revision','seen_problems','decision','revision','recorded_at']
+                    AND a.grantees=ARRAY(SELECT oid FROM pg_roles WHERE rolname IN
+                        ('sauna_cancellation_owner','sauna_cancel_east','sauna_cancel_west','sauna_cancel_unused')
+                        ORDER BY oid)
+                WHEN p.oid='customer_cancellation.refund_status(uuid,uuid,timestamptz)'::regprocedure THEN
+                    NOT p.prosecdef AND p.provolatile='s' AND p.proretset AND a.grantees=ARRAY[p.proowner]
+                    AND p.prorettype='record'::regtype
                 WHEN p.oid='customer_cancellation.offer(uuid,uuid,uuid,bytea)'::regprocedure THEN
                     NOT p.prosecdef AND p.provolatile='v' AND p.proretset AND a.grantees=ARRAY[p.proowner]
                     AND p.prorettype='record'::regtype

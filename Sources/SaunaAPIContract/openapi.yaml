@@ -1449,7 +1449,7 @@ paths:
       summary: List accepted cancellations and their refunds, latest first
       description: >-
         Owners, managers and staff may read, whoever cancelled. With attention=true only cancellations that
-        somebody has to look at. Pass both values of next to continue. Refunds change on their own, so pages
+        somebody has to look at and that no current resolution covers. Pass both values of next to continue. Refunds change on their own, so pages
         do not show one single moment. The customer, the person who decided and all payment identifiers are
         never included. Unknown and foreign facilities share a fixed 404. Unknown and duplicate query
         parameters and an Idempotency-Key are rejected. The executable returns 503 without a configured
@@ -1512,6 +1512,49 @@ paths:
         '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
         '409':
           description: No acceptance confirmed for this key and these terms, including an unknown or foreign booking. Look at the booking again.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
+        '413': {$ref: '#/components/responses/LocalFacilityTooLarge'}
+        '429': {$ref: '#/components/responses/LocalFacilityRateLimited'}
+        '503': {$ref: '#/components/responses/LocalFacilityUnavailable'}
+  /staff/facilities/{facilityID}/reservation-cancellations/resolution:
+    post:
+      operationId: staffResolveRefund
+      tags: [Reservations]
+      summary: Record what was done about a stopped refund
+      description: >-
+        Owners and managers only. Adds a statement by this person. It sends no money, lifts no stop and
+        releases no seats. While it stands, no automatic refund starts. A refund that was already sent can
+        still arrive. Reopening lets the automatic refund start again. Send the revision and all problems that
+        the person saw. 409 means that one of them changed, that somebody else recorded first, that there is
+        nothing to reopen, or that the outcome does not fit. Without a problem only reopened fits, and
+        refunded_otherwise after the automatic refund succeeded. Read the list again then. After a lost reply read the list as well. The same revision never records
+        twice. Unknown and foreign bookings share the 409. Missing roles and facilities share a fixed 404.
+        Query parameters, an Idempotency-Key and unknown or duplicate JSON keys are rejected. The executable
+        returns 503 without a configured cancellation connection.
+      security: [{StaffSession: []}]
+      parameters:
+      - {name: facilityID, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Origin, in: header, required: true, schema: {type: string, enum: ['http://localhost:5174']}}
+      - {name: X-Sauna-CSRF, in: header, required: true, schema: {type: string, minLength: 43, maxLength: 43}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StaffRefundResolutionRequest'}
+      responses:
+        '200':
+          description: The recorded revision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaffRefundResolutionReceipt'}
+        '400': {$ref: '#/components/responses/LocalFacilityBadRequest'}
+        '401': {$ref: '#/components/responses/LocalFacilityUnauthorized'}
+        '403': {$ref: '#/components/responses/LocalFacilityForbidden'}
+        '404': {$ref: '#/components/responses/LocalFacilityNotFound'}
+        '409':
+          description: Nothing was recorded for this request.
           content:
             application/problem+json:
               schema: {$ref: '#/components/schemas/InventoryHoldConflict'}
@@ -2993,7 +3036,7 @@ components:
       description: >-
         paidAt and totalMinor help to find the payment at the provider. They do not identify it, because
         another payment can have the same amount and time.
-      required: [reservationID, acceptedAt, acceptedBy, firstUseAt, paidAt, currency, totalMinor, refundMinor, refundStatus]
+      required: [reservationID, acceptedAt, acceptedBy, firstUseAt, paidAt, currency, totalMinor, refundMinor, refundStatus, problems, revision]
       properties:
         reservationID: {type: string, format: uuid}
         acceptedAt: {$ref: '#/components/schemas/RecordedInstant'}
@@ -3013,11 +3056,62 @@ components:
         attention:
           type: string
           description: >-
-            Present when somebody has to look at the payment. No automatic step resolves failed, dispute and
-            needs_review. needs_review covers another refund or payment and records that contradict each
-            other. delayed means that the refund is not confirmed 24 hours after the acceptance.
+            The most urgent reason to look at the payment. It stays after a resolution. needs_review covers
+            another refund or payment, a refund that arrived although somebody paid in another way, and records
+            that contradict each other. delayed means that nothing confirmed the refund within 24 hours after
+            the acceptance or after its only sending.
           enum: [failed, dispute, needs_review, delayed]
+        problems:
+          description: Everything that is known. delayed appears only alone.
+          type: array
+          maxItems: 7
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/RefundProblem'}
+        revision: {type: integer, minimum: 0, maximum: 1000, description: Number of the latest resolution or 0.}
+        resolution: {$ref: '#/components/schemas/StaffRefundResolution'}
         refundedAt: {$ref: '#/components/schemas/RecordedInstant'}
+    RefundProblem:
+      type: string
+      description: >-
+        conflict means that records contradict each other. duplicate means that the automatic refund succeeded
+        although somebody recorded refunded_otherwise.
+      enum: [conflict, delayed, dispute, duplicate, failed, other_payment, other_refund]
+    StaffRefundResolution:
+      type: object
+      description: The latest resolution, unless it was reopened. A statement by a person and no proof of a refund.
+      additionalProperties: false
+      required: [outcome, covered, recordedAt, recordedBy]
+      properties:
+        outcome: {type: string, enum: [refunded_in_stripe, refunded_otherwise, not_needed]}
+        covered: {type: boolean, description: Whether it included every problem that is known now. refunded_in_stripe also covers other_refund.}
+        recordedAt: {$ref: '#/components/schemas/RecordedInstant'}
+        recordedBy: {type: string, format: uuid}
+        recordedByName: {type: string, minLength: 1, maxLength: 40}
+    StaffRefundResolutionRequest:
+      type: object
+      additionalProperties: false
+      required: [reservationID, expectedRevision, problems, outcome]
+      properties:
+        reservationID: {type: string, format: uuid}
+        expectedRevision: {type: integer, minimum: 0, maximum: 999}
+        problems:
+          type: array
+          maxItems: 7
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/RefundProblem'}
+        outcome:
+          type: string
+          description: >-
+            reopened takes back the latest resolution. Record refunded_otherwise before paying, because only
+            the record keeps the automatic refund from starting.
+          enum: [refunded_in_stripe, refunded_otherwise, not_needed, reopened]
+    StaffRefundResolutionReceipt:
+      type: object
+      additionalProperties: false
+      required: [revision, recordedAt]
+      properties:
+        revision: {type: integer, minimum: 1, maximum: 1000}
+        recordedAt: {$ref: '#/components/schemas/RecordedInstant'}
     StaffCancellationPosition:
       type: object
       additionalProperties: false
