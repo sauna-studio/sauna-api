@@ -16,7 +16,7 @@ refunded_case() {
     if [[ $site == "$cancel_west" ]]; then releasing=sauna_release_west; reporting=sauna_dispatch_west; fi
     after="SELECT * FROM cancellation_release.complete_after_refund($release_args)"
     released="SELECT * FROM cancellation_release.refunded_outcome($release_args)"
-    listed="SELECT refunded FROM cancellation_release.pending('$site',NULL,100) WHERE reservation_id='$booking'"
+    listed="SELECT path FROM cancellation_release.pending('$site',NULL,100) WHERE reservation_id='$booking'"
     result_row="SELECT row_to_json(z) FROM public.cancellation_refund_results z WHERE $for_booking"
     one_claim="facility_id='$site' AND id=(SELECT claim_id FROM public.cancellation_claim_snapshots
         WHERE $for_booking AND position=0)"
@@ -130,7 +130,7 @@ race "$reporting" "$stop_refund" t "$releasing" "$after" release_revoked rollbac
 query postgres -c 'REVOKE sauna_release_extra FROM sauna_release_east'
 assert_result sauna_admin "$stops" 0
 check_reserved 2 1
-assert_result "$releasing" "$listed" t
+assert_result "$releasing" "$listed" after_refund
 race "$reporting" "$stop_refund" t "$releasing" "$after" ''
 # The refund succeeded, but its stop keeps the booking out of the schedule.
 assert_result "$releasing" "$listed" ''

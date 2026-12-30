@@ -147,7 +147,8 @@ query sauna_cancel_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_cancellat
         customer_cancellation.facility_accept(uuid,uuid,uuid,uuid,bytea,text,text,bigint),
         customer_cancellation.facility_outcome(uuid,uuid,uuid,uuid,bytea),
         customer_cancellation.facility_refunds(uuid,uuid,bytea,boolean,timestamptz,uuid,integer),
-        customer_cancellation.facility_resolve_refund(uuid,uuid,uuid,bytea,integer,text[],text) TO sauna_cancel_east;
+        customer_cancellation.facility_resolve_refund(uuid,uuid,uuid,bytea,integer,text[],text),
+        customer_cancellation.facility_release_seats(uuid,uuid,uuid,bytea,integer) TO sauna_cancel_east;
     COMMIT;" > "$run_dir/install.log" 2>&1
 query sauna_dispatch_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_dispatch_owner;
     $(cat "$run_dir/db/cancellation/004_dispatch.sql")
@@ -166,6 +167,8 @@ query sauna_release_install "$database" -c "BEGIN; SET LOCAL ROLE sauna_release_
         cancellation_release.outcome(uuid,uuid,uuid),
         cancellation_release.complete_after_refund(uuid,uuid,uuid),
         cancellation_release.refunded_outcome(uuid,uuid,uuid),
+        cancellation_release.complete_by_decision(uuid,uuid,uuid),
+        cancellation_release.decided_outcome(uuid,uuid,uuid),
         cancellation_release.pending(uuid,uuid,integer) TO sauna_release_east;
     COMMIT;" > "$run_dir/release.log" 2>&1
 cd "$run_dir"
@@ -252,6 +255,8 @@ SQL
     AND NOT EXISTS (SELECT FROM public.cancellation_refund_dispatches)
     AND NOT EXISTS (SELECT FROM public.cancellation_refund_stops)
     AND NOT EXISTS (SELECT FROM public.cancellation_refund_resolutions)
+    AND NOT EXISTS (SELECT FROM public.cancellation_release_decisions)
+    AND NOT EXISTS (SELECT FROM public.cancellation_decided_releases)
     AND NOT EXISTS (SELECT FROM public.refund_bindings)
     AND NOT EXISTS (SELECT FROM public.cancellation_refund_results)
     AND NOT EXISTS (SELECT FROM public.cancellation_inventory_releases)
@@ -331,13 +336,14 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
         ), functions AS (
             SELECT p.*,p.proname IN ('preview','accept','outcome','reservations',
                                         'facility_preview','facility_accept','facility_outcome','facility_refunds',
-                                        'facility_resolve_refund') AS entry
+                                        'facility_resolve_refund','facility_release_seats') AS entry
             FROM pg_proc p WHERE pronamespace='customer_cancellation'::regnamespace
         ), dispatch AS (
             SELECT p.*,p.proname IN ('prepare','authorize_once','stop','receipt','record_verified','pending') AS entry
             FROM pg_proc p WHERE pronamespace='cancellation_refund'::regnamespace
         ), releases AS (
-            SELECT p.*,p.proname IN ('complete_without_refund','outcome','complete_after_refund','refunded_outcome','pending') AS entry
+            SELECT p.*,p.proname IN ('complete_without_refund','outcome','complete_after_refund','refunded_outcome',
+                                 'complete_by_decision','decided_outcome','pending') AS entry
             FROM pg_proc p WHERE pronamespace='cancellation_release'::regnamespace
         )
         SELECT current_user=session_user AND current_user='$role' AND inet_client_addr() IS NULL
@@ -350,7 +356,7 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
             OR has_any_column_privilege(oid,'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'))
           AND NOT EXISTS (TABLE actual EXCEPT TABLE expected)
           AND NOT EXISTS (TABLE expected EXCEPT TABLE actual)
-          AND (SELECT count(*)=25 AND count(*) FILTER (WHERE entry)=9
+          AND (SELECT count(*)=27 AND count(*) FILTER (WHERE entry)=10
               AND bool_and(proowner='sauna_cancellation_owner'::regrole
               AND proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
               AND has_function_privilege('sauna_dispatch_owner',oid,'EXECUTE')=
@@ -365,7 +371,7 @@ for role in sauna_cancel_east sauna_app sauna_dispatch_east sauna_release_east s
               AND prosecdef=entry AND has_function_privilege(oid,'EXECUTE')=(entry AND current_user='sauna_dispatch_east')
               AND NOT has_function_privilege('sauna_release_owner',oid,'EXECUTE')
               AND NOT has_function_privilege(oid,'EXECUTE WITH GRANT OPTION')) FROM dispatch)
-          AND (SELECT count(*)=9 AND count(*) FILTER (WHERE entry)=5
+          AND (SELECT count(*)=11 AND count(*) FILTER (WHERE entry)=7
               AND bool_and(proowner='sauna_release_owner'::regrole
               AND proconfig IS NOT DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
               AND prosecdef=entry AND has_function_privilege(oid,'EXECUTE')=(entry AND current_user='sauna_release_east')

@@ -27,3 +27,4 @@ GRANT SELECT (facility_id,reservation_id,request_id,refund_minor,result,refund_k
     INSERT (facility_id,reservation_id,request_id,refund_minor,accepted_at,result,refund_key,started_at,refund_id,resolved_at)
     ON public.cancellation_refund_results TO sauna_dispatch_owner;
 GRANT SELECT (facility_id,reservation_id,number,outcome) ON public.cancellation_refund_resolutions TO sauna_dispatch_owner;
+GRANT SELECT (facility_id,reservation_id) ON public.cancellation_release_decisions TO sauna_dispatch_owner;

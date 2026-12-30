@@ -72,6 +72,16 @@ SET search_path = pg_catalog, pg_temp AS $status$
 $status$;
 REVOKE ALL ON FUNCTION customer_cancellation.refund_status(uuid,uuid,timestamptz) FROM PUBLIC;
 
+-- Whether a resolution still stands for everything that is known now.
+CREATE OR REPLACE FUNCTION customer_cancellation.resolution_covers(outcome text, included text[], found text[])
+RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY INVOKER
+SET search_path = pg_catalog, pg_temp AS $covers$
+    -- The lookup may find the very refund that the person stated.
+    SELECT coalesce(outcome<>'reopened' AND found<@(included || CASE WHEN outcome='refunded_in_stripe'
+        THEN ARRAY['other_refund'] ELSE ARRAY[]::text[] END),false);
+$covers$;
+REVOKE ALL ON FUNCTION customer_cancellation.resolution_covers(text,text[],text[]) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION customer_cancellation.facility_refunds(
     requested uuid, staff uuid, proof bytea, only_attention boolean,
     after_accepted timestamptz, after_booking uuid, page_size integer
@@ -80,7 +90,7 @@ RETURNS TABLE (
     booking_id uuid, accepted_at timestamptz, by_facility boolean, first_use timestamptz, currency text,
     total_minor bigint, refund_minor bigint, refund_state text, attention text, resolved_at timestamptz,
     paid_at timestamptz, problems text[], revision integer, outcome text, recorded_at timestamptz,
-    recorded_by uuid, recorded_name text, covered boolean
+    recorded_by uuid, recorded_name text, covered boolean, seats text
 )
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $refunds$
@@ -100,7 +110,7 @@ BEGIN
     WITH clock AS MATERIALIZED (
         SELECT clock_timestamp() AS instant
     ), candidates AS MATERIALIZED (
-        SELECT c.reservation_id,c.accepted_at,c.decided_by,c.first_use_at,c.currency,c.total_minor,c.refund_minor
+        SELECT c.reservation_id,c.hold_id,c.accepted_at,c.decided_by,c.first_use_at,c.currency,c.total_minor,c.refund_minor
         FROM public.reservation_cancellations AS c
         WHERE c.facility_id=customer_cancellation.require_facility(requested)
           AND (after_booking IS NULL OR (c.accepted_at,c.reservation_id)<(after_accepted,after_booking))
@@ -117,9 +127,7 @@ BEGIN
         CROSS JOIN LATERAL customer_cancellation.refund_status(requested,c.reservation_id,t.instant) AS s
     ), resolved AS (
         SELECT r.*,l.number,l.outcome AS latest,l.recorded_at AS latest_at,l.recorded_by AS latest_by,
-               -- The lookup may find the very refund that the person stated.
-               coalesce(l.outcome<>'reopened' AND r.found<@(l.problems || CASE WHEN l.outcome='refunded_in_stripe'
-                   THEN ARRAY['other_refund'] ELSE ARRAY[]::text[] END),false) AS complete
+               customer_cancellation.resolution_covers(l.outcome,l.problems,r.found) AS complete
         FROM reasons AS r
         LEFT JOIN LATERAL (
             SELECT x.number,x.outcome,x.problems,x.recorded_at,x.recorded_by
@@ -127,13 +135,23 @@ BEGIN
             WHERE x.facility_id=requested AND x.reservation_id=r.reservation_id
             ORDER BY x.number DESC LIMIT 1
         ) AS l ON true
+    ), page AS MATERIALIZED (
+        SELECT * FROM resolved AS r WHERE NOT only_attention OR (r.reason IS NOT NULL AND NOT r.complete)
+        ORDER BY r.accepted_at DESC,r.reservation_id DESC LIMIT page_size
     )
     SELECT s.reservation_id,s.accepted_at,s.decided_by IS NOT NULL,s.first_use_at,s.currency,s.total_minor,s.refund_minor,
-           s.state,s.reason,s.settled_at,s.payment_at,s.found,coalesce(s.number,0),s.latest,s.latest_at,s.latest_by,n.name,s.complete
-    FROM resolved AS s
+           s.state,s.reason,s.settled_at,s.payment_at,s.found,coalesce(s.number,0),s.latest,s.latest_at,s.latest_by,n.name,s.complete,
+           CASE WHEN NOT EXISTS (
+               SELECT FROM public.inventory_hold_claims AS hc
+               JOIN public.inventory_claims AS i ON i.facility_id=hc.facility_id AND i.id=hc.claim_id
+               WHERE hc.facility_id=requested AND hc.hold_id=s.hold_id AND i.released_at IS NULL
+           ) THEN 'released' WHEN EXISTS (
+               SELECT FROM public.cancellation_release_decisions AS d
+               WHERE d.facility_id=requested AND d.reservation_id=s.reservation_id
+           ) THEN 'releasing' ELSE 'held' END
+    FROM page AS s
     LEFT JOIN public.facility_staff_names AS n ON n.facility_id=requested AND n.user_id=s.latest_by
-    WHERE NOT only_attention OR (s.reason IS NOT NULL AND NOT s.complete)
-    ORDER BY s.accepted_at DESC,s.reservation_id DESC LIMIT page_size;
+    ORDER BY s.accepted_at DESC,s.reservation_id DESC;
 
     -- RETURN QUERY buffers rows. Only an exception can discard them all.
     PERFORM customer_cancellation.require_facility(requested);
@@ -200,3 +218,56 @@ BEGIN
 END;
 $resolve$;
 REVOKE ALL ON FUNCTION customer_cancellation.facility_resolve_refund(uuid,uuid,uuid,bytea,integer,text[],text) FROM PUBLIC;
+
+-- Decides only. The release login finds the decision and frees the seats.
+-- No row means that the person may not decide or that something changed.
+CREATE OR REPLACE FUNCTION customer_cancellation.facility_release_seats(
+    requested uuid, booking uuid, staff uuid, proof bytea, seen_revision integer
+)
+RETURNS TABLE (decided_at timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $seats$
+DECLARE
+    target record;
+    latest record;
+BEGIN
+    PERFORM customer_cancellation.lock_scope(requested);
+    IF seen_revision IS NULL OR NOT customer_cancellation.staff_allows(requested,staff,proof,true,clock_timestamp()) THEN RETURN; END IF;
+    SELECT c.user_id,c.request_id,c.hold_id INTO target FROM public.reservation_cancellations AS c
+    WHERE c.facility_id=requested AND c.reservation_id=booking;
+    IF NOT FOUND THEN RETURN; END IF;
+    IF NOT customer_cancellation.lock_booking(requested,booking,target.user_id)
+       OR NOT customer_cancellation.lock_staff(requested,staff,proof) THEN RETURN; END IF;
+
+    SELECT l.number,customer_cancellation.resolution_covers(l.outcome,l.problems,s.problems) AS covered,
+           -- Nothing is left to pay, so only a changed allocation can have kept the seats.
+           cardinality(s.problems)=0 AND s.refund_state IN ('not_required','succeeded') AS settled INTO latest
+    FROM customer_cancellation.refund_status(customer_cancellation.require_facility(requested),booking,clock_timestamp()) AS s
+    LEFT JOIN LATERAL (
+        SELECT x.number,x.outcome,x.problems FROM public.cancellation_refund_resolutions AS x
+        WHERE x.facility_id=requested AND x.reservation_id=booking ORDER BY x.number DESC LIMIT 1
+    ) AS l ON true;
+    IF NOT FOUND OR coalesce(latest.number,0)<>seen_revision OR NOT (latest.covered OR latest.settled) OR NOT EXISTS (
+        SELECT FROM public.inventory_hold_claims AS hc
+        JOIN public.inventory_claims AS i ON i.facility_id=hc.facility_id AND i.id=hc.claim_id
+        WHERE hc.facility_id=requested AND hc.hold_id=target.hold_id AND i.released_at IS NULL
+    ) OR NOT customer_cancellation.staff_allows(requested,staff,proof,true,clock_timestamp()) THEN RETURN; END IF;
+
+    BEGIN
+        decided_at := clock_timestamp();
+        INSERT INTO public.cancellation_release_decisions AS x(
+            facility_id,reservation_id,request_id,hold_id,resolution,decided_by,decided_at
+        ) VALUES (requested,booking,target.request_id,target.hold_id,latest.number,staff,facility_release_seats.decided_at)
+        ON CONFLICT DO NOTHING;
+        IF NOT FOUND THEN RETURN; END IF;
+        PERFORM customer_cancellation.require_facility(requested);
+        IF NOT customer_cancellation.staff_allows(requested,staff,proof,true,clock_timestamp()) THEN
+            RAISE SQLSTATE 'P0190' USING MESSAGE='Access ended';
+        END IF;
+    EXCEPTION WHEN SQLSTATE 'P0190' THEN
+        RETURN;
+    END;
+    RETURN NEXT;
+END;
+$seats$;
+REVOKE ALL ON FUNCTION customer_cancellation.facility_release_seats(uuid,uuid,uuid,bytea,integer) FROM PUBLIC;

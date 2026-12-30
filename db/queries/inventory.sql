@@ -758,7 +758,8 @@ WHERE current_user=session_user AND current_user=sqlc.arg(login)::text
           AND has_function_privilege('customer_cancellation.facility_accept(uuid,uuid,uuid,uuid,bytea,text,text,bigint)','EXECUTE')
           AND has_function_privilege('customer_cancellation.facility_outcome(uuid,uuid,uuid,uuid,bytea)','EXECUTE')
           AND has_function_privilege('customer_cancellation.facility_refunds(uuid,uuid,bytea,boolean,timestamptz,uuid,integer)','EXECUTE')
-          AND has_function_privilege('customer_cancellation.facility_resolve_refund(uuid,uuid,uuid,bytea,integer,text[],text)','EXECUTE') ELSE true END
+          AND has_function_privilege('customer_cancellation.facility_resolve_refund(uuid,uuid,uuid,bytea,integer,text[],text)','EXECUTE')
+          AND has_function_privilege('customer_cancellation.facility_release_seats(uuid,uuid,uuid,bytea,integer)','EXECUTE') ELSE true END
       AND NOT has_any_column_privilege('public.auth_sessions','SELECT,INSERT,UPDATE')
       AND NOT has_any_column_privilege('public.reservations','SELECT,INSERT,UPDATE')
       AND NOT has_any_column_privilege('public.checkout_attempts','SELECT,INSERT,UPDATE')
@@ -766,14 +767,14 @@ WHERE current_user=session_user AND current_user=sqlc.arg(login)::text
 
 -- name: CustomerReservationHistory :many
 -- Pages leave the item columns empty. Every row of one booking repeats its summary.
--- sqlc-swift-nullable: item_position,product_id,product_name,starts_at,ends_at,quantity,unit_price_minor
+-- sqlc-swift-nullable: refund_handling,item_position,product_id,product_name,starts_at,ends_at,quantity,unit_price_minor
 SELECT result.booking_id::uuid AS booking_id, result.hold_id::uuid AS hold_id,
        result.booked_at::timestamptz AS booked_at, result.expires_at::timestamptz AS expires_at,
        result.currency::text AS currency, result.total_minor::bigint AS total_minor,
        result.reservation_state::text AS reservation_state, result.payment_state::text AS payment_state,
        result.refund_state::text AS refund_state, result.needs_review::boolean AS needs_review,
        result.checkout_action::text AS checkout_action, result.cancellation_action::text AS cancellation_action,
-       result.by_facility::boolean AS by_facility,
+       result.by_facility::boolean AS by_facility, result.refund_handling::text AS refund_handling,
        result.has_more::boolean AS has_more, result.item_position::integer AS item_position,
        result.product_id::uuid AS product_id, result.product_name::text AS product_name,
        result.starts_at::timestamptz AS starts_at, result.ends_at::timestamptz AS ends_at,
@@ -841,7 +842,8 @@ SELECT result.booking_id::uuid AS booking_id,
        (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
        result.paid_at::timestamptz AS paid_at, array_to_string(result.problems, ',')::text AS problems,
        result.revision::integer AS revision, result.outcome::text AS outcome, result.recorded_at::timestamptz AS recorded_at,
-       result.recorded_by::uuid AS recorded_by, result.recorded_name::text AS recorded_name, result.covered::boolean AS covered
+       result.recorded_by::uuid AS recorded_by, result.recorded_name::text AS recorded_name, result.covered::boolean AS covered,
+       result.seats::text AS seats
 FROM customer_cancellation.facility_refunds(
     sqlc.arg(facility_id)::uuid, sqlc.arg(subject_id)::uuid, sqlc.arg(token_hash)::bytea, sqlc.arg(only_attention)::boolean,
     'epoch'::timestamptz+sqlc.narg(after_microseconds)::bigint*'1 microsecond'::interval,
@@ -854,6 +856,13 @@ SELECT result.revision::integer AS revision, result.recorded_at::timestamptz AS 
 FROM customer_cancellation.facility_resolve_refund(
     sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(subject_id)::uuid, sqlc.arg(token_hash)::bytea,
     sqlc.arg(seen_revision)::integer, string_to_array(sqlc.arg(seen_problems)::text, ','), sqlc.arg(decision)::text
+) AS result;
+
+-- name: ReleaseFacilitySeats :many
+SELECT result.decided_at::timestamptz AS decided_at
+FROM customer_cancellation.facility_release_seats(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(subject_id)::uuid, sqlc.arg(token_hash)::bytea,
+    sqlc.arg(seen_revision)::integer
 ) AS result;
 
 -- name: PrepareCancellationRefund :many
@@ -935,8 +944,22 @@ FROM cancellation_refund.pending(
 ) AS result
 ORDER BY result.reservation_id;
 
+-- name: CompleteByDecision :many
+SELECT (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
+       (extract(epoch FROM result.released_at::timestamptz)*1000000)::bigint AS released_microseconds
+FROM cancellation_release.complete_by_decision(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid
+) AS result;
+
+-- name: DecidedReleaseOutcome :many
+SELECT (extract(epoch FROM result.resolved_at::timestamptz)*1000000)::bigint AS resolved_microseconds,
+       (extract(epoch FROM result.released_at::timestamptz)*1000000)::bigint AS released_microseconds
+FROM cancellation_release.decided_outcome(
+    sqlc.arg(facility_id)::uuid, sqlc.arg(reservation_id)::uuid, sqlc.arg(request_id)::uuid
+) AS result;
+
 -- name: PendingReleases :many
-SELECT result.reservation_id::uuid AS reservation_id, result.request_id::uuid AS request_id, result.refunded::boolean AS refunded
+SELECT result.reservation_id::uuid AS reservation_id, result.request_id::uuid AS request_id, result.path::text AS path
 FROM cancellation_release.pending(
     sqlc.arg(facility_id)::uuid, sqlc.narg(after_reservation)::uuid, sqlc.arg(page_size)::integer
 ) AS result
@@ -960,6 +983,7 @@ WHERE current_user=session_user AND current_user=sqlc.arg(login)::text
   AND has_function_privilege('cancellation_release.pending(uuid,uuid,integer)','EXECUTE')
   AND has_function_privilege('cancellation_release.complete_without_refund(uuid,uuid,uuid)','EXECUTE')
   AND has_function_privilege('cancellation_release.complete_after_refund(uuid,uuid,uuid)','EXECUTE')
+  AND has_function_privilege('cancellation_release.complete_by_decision(uuid,uuid,uuid)','EXECUTE')
   AND NOT has_any_column_privilege('public.inventory_claims','SELECT,INSERT,UPDATE')
   AND NOT has_any_column_privilege('public.reservation_cancellations','SELECT,INSERT,UPDATE');
 

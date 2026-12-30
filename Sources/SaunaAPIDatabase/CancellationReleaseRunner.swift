@@ -45,7 +45,8 @@ package struct CancellationReleaseRunner: Sendable {
         let found = try await pending(reservationID, Self.pageSize + 1)
         let page = found.prefix(Self.pageSize)
         var batch = CancellationBatch(next: found.count > page.count ? page.last?.reservationID : nil)
-        for request in page where !skipping.contains(request.reservationID) {
+        // Somebody just decided this, so an earlier refusal of the automatic release does not matter.
+        for request in page where request.path == .decision || !skipping.contains(request.reservationID) {
             try Task.checkCancellation()
             do {
                 if try await complete(request) {

@@ -9,11 +9,11 @@ struct CustomerReservationRecordTests {
 
     private func record(_ status: String, _ payment: String, refund: String = "none", review: Bool = false,
                         checkout: String = "none", cancellation: String = "none",
-                        total: Int64 = 3200, byFacility: Bool = false) throws -> CustomerReservationRecord {
+                        total: Int64 = 3200, byFacility: Bool = false, handling: String? = nil) throws -> CustomerReservationRecord {
         try CustomerReservationRecord(reservationID: UUID(), holdID: UUID(), createdAt: deadline.addingTimeInterval(-900),
             terms: CheckoutTerms(currency: "JPY", totalMinor: total, expiresAt: deadline), status: status, payment: payment,
             refund: refund, needsReview: review, checkoutAction: checkout, cancellationAction: cancellation,
-            byFacility: byFacility)
+            byFacility: byFacility, handling: handling)
     }
 
     private func stripe(at time: Double = 2_000_000_000) throws -> StripeCheckoutGateway {
@@ -53,8 +53,19 @@ struct CustomerReservationRecordTests {
         #expect(cancelled.actions(checkout: CheckoutStub(), holds: true, cancellation: true).isEmpty)
     }
 
+    @Test func aStatementByTheFacilityLeavesTheRefundUnconfirmed() throws {
+        let handled = try record("cancelled", "paid", refund: "failed", review: true, handling: "facility_refund")
+        #expect(handled.handling == .facilityRefund && handled.refund == .failed && handled.needsReview)
+        #expect(try record("cancelled", "paid", refund: "pending", handling: "facility_checked").handling == .facilityChecked)
+        #expect(try record("cancelled", "paid", refund: "pending").handling == nil)
+    }
+
     @Test func unknownStatesAndActionsThatContradictThemAreNeverShown() {
         let invalid: [() throws -> CustomerReservationRecord] = [
+            { try record("cancelled", "paid", refund: "pending", handling: "refunded_in_stripe") },
+            { try record("cancelled", "paid", refund: "succeeded", handling: "facility_refund") },
+            { try record("cancelled", "paid", refund: "not_required", handling: "facility_checked") },
+            { try record("confirmed", "paid", handling: "facility_refund") },
             { try record("draft", "not_started") },
             { try record("confirmed", "refunded") },
             { try record("cancelled", "paid", refund: "refunded") },

@@ -16,6 +16,8 @@ package struct FacilityRefund: Sendable, Equatable, CustomStringConvertible, Cus
     package enum Outcome: String, Sendable {
         case refundedInStripe = "refunded_in_stripe", refundedOtherwise = "refunded_otherwise", notNeeded = "not_needed", reopened
     }
+    /// Whether the cancelled booking still keeps its seats from others.
+    package enum Seats: String, Sendable { case held, releasing, released }
     /// What a person stated. It proves no refund.
     package struct Resolution: Sendable, Equatable {
         package let outcome: Outcome
@@ -40,6 +42,7 @@ package struct FacilityRefund: Sendable, Equatable, CustomStringConvertible, Cus
     package let revision: Int
     /// Missing after it was reopened.
     package let resolution: Resolution?
+    package let seats: Seats
 
     package var description: String { "FacilityRefund(<redacted>)" }
     package var debugDescription: String { description }
@@ -71,6 +74,8 @@ package struct FacilityRefund: Sendable, Equatable, CustomStringConvertible, Cus
         default: throw InventoryError.unavailable
         }
         revision = row.revision
+        guard let seats = Seats(rawValue: row.seats) else { throw InventoryError.unavailable }
+        self.seats = seats
         guard (0...row.totalMinor).contains(row.refundMinor) else { throw InventoryError.unavailable }
         position = try .init(microseconds: row.acceptedMicroseconds, reservationID: row.bookingID)
         byFacility = row.byFacility
@@ -138,9 +143,38 @@ extension CustomerCancellationStore {
             throw InventoryError.unavailable
         }
     }
+
+    /// Decides that the seats may go. The release login frees them later. Returns nil when something changed.
+    func releaseSeats(_ request: FacilityCancellationRequest, revision: Int) async throws -> Date? {
+        guard request.facilityID == facilityID else { throw InventoryError.unavailable }
+        do {
+            return try await authenticationDeadline {
+                try await authenticationTransaction(client) { connection in
+                    let rows = try await CheckoutTransaction.query(InventoryQueries.releaseFacilitySeats(facilityID: facilityID,
+                        reservationID: request.reservationID, subjectID: request.subjectID, tokenHash: request.proof, seenRevision: revision),
+                        on: connection)
+                    guard rows.count <= 1 else { throw InventoryError.unavailable }
+                    return try rows.first.map { try InventoryQueries.ReleaseFacilitySeatsRow(row: $0).decidedAt }
+                }
+            }
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            // The commit may have succeeded. The list shows it, and a booking has only one decision.
+            throw InventoryError.unavailable
+        }
+    }
 }
 
 extension InventoryService {
+    package func releaseSeats(facilityID: UUID, reservationID: UUID, revision: Int, csrfToken: String,
+                              using connection: CustomerCancellationConnection?) async throws -> Date {
+        guard (0...1000).contains(revision) else { throw InventoryError.invalidInput }
+        let request = try await cancellationRequest(facilityID: facilityID, reservationID: reservationID, deciding: true, csrfToken: csrfToken)
+        guard let connection else { throw InventoryError.unavailable }
+        guard let decided = try await connection.store.releaseSeats(request, revision: revision) else { throw InventoryError.conflict }
+        return decided
+    }
+
     package func resolveRefund(facilityID: UUID, reservationID: UUID, revision: Int, problems: [FacilityRefund.Problem],
                                outcome: FacilityRefund.Outcome, csrfToken: String,
                                using connection: CustomerCancellationConnection?) async throws -> (revision: Int, recordedAt: Date) {

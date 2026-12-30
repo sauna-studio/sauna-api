@@ -467,4 +467,138 @@ handled '{other_refund}|1|refunded_in_stripe|t' 0
 query sauna_admin -c "$(cancel_stop dispute_observed)"
 handled '{dispute,other_refund}|1|refunded_in_stripe|f' 1
 
+# Giving up the seats is a separate decision, and only the release login acts on it.
+give_up() {
+    printf "SELECT decided_at IS NOT NULL FROM customer_cancellation.facility_release_seats('%s','%s','%s',%s,%s)" \
+        "$site" "$booking" "$staff_id" "$staff_proof" "$1"
+}
+seats() { assert_result "$login" "SELECT seats FROM $everything WHERE booking_id='$booking'" "$1"; }
+decisions="SELECT count(*) FROM public.cancellation_release_decisions"
+facility_case 60 48
+seats released
+facility_case 45 47
+seats held
+assert_result "$login" "$(give_up 4)" ''
+for outsider in 48 50; do acting "$outsider"; assert_result "$login" "$(give_up 4)" ''; done
+acting 46
+for revision in 3 5 0 NULL; do assert_result "$login" "$(give_up "$revision")" ''; done
+query sauna_admin -c "$(cancel_stop refund_observed)"
+assert_result "$login" "$(give_up 4)" ''
+query sauna_admin -c "DELETE FROM public.checkout_confirmation_history WHERE $for_booking AND kind='refund_observed'"
+assert_result "$login" "$(resolve "4,ARRAY['failed'],'reopened'")" 5
+assert_result "$login" "$(give_up 5)" ''
+assert_result "$login" "$(resolve "5,ARRAY['failed'],'refunded_otherwise'")" 6
+decide_seats=$(give_up 6)
+for actor in sauna_app sauna_checkout_east sauna_dispatch_east sauna_release_east; do expect_denial "$actor" "$decide_seats"; done
+for actor in sauna_cancel_west sauna_cancel_unused; do expect_cancel_scope_denial "$actor" "$decide_seats"; done
+race sauna_admin "UPDATE public.facility_memberships SET role='staff' WHERE user_id='$staff_id'" '' "$login" "$decide_seats" ''
+query sauna_admin -c "UPDATE public.facility_memberships SET role='owner' WHERE user_id='$staff_id'"
+assert_result sauna_admin "$decisions" 0
+by_decision="SELECT resolved_at<=released_at FROM cancellation_release.complete_by_decision($release_args)"
+by_decision_again="SELECT resolved_at,released_at FROM cancellation_release.decided_outcome($release_args)"
+assert_result sauna_release_east "$by_decision" ''
+first_decision=$decide_seats
+acting 45
+race "$login" "$first_decision" t "$login" "$(give_up 6)" ''
+assert_result sauna_admin "SELECT decided_by='$(person 46)' AND resolution=6 FROM public.cancellation_release_decisions" t
+seats releasing
+assert_result sauna_admin "$live" 2
+for actor in sauna_app sauna_cancel_east sauna_dispatch_east; do
+    expect_denial "$actor" "$by_decision"
+    expect_denial "$actor" "$by_decision_again"
+done
+assert_release_denied sauna_release_west "$by_decision"
+assert_result sauna_release_east "$listed" decision
+race sauna_release_east "$by_decision" t sauna_release_east "$by_decision" t rollback
+seats released
+assert_result sauna_admin "$live" 0
+assert_result sauna_release_east "$listed" ''
+freed=$(query sauna_release_east -c "$by_decision_again")
+[[ -n $freed ]]
+# Somebody else has the seats now. Nothing may touch them again.
+resale=$(query sauna_admin -c "INSERT INTO public.inventory_claims
+    SELECT facility_id,gen_random_uuid(),product_id,product_kind,resource_id,resource_capacity,
+           starts_at,ends_at,seat_slots,clock_timestamp(),NULL FROM public.inventory_claims WHERE facility_id='$site'
+           AND id=(SELECT claim_id FROM public.cancellation_claim_snapshots WHERE $for_booking AND position=0) RETURNING id")
+assert_result sauna_release_east "$by_decision" t
+assert_result sauna_release_east "$by_decision_again" "$freed"
+assert_result sauna_release_east "SELECT * FROM cancellation_release.complete_after_refund($release_args)" ''
+assert_result sauna_admin "SELECT released_at IS NULL FROM public.inventory_claims WHERE facility_id='$site' AND id='$resale'" t
+query sauna_admin -c "DELETE FROM public.inventory_claims WHERE facility_id='$site' AND id='$resale'"
+seats released
+assert_result "$login" "$(give_up 6)" ''
+assert_result sauna_admin "$results" 0
+assert_result sauna_admin "$releases" 0
+
+# Taking back the record afterwards must not restart the automatic refund.
+facility_case 59
+waiting="SELECT count(*) FROM cancellation_refund.pending('$site',NULL,100) WHERE reservation_id='$booking'"
+query sauna_admin -c "UPDATE public.reservation_cancellations SET accepted_at=accepted_at-interval '24 hours' WHERE $for_booking"
+assert_result "$login" "$(resolve "2,ARRAY['delayed'],'refunded_in_stripe'")" 3
+# The allocation changed since the acceptance, which alone would have stopped the automatic release.
+query sauna_admin -c "UPDATE public.inventory_claims SET released_at=clock_timestamp() WHERE facility_id='$site'
+    AND id=(SELECT claim_id FROM public.cancellation_claim_snapshots WHERE $for_booking AND position=0)"
+seats held
+assert_result "$login" "$(give_up 3)" t
+assert_result "$login" "$(resolve "3,ARRAY['delayed'],'reopened'")" 4
+assert_result sauna_dispatch_east "$waiting" 0
+assert_result sauna_dispatch_east "SELECT count(*) FROM cancellation_refund.prepare($release_args)" 0
+by_decision="SELECT resolved_at<=released_at FROM cancellation_release.complete_by_decision($release_args)"
+assert_result sauna_release_east "$by_decision" t
+seats released
+# A refund that was sent before the seats were given up can still succeed. That must not stay unnoticed.
+facility_case 54
+query sauna_admin -c "UPDATE public.reservation_cancellations SET accepted_at=accepted_at-interval '24 hours' WHERE $for_booking"
+read_dispatch sauna_dispatch_east "sha256(convert_to('facility-54','UTF8'))"
+assert_result sauna_dispatch_east "$authorize" t
+assert_result "$login" "$(give_up 0)" ''
+query sauna_admin -c "INSERT INTO public.cancellation_refund_resolutions(facility_id,reservation_id,number,outcome,problems,recorded_by,recorded_at)
+    VALUES ('$site','$booking',1,'refunded_otherwise','{delayed}','$staff_id',clock_timestamp())"
+assert_result "$login" "$(give_up 1)" t
+assert_result sauna_dispatch_east "$state_sql" 't|f'
+assert_result sauna_release_east "SELECT count(*) FROM cancellation_release.complete_by_decision($release_args)" 1
+seats released
+assert_result sauna_dispatch_east "$state_sql" 't|f'
+handled '{}|1|refunded_otherwise|t' 0
+observation_args="$stop_args,sha256(convert_to('facility-54','UTF8')),'JPY',1000"
+assert_result sauna_dispatch_east "$(observation re_facility_54 succeeded)" succeeded
+assert_result sauna_admin "$stops" 0
+handled '{duplicate}|1|refunded_otherwise|f' 1
+assert_result sauna_release_east "$listed" ''
+
+# Seats that a changed allocation kept although the refund was settled.
+facility_case 50
+assert_result "$login" "$(give_up 0)" t
+assert_result sauna_admin "SELECT resolution IS NULL FROM public.cancellation_release_decisions WHERE $for_booking" t
+assert_result sauna_release_east "$listed" decision
+assert_result sauna_release_east "SELECT count(*) FROM cancellation_release.complete_by_decision(${release_args/$request/$(person 97)})" 1
+seats released
+for table in cancellation_release_decisions cancellation_decided_releases; do
+    assert_result sauna_admin "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'sauna_%'
+        AND rolname NOT IN ('sauna_admin','sauna_cancellation_owner','sauna_release_owner','sauna_dispatch_owner')
+        AND (has_table_privilege(oid,'public.$table','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+          OR has_any_column_privilege(oid,'public.$table','SELECT,INSERT,UPDATE,REFERENCES'))" 0
+done
+
+# What the customer reads. A statement never looks like a confirmed refund.
+told() {
+    assert_result "$login" "SELECT refund_state,needs_review,coalesce(refund_handling,'-') FROM customer_cancellation.reservations(
+        '$site','$customer',sha256(convert_to('customer-$1','UTF8')),'$booking',NULL,1) LIMIT 1" "$2"
+}
+facility_case 45
+told 45 'failed|t|facility_refund'
+facility_case 47
+told 47 'pending|t|-'
+assert_result "$login" "$(resolve "0,ARRAY['dispute'],'not_needed'")" 1
+told 47 'pending|t|facility_checked'
+query sauna_admin -c "$(cancel_stop refund_observed)"
+told 47 'pending|t|-'
+query sauna_admin -c "DELETE FROM public.checkout_confirmation_history WHERE $for_booking AND kind='refund_observed'"
+assert_result "$login" "$(resolve "1,ARRAY['dispute'],'reopened'")" 2
+told 47 'pending|t|-'
+facility_case 49
+told 49 'succeeded|f|-'
+facility_case 50
+told 50 'not_required|f|-'
+
 printf 'Facility cancellation verified: roles, full refunds, own bookings, races, stops and release\n'

@@ -257,10 +257,75 @@ END;
 $complete$;
 REVOKE ALL ON FUNCTION cancellation_release.complete_after_refund(uuid,uuid,uuid) FROM PUBLIC;
 
+CREATE OR REPLACE FUNCTION cancellation_release.decided_outcome(requested uuid, booking uuid, application uuid)
+RETURNS TABLE (resolved_at timestamptz, released_at timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $outcome$
+BEGIN
+    PERFORM cancellation_release.lock_scope(requested);
+    RETURN QUERY
+    SELECT d.decided_at,l.released_at
+    FROM public.cancellation_release_decisions AS d
+    JOIN public.cancellation_decided_releases AS l ON l.facility_id=d.facility_id AND l.reservation_id=d.reservation_id
+      AND l.decided_at=d.decided_at
+    WHERE d.facility_id=cancellation_release.require_facility(requested) AND d.reservation_id=booking
+      AND d.request_id=application;
+END;
+$outcome$;
+REVOKE ALL ON FUNCTION cancellation_release.decided_outcome(uuid,uuid,uuid) FROM PUBLIC;
+
+-- Follows the facility's decision and proves no refund. The accepted
+-- cancellation is final, so every seat that its hold still has may go,
+-- even if the allocation changed and stopped the automatic release.
+CREATE OR REPLACE FUNCTION cancellation_release.complete_by_decision(
+    requested uuid, booking uuid, application uuid
+)
+RETURNS TABLE (resolved_at timestamptz, released_at timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $complete$
+DECLARE
+    customer uuid;
+    held uuid;
+    decided timestamptz;
+    instant timestamptz;
+BEGIN
+    PERFORM cancellation_release.lock_scope(requested);
+    SELECT r.user_id,r.hold_id,d.decided_at INTO customer,held,decided
+    FROM public.reservation_cancellations AS r
+    JOIN public.cancellation_release_decisions AS d ON d.facility_id=r.facility_id AND d.reservation_id=r.reservation_id
+      AND d.request_id=r.request_id AND d.hold_id=r.hold_id
+    WHERE r.facility_id=requested AND r.reservation_id=booking AND r.request_id=application;
+    IF NOT FOUND THEN RETURN; END IF;
+    IF NOT customer_cancellation.lock_booking(requested,booking,customer) THEN RETURN; END IF;
+
+    -- A preceding release may have committed during the lock wait.
+    RETURN QUERY SELECT * FROM cancellation_release.decided_outcome(requested,booking,application);
+    IF FOUND THEN RETURN; END IF;
+
+    instant := clock_timestamp();
+    IF instant<decided THEN RETURN; END IF;
+    UPDATE public.inventory_claims AS c SET released_at=instant
+    FROM public.inventory_hold_claims AS hc
+    WHERE hc.facility_id=cancellation_release.require_facility(requested) AND hc.hold_id=held
+      AND c.facility_id=hc.facility_id AND c.id=hc.claim_id AND c.released_at IS NULL;
+    INSERT INTO public.cancellation_decided_releases(facility_id,reservation_id,decided_at,released_at)
+    VALUES (requested,booking,decided,instant);
+    -- An UPDATE trigger can leave the old value while still counting the row as changed.
+    IF NOT FOUND OR EXISTS (
+        SELECT FROM public.inventory_hold_claims AS hc
+        JOIN public.inventory_claims AS c ON c.facility_id=hc.facility_id AND c.id=hc.claim_id
+        WHERE hc.facility_id=requested AND hc.hold_id=held AND c.released_at IS NULL
+    ) THEN RAISE EXCEPTION 'Incomplete inventory release'; END IF;
+    PERFORM cancellation_release.require_facility(requested);
+    RETURN QUERY SELECT decided,instant;
+END;
+$complete$;
+REVOKE ALL ON FUNCTION cancellation_release.complete_by_decision(uuid,uuid,uuid) FROM PUBLIC;
+
 -- Finds work for the scheduler and permits nothing. Each completion checks
 -- the locked booking again, so a stale or blocked row here releases no seat.
 CREATE OR REPLACE FUNCTION cancellation_release.pending(requested uuid, after_booking uuid, page_size integer)
-RETURNS TABLE (reservation_id uuid, request_id uuid, refunded boolean)
+RETURNS TABLE (reservation_id uuid, request_id uuid, path text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $pending$
 BEGIN
@@ -269,12 +334,16 @@ BEGIN
         RAISE invalid_parameter_value USING MESSAGE='Invalid release page';
     END IF;
     RETURN QUERY
-    SELECT r.reservation_id,r.request_id,r.refund_minor>0
+    SELECT r.reservation_id,r.request_id,CASE WHEN d.decided_at IS NOT NULL THEN 'decision'
+        WHEN r.refund_minor=0 THEN 'without_refund' ELSE 'after_refund' END
     FROM public.reservation_cancellations AS r
+    LEFT JOIN public.cancellation_release_decisions AS d ON d.facility_id=r.facility_id AND d.reservation_id=r.reservation_id
     WHERE r.facility_id=requested AND (after_booking IS NULL OR r.reservation_id>after_booking)
       AND NOT EXISTS (SELECT FROM public.cancellation_inventory_releases AS l
                       WHERE l.facility_id=r.facility_id AND l.reservation_id=r.reservation_id)
-      AND (r.refund_minor=0 OR (
+      AND NOT EXISTS (SELECT FROM public.cancellation_decided_releases AS l
+                      WHERE l.facility_id=r.facility_id AND l.reservation_id=r.reservation_id)
+      AND (d.decided_at IS NOT NULL OR r.refund_minor=0 OR (
           EXISTS (SELECT FROM public.cancellation_refund_results AS z
                   WHERE z.facility_id=r.facility_id AND z.reservation_id=r.reservation_id
                     AND z.request_id=r.request_id AND z.result='succeeded')
